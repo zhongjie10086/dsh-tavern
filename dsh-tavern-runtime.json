@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "revision": "9f2e0af81005319543ec7757012677f0fb582482",
-  "releaseSequence": 183,
+  "revision": "250f313518d9aa53ee94ca71d54f5a60cf439973",
+  "releaseSequence": 184,
   "version": "1.7.0",
   "files": [
     {
@@ -66,8 +66,8 @@
     },
     {
       "path": "bin/dsh-tavern.mjs",
-      "size": 4231,
-      "sha256": "923b5e64aa39c63290c0aa970ab3154648c9a454d6fe3aa573e830014f7b8d71"
+      "size": 4522,
+      "sha256": "497a685ce6ee8b4bd6fea492562ec30d32d33f228a8795b82cb21a708d4c94e3"
     },
     {
       "path": "bin/install-source-verification.mjs",
@@ -110,6 +110,11 @@
       "sha256": "e10326e24baaa4e4e07ff3bb32b9620c08c88cf42127b45e1ca4ffadc8954633"
     },
     {
+      "path": "bin/pack-st-extension.mjs",
+      "size": 8272,
+      "sha256": "ea4a9059105987d23176ba3a449561373854dc76adbac87c6afedd82a85160f0"
+    },
+    {
       "path": "bin/plugin-dependencies.mjs",
       "size": 9345,
       "sha256": "429bffd4418b446c06b7a4d4f16e6bc1b23ec24bc165764cf065e12c973e4f47"
@@ -121,8 +126,13 @@
     },
     {
       "path": "bin/profile-installation.mjs",
-      "size": 14577,
-      "sha256": "81b282d722014f57d9f4dcea0654016ee3aaff4431bea70b8385db529fad2a6f"
+      "size": 14745,
+      "sha256": "f6f2ba85027e813d55500d12db9a5e5559294ee9a96d4d805e7197f5bdd10805"
+    },
+    {
+      "path": "bin/release-examples.mjs",
+      "size": 3555,
+      "sha256": "8bb31d207d9eb73b3176d4696aeded4923e3914f9163781ce0f84f428f5f05a1"
     },
     {
       "path": "bin/service-control.mjs",
@@ -136,8 +146,8 @@
     },
     {
       "path": "bin/service-lifecycle.mjs",
-      "size": 18014,
-      "sha256": "34057fd588f212fe4763be9c7d35ddaa1c3a5ecfc42a25d2ea6a811a35c47ac0"
+      "size": 18493,
+      "sha256": "ced9800f4f56b839eb26db221daddce76fa9e7ac1a518c80f094d44c9f4d9dc5"
     },
     {
       "path": "bin/service-startup.mjs",
@@ -148,6 +158,11 @@
       "path": "bin/session-prefix-migration.mjs",
       "size": 13830,
       "sha256": "c7a20a9c8c5d126c7309b4cd30db784a5e99bb6df7959dff0583c99aa93ca18b"
+    },
+    {
+      "path": "bin/stopped-home-writes.mjs",
+      "size": 10787,
+      "sha256": "995a273d39eed78bf9fe7bf64c3b5e9a07d197d3709f80d598f726ef86ccc7e8"
     },
     {
       "path": "bin/tavern-session-migration.mjs",
@@ -163,6 +178,36 @@
       "path": "bin/verified-storage-backup.mjs",
       "size": 11693,
       "sha256": "1894254d63cf274f30971bd8cbf000ccdb4e591bad0c99779f15bda2efb32dd4"
+    },
+    {
+      "path": "bin/whitebox/archive.js",
+      "size": 2798,
+      "sha256": "e5199822dfc80427e9992d3c0c9c6b54d8aa593716b7690c397315dcdb556516"
+    },
+    {
+      "path": "bin/whitebox/audio.js",
+      "size": 2704,
+      "sha256": "f37191f4521c41eebd16b4b0e9ae9a661a34e1d4e2a0879f0df4c2f1ffb3edbd"
+    },
+    {
+      "path": "bin/whitebox/entry.js",
+      "size": 11786,
+      "sha256": "f961ba96afe35e0d3d92cc099b2a82eb9f8135df204c8fcbb2883bb078dd47bf"
+    },
+    {
+      "path": "bin/whitebox/host.js",
+      "size": 2779,
+      "sha256": "877baab464d6784c80c85ec83cc3df30cd3a61d3a7ed8da475d052eb128e4c8a"
+    },
+    {
+      "path": "bin/whitebox/menu.js",
+      "size": 5041,
+      "sha256": "5998c652b9f6b2ac835f1af24d05e82faa149b143028a177285762378393542d"
+    },
+    {
+      "path": "bin/write-runtime-manifest.mjs",
+      "size": 1986,
+      "sha256": "2a5100118987407c328ddf6282be629d178e7cd9c38acc7b422a07c9382e81f2"
     },
     {
       "path": "config/cli-runtime/README.md",
@@ -200,14 +245,29 @@
       "sha256": "f6539a0aaa417cc591d10438b92711fc1e6435d1d3c4b206e12cf76b574b1072"
     },
     {
+      "path": "examples/lighthouse-stage/README.md",
+      "size": 2675,
+      "sha256": "9865a734602606504afb5d47438091f00b423171a7297c7b828f64effbd7bc3e"
+    },
+    {
+      "path": "examples/lighthouse-stage/灯塔值班-1.1.dshcard",
+      "size": 18125,
+      "sha256": "184fc3e9856f645ca9fba9ed29c4f3544448ced3d411bd2fe63d3ae385679dbc"
+    },
+    {
+      "path": "examples/lighthouse-stage/灯塔值班.dshcard",
+      "size": 18117,
+      "sha256": "a4ec2896535b41a3561f3506e5947eab5355723d0ca3644c892cc55951512bf5"
+    },
+    {
       "path": "install.ps1",
-      "size": 24450,
-      "sha256": "091bf3ddf90d7f229b8a522c7e488341498ab8ee342ee289c1b31cd27f8cd56a"
+      "size": 24508,
+      "sha256": "55d5692653e90859c1848063f957ce8226f8172a9c1a83b1d42024661603d06d"
     },
     {
       "path": "install.sh",
-      "size": 17693,
-      "sha256": "37eec509ca41f12ebd4112ade021fd880d9e3a71fdcb3e8a12cdfc602f44a029"
+      "size": 17748,
+      "sha256": "8304b24b8781c247f1d6d2f22331fc94bb7f71013c208138cc698bf6c192bce3"
     },
     {
       "path": "package.json",
@@ -326,13 +386,13 @@
     },
     {
       "path": "scripts/lib/r5-recovery-tools.mjs",
-      "size": 21651,
-      "sha256": "17bff018fcd555dce2fea9680cddcaeeb00b649eee46a87bce52b30f51812aec"
+      "size": 22108,
+      "sha256": "5cc18aaab13548ffa7c971c7744771d1a4425ce887dda26c1611be2d708db2fc"
     },
     {
       "path": "scripts/r5-recovery-preflight.mjs",
-      "size": 1020,
-      "sha256": "380323bbcd7e93e6dad0761cbc64a4c294a0b4de40d825ea3a67086cb8490b36"
+      "size": 1191,
+      "sha256": "b33f93dde7100399930d210ee6c44aa2e3e2cc8496176c4fbb5a240b31a12655"
     },
     {
       "path": "scripts/r5-recovery-rehearsal.mjs",
@@ -361,13 +421,13 @@
     },
     {
       "path": "tavern-plugin/lib/background-agent-sessions.js",
-      "size": 25579,
-      "sha256": "a373c4f8477314dbf4490caa4eba6121554faac3ed55aa2f5a2e14f664605ca8"
+      "size": 25899,
+      "sha256": "ad1fdd52fe3ab564deabec182547b94c3d3bd01215ae661b390e5883fd7a30f9"
     },
     {
       "path": "tavern-plugin/lib/background-agent-task.js",
-      "size": 25550,
-      "sha256": "76c4fcd778a112c1102110c7047420bfd910b6fada092608118288b4f08dc855"
+      "size": 26058,
+      "sha256": "f78a808c8f1a7837c93e272c9037eaf30cccc3ee1bcd7ce8120269b7f851673b"
     },
     {
       "path": "tavern-plugin/lib/client-assets/izumi-assets-origin.md",
@@ -386,13 +446,13 @@
     },
     {
       "path": "tavern-plugin/lib/client-assets/tavern.css",
-      "size": 157779,
-      "sha256": "3e1b6def6999c58f3dbc4baeee119b030226530235e292f20fb6cde72279fac6"
+      "size": 160032,
+      "sha256": "7e276d6244de1240389b0478f6f4da7c23730b7709a161d73f85a47b84368147"
     },
     {
       "path": "tavern-plugin/lib/client.js",
-      "size": 2012348,
-      "sha256": "ca0db1dabce7d1bf6666a3fad85609d46a4c2efb938f7c2fe357ffedfe4f61b8"
+      "size": 2119812,
+      "sha256": "e9b598a1e98dc245066ee27ad70acfc7023ef26cd6b6d151d2483c5aa952fe87"
     },
     {
       "path": "tavern-plugin/lib/cordis-inspect.js",
@@ -476,8 +536,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/body-editor.js",
-      "size": 7936,
-      "sha256": "cc3f06d15a452912d51cf90117f0658a8fa74ece2f39a674255e02956d392cce"
+      "size": 11607,
+      "sha256": "0d0b4f7b2dbe2703c5b5dcbe0e33722388003f9c9312d9c42a34ac84868b8cd1"
     },
     {
       "path": "tavern-plugin/lib/domain/bounded-compaction.js",
@@ -515,19 +575,29 @@
       "sha256": "f1b1168353d9778e7924a2a5bf0db4ffffda00e09436dafe1d652b3e2c9e43de"
     },
     {
+      "path": "tavern-plugin/lib/domain/card-archive-export.js",
+      "size": 2421,
+      "sha256": "19a504e85254a99140b9bf2349fb977d7a7e9176404b21cc80c736373514fb3f"
+    },
+    {
       "path": "tavern-plugin/lib/domain/card-archive-media.js",
       "size": 3562,
       "sha256": "b59f0b663164ba961042080e7a476f303f1a490a1c14bd7a61d62aff3d3d7120"
     },
     {
       "path": "tavern-plugin/lib/domain/card-archive-operations.js",
-      "size": 15282,
-      "sha256": "acaae477e786306eee077d42074e89fdd1aea8b601d6b7c8868acc7587a14dfb"
+      "size": 20298,
+      "sha256": "f85f28d3f1922fa1c7934ec83fa38cff2b2eaa464db01cb4b6c4b9914f211968"
     },
     {
       "path": "tavern-plugin/lib/domain/card-archive-removal.js",
       "size": 3047,
       "sha256": "6a6a07e49a4cbd4785efe156f9ee878d2ead14d7312b4f78798a7a397d6e6b09"
+    },
+    {
+      "path": "tavern-plugin/lib/domain/card-archive-stage.js",
+      "size": 6095,
+      "sha256": "65f0f597179776e77a4dd004088c4a5ff572de25ae591b3a16dfa6c22eab671c"
     },
     {
       "path": "tavern-plugin/lib/domain/card-deletion.js",
@@ -536,23 +606,23 @@
     },
     {
       "path": "tavern-plugin/lib/domain/card-extension-reading.js",
-      "size": 8178,
-      "sha256": "70ce657364bd73716aece11dd4c1f6e43d3240abce52624f3d29b7f478e53ade"
+      "size": 8738,
+      "sha256": "69a341b0e91e75b41a51509ce512d6368fab4f498c11b15f8758e656aeb97c69"
     },
     {
       "path": "tavern-plugin/lib/domain/card-list-order.js",
-      "size": 568,
-      "sha256": "257990e62dff66d82cce6631c5f781150872a9a55d6c8e6e19af7d504bf91dfa"
+      "size": 1929,
+      "sha256": "dad46a9e77f2a0d6258ac40caa375619bb5bd1fff0f62153ad150a25eaf0d1f4"
     },
     {
       "path": "tavern-plugin/lib/domain/card-media-archive.js",
-      "size": 14231,
-      "sha256": "ce7b509edf41133f4679507e7244388355a14ba89046fd5e385101a0687f7434"
+      "size": 14879,
+      "sha256": "e21a3c7e212d1cccad6780d1aa2e144b9923ff6a8199a8b259d75251ca81ffb6"
     },
     {
       "path": "tavern-plugin/lib/domain/card-mvu-work-identity.js",
-      "size": 1675,
-      "sha256": "14bdcf625a9c7c9884036c920e94960cf77b73cad0c948edd7b0a938a4792523"
+      "size": 1681,
+      "sha256": "baba25b8f1ade708ad52543ae5f86615161fcd542bf589ce595f701bf72057a2"
     },
     {
       "path": "tavern-plugin/lib/domain/card-opening-previews.js",
@@ -566,18 +636,18 @@
     },
     {
       "path": "tavern-plugin/lib/domain/card-organization.js",
-      "size": 3084,
-      "sha256": "b772ecc2b350d0da49cbc3b8caa2732581f9b72e95ca5a22ae4f4849b1b1e16a"
+      "size": 3119,
+      "sha256": "07f175e31ae3d3aef0ef7e1160d4f65826e00ac161066ee1625e6c9fadccfb45"
     },
     {
       "path": "tavern-plugin/lib/domain/card-permissions.js",
-      "size": 9659,
-      "sha256": "c337c1b18b4db0ef7e3c54b56353b1eae983d728841b9791c95298843a63c555"
+      "size": 9816,
+      "sha256": "4615faea09ed0de4dfbec50160819991a139b1471440a0760fe6782ffa5737ee"
     },
     {
       "path": "tavern-plugin/lib/domain/card-preparation.js",
-      "size": 27929,
-      "sha256": "d95b63dc216582da22713e4096717c7adb333198edcfbf5565fa61afe49cde1d"
+      "size": 28121,
+      "sha256": "f6c0b757979aab2cb5626d2025b3ac2481ca3fdca1ee0c9a48d32c55a74aa5a3"
     },
     {
       "path": "tavern-plugin/lib/domain/card-reading.js",
@@ -588,6 +658,11 @@
       "path": "tavern-plugin/lib/domain/card-response-test.js",
       "size": 14291,
       "sha256": "554148a9d4e5cb2f14e7d840d79c95f3ed77226dc9d7608750f4d6bdd1d03364"
+    },
+    {
+      "path": "tavern-plugin/lib/domain/card-style-selection.js",
+      "size": 897,
+      "sha256": "248c3732d635b5436cd4f6335eddedc0d3d02724c51781de9eaeb9125cdf0a2b"
     },
     {
       "path": "tavern-plugin/lib/domain/card-text-replace.js",
@@ -666,13 +741,23 @@
     },
     {
       "path": "tavern-plugin/lib/domain/chat-resource-codec-v3.js",
-      "size": 6512,
-      "sha256": "47175bf31fe3e80aaad69a03b240560f381e5e9a33b9015e4b0a8936fefc776b"
+      "size": 6535,
+      "sha256": "2f1444e56bd6ae58d299ed773914f5d832bb69895d380963ca6a843b15dea565"
     },
     {
       "path": "tavern-plugin/lib/domain/chat-resource-codec.js",
       "size": 257,
       "sha256": "cbabcaf3cecfaa6441473c0dbf2cd94a81cfc4a9d91f6390951cea88fdb77824"
+    },
+    {
+      "path": "tavern-plugin/lib/domain/cocktail-catalog-service.js",
+      "size": 4241,
+      "sha256": "2bcaaea53ddafb4af0a16dfca820bd83a2dc83e9aeae9d8262031f5b95acecb4"
+    },
+    {
+      "path": "tavern-plugin/lib/domain/cocktail-frontend.js",
+      "size": 7137,
+      "sha256": "f208c8738b75534137746ab26ffd1cbe7a164428fa7f5745056f46ad91097896"
     },
     {
       "path": "tavern-plugin/lib/domain/compaction-failure.js",
@@ -691,8 +776,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/compatibility-worldbook.js",
-      "size": 8577,
-      "sha256": "1974408aac91fe59e83ba951988507d957928f81132873c59f5e634098a1cd58"
+      "size": 8834,
+      "sha256": "23d847129693948983baa2ef1ad1ecbb5fce26a8fa94c796ff2345218da46e3c"
     },
     {
       "path": "tavern-plugin/lib/domain/content-resource-store.js",
@@ -701,8 +786,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/context-planner.js",
-      "size": 11385,
-      "sha256": "70defa018e385f03d85494fec1d0463cbdccd2f3cecaf5966407aa43280f7d9d"
+      "size": 12523,
+      "sha256": "0f9fe9cbeaa3801ae362c111f4255a70b85cd27cb546aef2ff9e6b313cb4dd9d"
     },
     {
       "path": "tavern-plugin/lib/domain/conversation-fork-point.js",
@@ -716,18 +801,23 @@
     },
     {
       "path": "tavern-plugin/lib/domain/conversation-initialization.js",
-      "size": 22829,
-      "sha256": "60d2e83c92e1e45aeaad3b9829b781d068d9600ffb50bb20394e73ea9e4471f1"
+      "size": 22989,
+      "sha256": "1af941915bd87f2725cf5b3bd04694dcb7b05f225b5d85f29744e1f4479d28b5"
     },
     {
       "path": "tavern-plugin/lib/domain/conversation-text-export.js",
-      "size": 4681,
-      "sha256": "cca65ebd3a78d345c07aed0bebec6bcb788988b85a7386938c838ff71d8ad9e9"
+      "size": 4869,
+      "sha256": "3672f335665aa131186e588414b441dd736f7580020eeb371fe46290b585e0d9"
     },
     {
       "path": "tavern-plugin/lib/domain/coordination-event-publisher.js",
       "size": 4908,
       "sha256": "201330c9a057d49cd4aeb41f69799b2e1ed9ccd9c12c2a1cc1ed108388996a1a"
+    },
+    {
+      "path": "tavern-plugin/lib/domain/creative-play.js",
+      "size": 15927,
+      "sha256": "d301cf607dbe2c5d89dad60979d4eeeedfaf12b9de35e5dce0af0b89b55fd6e8"
     },
     {
       "path": "tavern-plugin/lib/domain/dependency-projection-cache.js",
@@ -766,8 +856,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/file-resources.js",
-      "size": 56453,
-      "sha256": "c0a9e51baab2cc6107d5857ada4e050a23a763d48ad8584cee29bbd23c7f0d3a"
+      "size": 57512,
+      "sha256": "128b866da98acc65ca87dc14b6b4dc3c2ffa10737377fd3ae8f0ebc0bce78122"
     },
     {
       "path": "tavern-plugin/lib/domain/foreground-frame-session-adapter.js",
@@ -781,13 +871,13 @@
     },
     {
       "path": "tavern-plugin/lib/domain/foreground-model-selection.js",
-      "size": 6053,
-      "sha256": "abb05b7e1d975aad6de17fd12f8b05b2ce85fcc52652207e8644f774cb33cfc3"
+      "size": 7848,
+      "sha256": "e0af76050c893e5e32d52a5cc1bedea9aee3a69cb75128c268120123c6eb85dc"
     },
     {
       "path": "tavern-plugin/lib/domain/foreground-orchestration-strategies.js",
-      "size": 24861,
-      "sha256": "6b59e3affa56b0459cbb8da96ccdc8498d6b9e2c2feabd78985010998c29bc60"
+      "size": 26087,
+      "sha256": "476f2439a9cee060929403af5e7877241413e7bf2fb37277367b6c2b1f57b4d8"
     },
     {
       "path": "tavern-plugin/lib/domain/frame-resources.js",
@@ -806,8 +896,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/frontend-module-graph.js",
-      "size": 6656,
-      "sha256": "b1082d85fd6ad200f943b083cc81f50439579c23e09366607f7fbe25b66fa0f9"
+      "size": 8386,
+      "sha256": "11329c8b467abc556ddbdbe50a2fa208d2e91c5e050e5e956c0a8f67ba9bdcd3"
     },
     {
       "path": "tavern-plugin/lib/domain/frontend-world-info.js",
@@ -817,7 +907,7 @@
     {
       "path": "tavern-plugin/lib/domain/full-prompt-template-assets.js",
       "size": 4179,
-      "sha256": "a6bc990f32a1514cb28ea77829047c0e90efc122b3df4115e95e3350a803922f"
+      "sha256": "9c64f555418f39ebc8fe442e9f3af9cf2c2bc5781574093b4b3ed27f700fe478"
     },
     {
       "path": "tavern-plugin/lib/domain/full-prompt-template-browser-services.js",
@@ -836,8 +926,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/full-prompt-template-input.js",
-      "size": 6343,
-      "sha256": "7b5b95c64dbd070e688e9948516ec4289cccfac903b9cf4219cadc67784eb37c"
+      "size": 8458,
+      "sha256": "ef166c9fa25f6c2753162e23e3f760a7b7f0c3f0290dd7c857147d3da1172019"
     },
     {
       "path": "tavern-plugin/lib/domain/full-prompt-template-request.js",
@@ -856,8 +946,13 @@
     },
     {
       "path": "tavern-plugin/lib/domain/full-prompt-template-worldbook.js",
-      "size": 659,
-      "sha256": "eafa5a10a80ed70db80870d429ae2dee378a49fd96dcce60227bce476d4645a2"
+      "size": 1079,
+      "sha256": "190c6126250c3f2a8580b6b75a2972a69a61c47889856a7ff32a56a3f1ff409b"
+    },
+    {
+      "path": "tavern-plugin/lib/domain/game-lore.js",
+      "size": 5749,
+      "sha256": "713ba6f268bc1d892a158566944e3fd0fbce3fa463f63588b0eff1a5853b5766"
     },
     {
       "path": "tavern-plugin/lib/domain/game-package-assets.js",
@@ -916,13 +1011,13 @@
     },
     {
       "path": "tavern-plugin/lib/domain/helper-generation-service.js",
-      "size": 22452,
-      "sha256": "4d7045792aa90f7ddc4fb557190463d0799675989d64bd91fe9905c308308f2b"
+      "size": 22927,
+      "sha256": "e985546843d36246b4567cefe1733ae8f28ac287fb921559b88593031af83c4d"
     },
     {
       "path": "tavern-plugin/lib/domain/helper-generation.js",
-      "size": 5965,
-      "sha256": "f9d991b9caaeca6dd247e70a6f805ce421afcc0f808795ffaf0eda44f5791a2d"
+      "size": 6330,
+      "sha256": "ef07eb8ed225ad389a5f0adb8b389ba7c0841889f483ed12924846fed2100e37"
     },
     {
       "path": "tavern-plugin/lib/domain/helper-native-model.js",
@@ -931,8 +1026,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/helper-native-presets.js",
-      "size": 5210,
-      "sha256": "a7c7ce2ddfefb2b184a159c6b740f9c05000502e1d15d0fa26a1fd1b8b09242f"
+      "size": 5510,
+      "sha256": "aef4c13435757004eecf6bee9dc4e52652343ed10ede158c75af18f88882c103"
     },
     {
       "path": "tavern-plugin/lib/domain/helper-preset-library.js",
@@ -956,8 +1051,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/history-recall.js",
-      "size": 10771,
-      "sha256": "63a2479eaaa465115fdcbde96c45e57460a026a337546218ea7a63b84ea1a9c4"
+      "size": 12145,
+      "sha256": "279c4d8a7df8c94590354ca9f042b75ef29b4ee8e9a79c875234b083481c5f9f"
     },
     {
       "path": "tavern-plugin/lib/domain/host-runtime-require.js",
@@ -996,8 +1091,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/izumi-connection.js",
-      "size": 16207,
-      "sha256": "6254a650336194f70c527341b7b42ecf8214e10e75bcf487c861dc5b8d1bb736"
+      "size": 16241,
+      "sha256": "6b40e14cf1d581f6930088f6608f2fb59ff46577ffe7aba4e78b699899dfc1df"
     },
     {
       "path": "tavern-plugin/lib/domain/json-draft.js",
@@ -1026,8 +1121,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/last-round-replacement.js",
-      "size": 5218,
-      "sha256": "cfa7d587c1d2e98333942208ca7a166383ddbb50bc03494eabef48e0030d7679"
+      "size": 5358,
+      "sha256": "8fb24d0274ed51550bc475788e126a8c8da9782fdd7a163ce1e979d249178e0b"
     },
     {
       "path": "tavern-plugin/lib/domain/ledger-editor.js",
@@ -1043,6 +1138,11 @@
       "path": "tavern-plugin/lib/domain/light-template-request.js",
       "size": 722,
       "sha256": "22daa28b3a39c2757edad92ec37ae61ab69f279337e3c7f66137f8bb7a128055"
+    },
+    {
+      "path": "tavern-plugin/lib/domain/local-speech.js",
+      "size": 3317,
+      "sha256": "9b94206e1d192b67e019f01683ee7959c2450e18c3837c91d9cdd438afe018d6"
     },
     {
       "path": "tavern-plugin/lib/domain/macro-date-format.js",
@@ -1096,8 +1196,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/mvu-background-settlement.js",
-      "size": 34087,
-      "sha256": "2487014fca1c1b4513a1aa770dbe0af92863bddd6def20407d02b5d7360da10d"
+      "size": 34149,
+      "sha256": "2eab1184b5338797b940f91f7afb7914f8f32f473dc746d719446045b1dfc4c8"
     },
     {
       "path": "tavern-plugin/lib/domain/mvu-companion-plan.js",
@@ -1156,8 +1256,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/mvu-diagnostics.js",
-      "size": 19165,
-      "sha256": "39adb782b9a670fcea0b0568ea2ed79a0d4b1be7f0e9fa4a5ddad53f2566a763"
+      "size": 17899,
+      "sha256": "8ba979bd3cc0a102be723edfc537d52828511e1cbc1b4ec5269fac57475a28c3"
     },
     {
       "path": "tavern-plugin/lib/domain/mvu-runtime-selection.js",
@@ -1201,8 +1301,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/opening-preparation.js",
-      "size": 22095,
-      "sha256": "d94a2e350fdec78c562c72533e096e4c26e333ff599348682320de06a8353f44"
+      "size": 23017,
+      "sha256": "d510224d0e8e92e20b9ae6298c234c8faf405f0434d5f8d0727efe4bea6134bd"
     },
     {
       "path": "tavern-plugin/lib/domain/opening-response.js",
@@ -1211,8 +1311,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/original-sp-catalog.js",
-      "size": 6304,
-      "sha256": "31145173934baa34d447bf6162a2026a381e5b5f281261124b38ae921d64ea63"
+      "size": 6312,
+      "sha256": "f127a971ba000c129c9f506941e59f330a3aff840a395cd50c574cf4e7e80c9e"
     },
     {
       "path": "tavern-plugin/lib/domain/outbound-network-policy.js",
@@ -1271,8 +1371,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/play-card-snapshots.js",
-      "size": 12137,
-      "sha256": "f56b8e4ab7ec9775a83d88d9d5d1b37fa8eaa076ca0012f0e85359ee35c6f87c"
+      "size": 15168,
+      "sha256": "78774570c62a4a6ddcc569a4e008c8bde78bd7f7229d1483fef36c7d17274b92"
     },
     {
       "path": "tavern-plugin/lib/domain/play-chat-debug.js",
@@ -1280,9 +1380,14 @@
       "sha256": "122f3fed6c4228a1ee20a04c9dd6d92a4c7bbfa151abae0c6d4c95215918b794"
     },
     {
+      "path": "tavern-plugin/lib/domain/play-checks.js",
+      "size": 5195,
+      "sha256": "d0249d68f639f328ed907f0eeda929946ee8c87b6b72a1162434039fc17a65c6"
+    },
+    {
       "path": "tavern-plugin/lib/domain/play-management.js",
-      "size": 9141,
-      "sha256": "388fe528339d7fd3ddcb599fbf9259e895d0b21d0cf57f1aedda72c65406ee9f"
+      "size": 9214,
+      "sha256": "d7b7efe22deb4be22217205014b98b5bca017a52dbbfcaa38e4914d410f029e4"
     },
     {
       "path": "tavern-plugin/lib/domain/play-runtime-settings.js",
@@ -1340,6 +1445,11 @@
       "sha256": "c8486f90f802a456357329d70e5a5fe266316aa47a06a08cbca742da230e8ae0"
     },
     {
+      "path": "tavern-plugin/lib/domain/preset-regex-binding.js",
+      "size": 4854,
+      "sha256": "a906d2edea12fdc00dfb67020d7bb44d1aadc3af362a916b2b7dd3d370b303f6"
+    },
+    {
       "path": "tavern-plugin/lib/domain/preset-sampling.js",
       "size": 3330,
       "sha256": "5f7474cda041e21aacd367183de7756bafa841c3f3d2bcd9c1dd5e71de0fa03c"
@@ -1351,13 +1461,13 @@
     },
     {
       "path": "tavern-plugin/lib/domain/private-worldbooks.js",
-      "size": 9660,
-      "sha256": "72fe92e45d131431bbea41e7769d8008ce4c9c3e1b8f1ea857dfd6eb42b16bd8"
+      "size": 9653,
+      "sha256": "b4615707e8e91b22608b65de5184e397592b5084b1fd880cd0d3570e20fde566"
     },
     {
       "path": "tavern-plugin/lib/domain/profile-retention.js",
-      "size": 17083,
-      "sha256": "c7ba93b191047a77f24ee2782ab325c8868063e42bd2971d4d7bac8b5d2c5755"
+      "size": 17109,
+      "sha256": "b235badac6cc7dd8ea9850fa9cac8c2abb7f9ff87f9d9dbbd0c3c2d11bfe076d"
     },
     {
       "path": "tavern-plugin/lib/domain/profile-session-access.js",
@@ -1373,6 +1483,11 @@
       "path": "tavern-plugin/lib/domain/readonly-json.js",
       "size": 2034,
       "sha256": "e9ecd44cf56646a0104aa5df498ba038d62423b5447bb0ccb95a02a1c17fc848"
+    },
+    {
+      "path": "tavern-plugin/lib/domain/recent-request-tools.js",
+      "size": 1910,
+      "sha256": "7c318dd5931d1f530972b476c710f156e68524c03b452defb1b86cc1a7aac36a"
     },
     {
       "path": "tavern-plugin/lib/domain/recovery-deadline.js",
@@ -1416,8 +1531,13 @@
     },
     {
       "path": "tavern-plugin/lib/domain/reply-presentation.js",
-      "size": 22966,
-      "sha256": "9e907154ecb398328a125b5337438dbd9962eda4933565836066b3f8abf7f6a0"
+      "size": 23430,
+      "sha256": "d36050f0ea16c3ba286ad9152cee337b756ba8d3872c5bee13978f83ec4c5760"
+    },
+    {
+      "path": "tavern-plugin/lib/domain/research-worldbook.js",
+      "size": 6467,
+      "sha256": "c4c58a5366205f2071d2b3427711be810b249e4e9d24e45315a4b114748f8817"
     },
     {
       "path": "tavern-plugin/lib/domain/resource-graph.js",
@@ -1435,9 +1555,14 @@
       "sha256": "806b672390e6d6557d5ed0786eb3c9ba6bc915df00a8f3c199f26ca9bc5993da"
     },
     {
+      "path": "tavern-plugin/lib/domain/resource-text-page.js",
+      "size": 1007,
+      "sha256": "66ec108c37fdb6f68306992d166f24ffd81c6f62f7d22e046ca83bff7c7f7c16"
+    },
+    {
       "path": "tavern-plugin/lib/domain/resource-version-adapter.js",
-      "size": 9406,
-      "sha256": "0949cc2545d6ef5e5558907f452795360ce745eeac5fdc169948da4e0cb77bde"
+      "size": 9672,
+      "sha256": "c344f9f559426a483cd8ecfcc582bcefe34ae53602487f2c78bf189e5760d87d"
     },
     {
       "path": "tavern-plugin/lib/domain/resource-version-panel.js",
@@ -1451,8 +1576,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/resource-version-storage.js",
-      "size": 7333,
-      "sha256": "5b7f43fb6fc339e1e4e855acefe6e97d82480304a0545a387fb4a520c97a661f"
+      "size": 8587,
+      "sha256": "5023db39d8275c8a6c02192ff96b904ff5dcaa8f0294414e711de6de63f109ea"
     },
     {
       "path": "tavern-plugin/lib/domain/resource-workspace-projection.js",
@@ -1500,6 +1625,11 @@
       "sha256": "97655ae4924213ef19f388a11d69f41896a2dfa3455f2bde427f57805c3823f1"
     },
     {
+      "path": "tavern-plugin/lib/domain/ruby-card-writer.js",
+      "size": 2964,
+      "sha256": "33298a746153e6c39fa9f16d68775f2f8d6c4bdc6cc864f7ab5c37980d129ccc"
+    },
+    {
       "path": "tavern-plugin/lib/domain/runtime-content-projection.js",
       "size": 6489,
       "sha256": "5ca06def5dac227eb322972d62d61c4fcd90bae3034bde7bdce0b8f909d87477"
@@ -1531,8 +1661,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/scene-illustration.js",
-      "size": 48824,
-      "sha256": "f3bed4445cf9d1a6d7d1ba55d346dd7c92d567b47e66310f13ac2456a2dda52a"
+      "size": 49183,
+      "sha256": "633ebe33d8bdd944eefd1e11266e9f8a3bf0087241779a7dc89ece999fbcfbbf"
     },
     {
       "path": "tavern-plugin/lib/domain/scene-image-adjustment.js",
@@ -1681,8 +1811,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/session-history-edit.js",
-      "size": 8758,
-      "sha256": "41f5c1b11018facde2cc68a3036ccd163185a9082acf1e061268e7fe51a57e85"
+      "size": 11068,
+      "sha256": "37e0852fb312fb639c34b5ba505e22ee44c8188eeb6de818e08223e3853d0103"
     },
     {
       "path": "tavern-plugin/lib/domain/session-message-source.js",
@@ -1846,8 +1976,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/sp-owned-browser-ui.js",
-      "size": 13178,
-      "sha256": "c456d5044bcf0578cd4550b2815be129289cd1ada05e66b3287633fc4935797b"
+      "size": 15280,
+      "sha256": "b9f5112920d64a8c819dcf6aed627d424c914fc43dc22053548433c52843cf32"
     },
     {
       "path": "tavern-plugin/lib/domain/sp-plot-config.js",
@@ -1926,13 +2056,13 @@
     },
     {
       "path": "tavern-plugin/lib/domain/sp129-continuation.js",
-      "size": 1926,
-      "sha256": "9a970c082bac4b2014cf09ba5ed2a50919ed1fa1b372a9ea32ad7a8c1cad85c7"
+      "size": 2267,
+      "sha256": "54d7e8dcd67337228b0b38765aecc91fe32596e50f5985a894a0193fdbe60ed0"
     },
     {
       "path": "tavern-plugin/lib/domain/sp129-data.js",
-      "size": 23600,
-      "sha256": "646809eb7384e90cfe7a358c24248018a2addcad29c277a7a4211938ccf9881d"
+      "size": 24405,
+      "sha256": "2a9e82ad1bab458de8dc1e5564343667c0506e74bb15b32f7854f40aef92ad1e"
     },
     {
       "path": "tavern-plugin/lib/domain/sp129-lifecycle.js",
@@ -1946,13 +2076,13 @@
     },
     {
       "path": "tavern-plugin/lib/domain/sp129-native-input.js",
-      "size": 4288,
-      "sha256": "890f6c626fdb0622c08738ceb49d471cae12c21b9bf6c8f5bcca5b0a99d6d82e"
+      "size": 4576,
+      "sha256": "0c6b0a69e92bd9bea6920ba88552f4c330b1106f0f8e4d0989debfb438638697"
     },
     {
       "path": "tavern-plugin/lib/domain/sp129-owned-task.js",
-      "size": 21819,
-      "sha256": "a040db9eecbe7cf964e72d0f3a9bbdda4a2dc242f0d652e4b46d0389976746d0"
+      "size": 22235,
+      "sha256": "549c1b1093348ff6fa61d408ae595035ed48b64eb57629506ac517953825822c"
     },
     {
       "path": "tavern-plugin/lib/domain/sp129-quiet.js",
@@ -1961,13 +2091,13 @@
     },
     {
       "path": "tavern-plugin/lib/domain/sp129-recovery.js",
-      "size": 19676,
-      "sha256": "6a400db09316df681e631783faa7a732f3f9fcdcc8e2de9e78e3cbe3af223f54"
+      "size": 20600,
+      "sha256": "92b6a5639a2ef624a55ab5283631a571c1b5ad09925ba75c12a5d16db0c987b9"
     },
     {
       "path": "tavern-plugin/lib/domain/sp129-source.js",
-      "size": 4016,
-      "sha256": "83e6364a8b97154ff6144ea72097a261c1fd8b62e104ccb75ef952c088f97cce"
+      "size": 4041,
+      "sha256": "e1b251f7191d037fb6b9dd102e345e690963b99946f291337034677b043eaaff"
     },
     {
       "path": "tavern-plugin/lib/domain/sp129-storage-notification.js",
@@ -1976,8 +2106,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/sp129-template-checkpoint.js",
-      "size": 3675,
-      "sha256": "a6ae7ce4170e6eedc263c737b09cd8a77a3ea78eecde6398ac7d34fc913b21c7"
+      "size": 5152,
+      "sha256": "578a3dc425d7445f0875943eb74bdd2800bea0f3b369909ba14010f30e2b86b2"
     },
     {
       "path": "tavern-plugin/lib/domain/sp129-vector-tasks.js",
@@ -1986,23 +2116,33 @@
     },
     {
       "path": "tavern-plugin/lib/domain/sp129-work.js",
-      "size": 19424,
-      "sha256": "5960f931e36ffd37725f0ac8666fde338694add0fe3d002b179d76c683eaf9a5"
+      "size": 19798,
+      "sha256": "cff1146513b98f3be29dd839889cb96749f909f136ec41383067034df0137263"
+    },
+    {
+      "path": "tavern-plugin/lib/domain/sp142-worldbook.js",
+      "size": 2409,
+      "sha256": "0194d765709d3bad4801b5cb3c9ef8a93b00ece57eca30e8945725da7ee9f980"
     },
     {
       "path": "tavern-plugin/lib/domain/st-game-features.js",
-      "size": 14237,
-      "sha256": "79c8e8664b682446082bd2d922ca7605d423711511cbd6bcc8d6ad3001c2a39c"
+      "size": 15691,
+      "sha256": "9d8c38b0b2c512aea9c52ca59cb2322eaf50ee5e47e92ec2b18c345c35fbca35"
+    },
+    {
+      "path": "tavern-plugin/lib/domain/st-generation-interceptor.js",
+      "size": 1340,
+      "sha256": "98e1d1b982efef114229c366e06134335b6ea277cab1f97fb39c8110ad529a9d"
     },
     {
       "path": "tavern-plugin/lib/domain/st-preset-compatibility.js",
-      "size": 7383,
-      "sha256": "5ec54948606373888650de98d32201c0228a4f12d803e248a263a2d6fd50c3ad"
+      "size": 7784,
+      "sha256": "693bfb0a0d2db07ab2e0c6b68cea69b329f9814c2802a050af83408794548c4a"
     },
     {
       "path": "tavern-plugin/lib/domain/st-request-projection.js",
-      "size": 3572,
-      "sha256": "75e4bb590e1dd41a05ceee2a3612f19510d51a46a2f5a8f8596028dce3f6298c"
+      "size": 3704,
+      "sha256": "981b123cce7f7059c2af30c32384c9676fab7703d6f9f9cb6771cf9bbfaa0b6d"
     },
     {
       "path": "tavern-plugin/lib/domain/status-view-declaration.js",
@@ -2026,8 +2166,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/story-ledger.js",
-      "size": 11250,
-      "sha256": "661da25ea88afc869b54374b7c7705294828d6a5dc02c8a4fd7a3fb2b8d3e97a"
+      "size": 11414,
+      "sha256": "ece3cd139ae2bc64faffe8842539b30b8fa57930ff0b277670f1179c4226ef74"
     },
     {
       "path": "tavern-plugin/lib/domain/story-timeline.js",
@@ -2051,8 +2191,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-background-script-executor.js",
-      "size": 71153,
-      "sha256": "44529c6175ed1937982a1524d71dcf30208ef94496f9eb66cb138ac257e39377"
+      "size": 78004,
+      "sha256": "986c5c57e5a8a8e2ea73704eb5b8f5e11c68a6bd34b4263786bcd05e932ccb53"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-chat-files.js",
@@ -2066,8 +2206,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-chat-transfer.js",
-      "size": 9135,
-      "sha256": "a9faf064dcd7480c2a0fc10ae3d5d82026db1a3d8ce67c07ca35521e2280ba42"
+      "size": 9156,
+      "sha256": "2cc6158f329d3b1c1226c15ae1bc0c06d7f415bbb0479b2e3996818caef8d318"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-client-assets.js",
@@ -2096,8 +2236,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-extension-runtime.js",
-      "size": 12430,
-      "sha256": "6f436ddc8f7561b54d9187cd54233347bc623efd0f73d9ec14cbd5e1ed48332d"
+      "size": 13202,
+      "sha256": "716aff478d44db73ce2426930585044d9752797fc48e66926ef37ef3dbd0fb87"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-extension-settings.js",
@@ -2106,8 +2246,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-github-script.js",
-      "size": 5091,
-      "sha256": "d7d30aa3d582b4577d83228b94e2626eacb33529eea861383a728ebe4e7f8c3f"
+      "size": 6859,
+      "sha256": "3312867f0c05c41b8a41e374279ba7799cb62be8edd5d4cc8f27c3959ececa6d"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-helper-audio.js",
@@ -2116,13 +2256,13 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-helper-context.js",
-      "size": 18389,
-      "sha256": "d3928c191acebc2534562af46c11f523aa0d1120f5f7129d1f28832c6ddb09b4"
+      "size": 19206,
+      "sha256": "2ad9eae63cd24da406b5b442ca4f35f4a5224d26bbaba8725dbb1a01db47df14"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-helper-event-journal.js",
-      "size": 23009,
-      "sha256": "d5792f4537e95140438d923fdd666bd8a353f32cf724957adb8617bd1fb5f796"
+      "size": 23098,
+      "sha256": "39f154ab493ae6f453c733dd9866eb4dba9fdbfb6268a5fc9119889ae3c88ce7"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-helper-scripts.js",
@@ -2146,13 +2286,13 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-history-operations.js",
-      "size": 16432,
-      "sha256": "ec8cebcf56925cde6103557cc6b2d109001cdbf156f73638757dee9737bf5705"
+      "size": 17333,
+      "sha256": "d9fea5062a98c43643dbd4070e608220d20e034d0ee6434b28e9b5c196824272"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-host-script-projection.js",
-      "size": 30878,
-      "sha256": "76aabed43084315e3ebb5d6db4812ab969009049a53122de7a083394e243286f"
+      "size": 32524,
+      "sha256": "44cda8b174ada317bb6ae4a36f4f06920977fd264f34898b4e47a2d77c29fad5"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-macro-engine.js",
@@ -2161,13 +2301,13 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-original-extension-129.js",
-      "size": 3064,
-      "sha256": "93660db0f18df9fbc1adaa2121db04750869b3a8d6ab62466ca8fd1824fa9947"
+      "size": 3770,
+      "sha256": "d371a0e0e6d3d65024bfd5dfa5f8b106108e7b76aadc888dcb3c5dc644c8c857"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-original-extension.js",
-      "size": 42256,
-      "sha256": "57fb81a998286dc35a80fe5a99df02d389f3541886bf3233cba244ce59402af1"
+      "size": 42308,
+      "sha256": "35d32af1dcf0223ab532e104ab792520dcffe639f1a3f12035df74a0fead8a22"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-prompt-template-runtime.js",
@@ -2201,8 +2341,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-script-asset-cache.js",
-      "size": 3736,
-      "sha256": "3bcc66ce55fee0366e779870fc3a4dc67e364532db6b24d7dfad2c409dea6853"
+      "size": 3968,
+      "sha256": "5af949dedfb859c9d9f4505b0968cf96ad1f2b30261bd37ab63900f21cebfa43"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-script-dispatch.js",
@@ -2211,8 +2351,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-script-host-adapter.js",
-      "size": 63039,
-      "sha256": "ac0a06195630e2862b66f5ad34c887bc4387b4f2ebebf00e23f731cc47b7249f"
+      "size": 65612,
+      "sha256": "b3b0c205dc89e4b8d1ef09b96b130620e727af4b46e2ff03c405d3d4a2a643a5"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-script-images.js",
@@ -2221,8 +2361,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-script-library.js",
-      "size": 41684,
-      "sha256": "9fb091c3e75c535dd5c6a217109ee015b62abd6f32bf953c102658f1e8140430"
+      "size": 42570,
+      "sha256": "66f99bcdfff880ce26043baabbda4eb0f884a12bbcce72e4d17f08f3cb0a6d28"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-script-owner.js",
@@ -2236,8 +2376,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-script-services.js",
-      "size": 11926,
-      "sha256": "cdbbd95a85f157ac36d4b5dbe82b5265ec77272bb89608c7ef12e64b7707072d"
+      "size": 12203,
+      "sha256": "127e82138aca9418f94804d48f4602e02461ec98a61fef1d4fdef9bb27d831c9"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-settings.js",
@@ -2251,8 +2391,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-skills.js",
-      "size": 5859,
-      "sha256": "816fef746ea0a9247a92a63402b989536dd1b2b44c8e822343881ffd5434245c"
+      "size": 6001,
+      "sha256": "c7459ae3f55becd6e1b189fe2419f35f2f784f149d4e27c182b83112bc79cdb0"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-sp-owned-task-service.js",
@@ -2261,8 +2401,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-sp-owner-controller.js",
-      "size": 24636,
-      "sha256": "992432f34aa463dda7b81a7513884a03fcbf80061e086d9139ef573d14d1644c"
+      "size": 28433,
+      "sha256": "f6d1653074e8e5882a621441d1335b284ec14d7e2a2c01a1d174ddc58685f27b"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-sp-task-journal.js",
@@ -2281,8 +2421,8 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-tool-restrictions.js",
-      "size": 3708,
-      "sha256": "fcf7902ba85ff06754c3f38ee9d89ea472e26c0e9122049b6d191b1137e4b2ac"
+      "size": 4936,
+      "sha256": "6cd4aaa9078ff856cafbc497105823737359f0761df9d375fdbe7e346d05ace5"
     },
     {
       "path": "tavern-plugin/lib/domain/tavern-trigger.js",
@@ -2321,13 +2461,13 @@
     },
     {
       "path": "tavern-plugin/lib/domain/tool-workbench.js",
-      "size": 7150,
-      "sha256": "6ab342ee94b21481db22a139dada77da52919e309c56640a0a77cb004c843380"
+      "size": 7225,
+      "sha256": "af52dc460d4778250f44ae0280ffb974ca5b405ba3370481aa09c2d3f26f4e07"
     },
     {
       "path": "tavern-plugin/lib/domain/turn-orchestration.js",
-      "size": 44138,
-      "sha256": "03fd62f93b598fbec6374ee88de590af4ce50d39d9d12df65c8608c074b314d4"
+      "size": 44886,
+      "sha256": "0999b297443a9a2b6d9d563df6eec1004dd32ec65a14e23d629fda66e840b792"
     },
     {
       "path": "tavern-plugin/lib/domain/usability-preferences.js",
@@ -2375,9 +2515,14 @@
       "sha256": "e6d0182b9e17263e75b8ed1a2eee38e175edd7f01e977f7dd3ea22e996c077bc"
     },
     {
+      "path": "tavern-plugin/lib/domain/worldbook-order.js",
+      "size": 4800,
+      "sha256": "a024c1457fde55d0f0f9334545d7453ccc7e175653e94347e64a803772173369"
+    },
+    {
       "path": "tavern-plugin/lib/domain/worldbook-recall.js",
-      "size": 12817,
-      "sha256": "769fa8c4c3644769e8b50bf63a85570244a48ce9f3d26a385488d90104204fbb"
+      "size": 14912,
+      "sha256": "a57d62627fca0eebd5f9a5d1095b55ab472e4b34bf172bf16acb36e7190ef11b"
     },
     {
       "path": "tavern-plugin/lib/domain/worldbook-resource.js",
@@ -2395,9 +2540,14 @@
       "sha256": "acc184defd54430a485455cde0218ab557add791ddd81550a665ea0b089d5728"
     },
     {
+      "path": "tavern-plugin/lib/domain/zip-writer.js",
+      "size": 1580,
+      "sha256": "f5d22cfa1101f4071adf850e15077f6f8c6621f814813c5148310f8ae264636a"
+    },
+    {
       "path": "tavern-plugin/lib/durable-file-promotion.js",
-      "size": 12927,
-      "sha256": "6e596e3878dfd05273434b1c426ae81b4950170ce8d8e153e20493db93d33211"
+      "size": 14217,
+      "sha256": "f6bda2e86994bc3fa31e1176c204e2dd106593547d54aa5d2f62a02f2b9bb7e9"
     },
     {
       "path": "tavern-plugin/lib/gameplay-api.js",
@@ -2406,8 +2556,8 @@
     },
     {
       "path": "tavern-plugin/lib/index.js",
-      "size": 469683,
-      "sha256": "562064e69db6a6f60e098a307e047c9b7e1e34b9eca129510ab2ea1609ff0535"
+      "size": 485869,
+      "sha256": "017f1087e7259108c2a4b29bb196705ea925f561beab733527468b375d64987f"
     },
     {
       "path": "tavern-plugin/lib/local-build.js",
@@ -2446,8 +2596,8 @@
     },
     {
       "path": "tavern-plugin/lib/vendor/THIRD-PARTY-NOTICES.md",
-      "size": 499,
-      "sha256": "57cf39bf683a76a87fbe281fb65657fce0b6051d051f1f17f51248543151c119"
+      "size": 748,
+      "sha256": "7840728c0916a76b28e816b39a32bce9b2ed102167c1d7ee851d0f76b7f3758d"
     },
     {
       "path": "tavern-plugin/lib/vendor/card-archive/LICENSE",
@@ -3015,6 +3165,16 @@
       "sha256": "40355632c2c52d0e2f627a79fada541fd897d82db5cefdfb3d631791ce73a35e"
     },
     {
+      "path": "tavern-plugin/lib/vendor/runtime-assets/dompurify/LICENSE",
+      "size": 27741,
+      "sha256": "968bdd5b053aa290a16cd073416c5ae4a8daa51076e43f2df423b9c4e2ccda0a"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/runtime-assets/dompurify/purify.min.js",
+      "size": 24825,
+      "sha256": "ef9a98b5b21aac33c73e316ef21f5cf06f68eff003a40ac953022129112cff3c"
+    },
+    {
       "path": "tavern-plugin/lib/vendor/runtime-assets/fontawesome/LICENSE.txt",
       "size": 7427,
       "sha256": "9b914eae88817d63b576eab5aafde7068c7a1abae125d7cdfb034f1da43a9afc"
@@ -3063,6 +3223,16 @@
       "path": "tavern-plugin/lib/vendor/runtime-assets/fontawesome/webfonts/fa-v4compatibility.woff2",
       "size": 4796,
       "sha256": "0ce9033c69dc714f5f45ef9bf17d55e4c46bcdfad6799a4e92b38e7781bf86bd"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/runtime-assets/handlebars/LICENSE",
+      "size": 1063,
+      "sha256": "e1955f622a2386195a4b67a1f30b9e88fde5cfb3fa95da46afdc4093bb9d0c5c"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/runtime-assets/handlebars/handlebars.min.js",
+      "size": 89375,
+      "sha256": "9274d8a9ebf63bfbd65cb657baa36d1aba9a8ce53cd5be4c05331b17371d2949"
     },
     {
       "path": "tavern-plugin/lib/vendor/runtime-assets/jquery-ui-touch-punch/README.md",
@@ -3291,223 +3461,278 @@
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/README.md",
-      "size": 2495,
-      "sha256": "0035f3c87e6d18d4ae97a8591aadc132fb5e249fb633638532884e8c94050dfa"
+      "size": 2532,
+      "sha256": "e400d927327e857db2cebdd3f5770269f50bbced792de6eee6bc70149eb2f28e"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1025.2008e49241dee242a8f6.js",
-      "size": 2549,
-      "sha256": "a4d513481ce9887547c2c4039b9df42f6041f79124c99365f686daa6dd062542"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/112.b9e6d4eef8921f2d69a8.js",
+      "size": 7395,
+      "sha256": "2e354f5026a165e94bcb4e518b6356363efcc901703feb161b7136be779cc024"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1335.90423290d71aa3d516e9.js",
-      "size": 2654,
-      "sha256": "012f863a2812bc5f99da8240f22ff181182fdb9be7fdaa7fa897e0370de284f2"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1130.bec3c1782c7b67155870.js",
+      "size": 14160,
+      "sha256": "0ecdccb35d395ec4fea4427d52f8f18d0366c57345052e091a36005e7953c46e"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1473.7dc5ee2cbdb7afd51567.js",
-      "size": 18594,
-      "sha256": "6bb2ad0ed2f638f52bef081f57d57ddfba7d0caa5e421feeab4d68fe34884887"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1154.bd4ad0578a979591da75.js",
+      "size": 2761,
+      "sha256": "576d6db8af893566a2ffb2e547b974f57920c59fbb5f22a186946d46e575c19d"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1486.34e8f9272e484a05deb1.js",
-      "size": 9640,
-      "sha256": "1e4babeeacb9a3903bd1e422fd4fa0bf973b0ef9b47cb0f37ef8585f02f715a9"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1178.a4983b2a95fb2e296c5e.js",
+      "size": 1807,
+      "sha256": "db563be254eecc0dae4e310df291c1c37658cd3fc002fade6e771a83a1be3ad7"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1697.6d926d9701a95616449f.js",
-      "size": 1826,
-      "sha256": "35b614ba1ca2ac3c98c457343f6c03223fe4ed54c7dcd07deeb3f82cfccfc77f"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1183.2ba56e4f9409135002e9.js",
+      "size": 3746,
+      "sha256": "f028e397e9a4abe80d22b9382b263ae1ff520e6d9fc7bb83e6d351213e56e1fa"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1787.db520b255b02f2b0bc4b.js",
-      "size": 2980,
-      "sha256": "6a4d25e23ea0dc754e5b3a0681a378e55f5b791a5598143848a678547159e4d6"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1274.539528d86477f9ea7e92.js",
+      "size": 4251,
+      "sha256": "be23c4062e445e215d4a667eb2e088457fba206dc6fd4039d7b2994f1024a439"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1837.ad22ad94af1c0d58d37f.js",
-      "size": 3127,
-      "sha256": "1c62c48b897c8934c50a2486857719d5dfc91b26a9a857bcc93fce275dec1c7e"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1354.cdf2102106f58ff58d57.js",
+      "size": 3568,
+      "sha256": "802e4a92be88066387c25bb2f0bd1171f801df3b63c11384fee4d23cc4d987fd"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/193.f8b80aba16838ca26da3.js",
-      "size": 5693,
-      "sha256": "9f39c30715324fef11bc03645790ff511ee6e54693b5a52848639595ded0a580"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/140.82ad4371fe27659d69ed.js",
+      "size": 4520,
+      "sha256": "8657685ed0abdf9a3fe4d52f188f70c8b972ab961343d11e0f3f51c16a7c8a3c"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/195.a7fa92a8defe466998bb.js",
-      "size": 2797286,
-      "sha256": "465f302798b96bf116220310b5741aaaf2b02a8a2b72138b4d2457f351f215fa"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1618.b0c6c2dfcea7bad9fd1d.js",
+      "size": 4510,
+      "sha256": "29c55d32c2d70e8881ecfedf124dac9dc508bb55a9f6f2d661a2a212e66f235d"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/195.a7fa92a8defe466998bb.js.LICENSE.txt",
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1660.5ab5fa5b4a51cb9a3e6a.js",
+      "size": 10254,
+      "sha256": "14c1a073485cdf5d690fc941f40509ea4d3b098af3616b9dff0dd24d47eaf660"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1664.0265a5ad6f6d09d1adda.js",
+      "size": 4292,
+      "sha256": "8793458ac4ef808133cfe5823952191f7ca3a47ac10c336e5044cc4c23ab8c0a"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1814.4c784f5c8121897efe48.js",
+      "size": 2119,
+      "sha256": "fd83cc28ddc7b8b716ebac024f0385bb9a1be77fe4a9a8a0ecf059dd027f0c1a"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1874.74faf8743d2a47fa4038.js",
+      "size": 3951,
+      "sha256": "10927b75d1e739dc2e5a026f29c370f72cd1fc1f9164500a3cfe016c72ab5be1"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/194.03d6f73831d482d54124.js",
+      "size": 5787,
+      "sha256": "5e7452399c40f7f4e8557db945ebce13b09e4f42af1bb52c79aa08d8b01c60c7"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2096.850d87605cfe336f0704.js",
+      "size": 3655,
+      "sha256": "b3fedd58e776854791d7573f790009b2ad0a8c10275dc9cef1fac7fed8361219"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2170.c610d8235322f5180200.js",
+      "size": 1997,
+      "sha256": "5d2d2faca48e7ff1461078f7545b418278aabc3d2ba83c9a55ec05c54046732a"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2430.434379b5871bfa761dc5.js",
+      "size": 1416,
+      "sha256": "593e886ebd2ce82f60272d5b65ad97f8e3ab3b67e364666c0e2dac1e117c979b"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/248.f1a7d335d0a3c3e08ec8.js",
+      "size": 4246,
+      "sha256": "8356208fd2a5a2b0b09c7eccdbda3e71a5f2a47ad13f0f6afb72547f4c93f024"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2530.94e1e018a11bdf248dc8.js",
+      "size": 3217,
+      "sha256": "75cb9f96623836a6990b3bb0f2ed5624ff9640438cdbd327260b480ad5a4565c"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2576.01ecd35a671d723f7dc2.js",
+      "size": 2797288,
+      "sha256": "bd10125aed25fe018665a9386274e1631c764f6b39dac5035df61ad1370783fa"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2576.01ecd35a671d723f7dc2.js.LICENSE.txt",
       "size": 387,
       "sha256": "951a0c98a9de3382a131975ea73b1c30b5107ae7278f4d8838993ace8354201e"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/1991.500ec8715be63d5953bb.js",
-      "size": 2991,
-      "sha256": "b5920304f5e6e3cadd10696f47ee7fdee9771e6e63dbe4b6486ccc7d0126330d"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2642.1ab57a17744a2269fdcd.js",
+      "size": 97973,
+      "sha256": "6f66976e479b92c553065e724bd8520e5dbaf04fee2c3974d7dd4b504fad1bce"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2001.a123b5e777d2716e1171.js",
-      "size": 3186,
-      "sha256": "98e4c935c9f588524073f7c2806ccc1ca4f804ce0972e94df9b97db9420e8f58"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2698.6f8cc0e0cc4f4f02fa44.js",
+      "size": 2980,
+      "sha256": "280e406f1e6aef45331f9b998e05751151cd94ad5f3e58cf1f4e1fd39db5e7ef"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2096.d3d6a56b78c976100cf3.js",
-      "size": 3655,
-      "sha256": "bd2284b5ee5f05c14a91792ff26a76a4972987fff2312994f313fc3dfa731d8e"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2791.92fd5e576dd321c70e0a.js",
+      "size": 4303,
+      "sha256": "c8210c07539fed7e7b0036663dad74973a72ab3647cb734cce3797dcb6197696"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2295.42eb197b735e25551148.js",
-      "size": 2761,
-      "sha256": "3dabe65313c480e2ca51b938b49c4bc50428cee8ec0d71b0ac25fb7101ec98e5"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/282.409a119c8e93e901aefc.js",
+      "size": 2703,
+      "sha256": "572fe75bb6476e93441e6102532281134064fc17259e45e701d7b1320f8122c4"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2309.dda7c6f17aa19a03f43d.js",
-      "size": 3070,
-      "sha256": "f95a6341f045522f720310a021bb17c533d7b863ef5dd30f576f5a5bf406fde0"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2870.9925aaed74278a281519.js",
+      "size": 13461,
+      "sha256": "3f1a6745bebe97057ace0221fb388da8effffabc3e1309d18734cf9768fa7c36"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/241.b196fda54d504e5fdc0c.js",
-      "size": 1806,
-      "sha256": "51faeb044f6ca5a597d62b83c057a9cb7e2a0568d5386bc7e6d2b545fffec6fa"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2954.48eb9a4a5b9d07d161c9.js",
+      "size": 2434,
+      "sha256": "a020e62a4738bae568ab97225d208a48711719e91e1a22b062d7abfba1a55437"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2449.7e37fc673b10de77fac3.js",
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3002.f581e2d0bc5909b66b1a.js",
+      "size": 8502,
+      "sha256": "6d36bf2553a010bb58ae1518feb7aae56d270f5c8975543b66b26329f89b056d"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3082.a8744b1826212cb028c9.js",
+      "size": 2399,
+      "sha256": "89d31e123bfd62ac337a4be1826e7ce59a2e41601a6516a017601d41da6e864c"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3096.4b3a03acf7c8440377d2.js",
+      "size": 2548,
+      "sha256": "904b28d6d035281bbef7483f77222f8945309536a97b2918ba250f73451d7ca4"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3116.982a04c98a569efc04bd.js",
+      "size": 14655,
+      "sha256": "22b84af13fc91d88c5bd17d1daa90b981f28b471c9182cc7a83fb92944dc87a6"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/312.35de9cb227796c1b7078.js",
+      "size": 3396,
+      "sha256": "b56320af983aebb41ad2f5d02a82c3a60f79ded48525c8a6fd951593820b0007"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3130.c4f3696c62363f4698d5.js",
+      "size": 1680,
+      "sha256": "db316a589328de3e0e40a841e9fa1bd40f9454ef7495cabbd87bc3cd6a8062b0"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3350.587b4b99c0164f902e42.js",
+      "size": 4909,
+      "sha256": "b00d21a9ec4cf8a9679d75953798a27b05786afbcbc5dd9e779e9c8b60ab99c1"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3504.a825a5219cb725aa8342.js",
+      "size": 8251,
+      "sha256": "7e499231363950adc0fbb921bbef9b0aab58b4deef92b7eecf33440f12e9f2bf"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3525.14932f4db901cdad90e6.js",
+      "size": 2992,
+      "sha256": "824f255cdeaa25524ffb2c871e0b0d6f259ab3acf54d80c1b7321467f172a7d5"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3550.335cc2e2b405d6c763c8.js",
+      "size": 4992,
+      "sha256": "a863c503af6b967186665cefd87580bb588dda9e870f8ad86fd8ab388a3984ca"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3550.335cc2e2b405d6c763c8.js.LICENSE.txt",
+      "size": 260,
+      "sha256": "b4edb4ca357ec7fbacb839f6c65518b23b622e664eed770c1bd934d9b73b24b4"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3556.a351d5d95155de35bb51.js",
+      "size": 3265,
+      "sha256": "57b3140d34c0f357beaff4ed628e473a3a3407b37b4cd1629fc6838ea87b1d6e"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3606.f16d7e7a13aa8cde9002.js",
+      "size": 1842,
+      "sha256": "dd21c65ac5c9cad94038a8989d5ae80ddd89119a090de4df925108c7180d380d"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3842.39a7e8a173fe17d688e5.js",
+      "size": 2654,
+      "sha256": "09e4c13825b076fa1f740527a8d8b5464203b63a08662574e25a320102527a4d"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3871.577fa43bcaf0d98157ea.js",
+      "size": 427405,
+      "sha256": "b35135205045c7d5a387bb5d6785e48fca1a6c8d35dc68535cfd252f945918d7"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4068.efd2c3c372791a41920f.js",
       "size": 3803,
-      "sha256": "ab9445ee8f9ede3be84df547f6c795726d02856d113a3829801244b1026d468b"
+      "sha256": "81c0bb9708749cbc620643535c9155873280c4a2000cfab568bf146194528a9f"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2542.6724e7ac93ca3f2c49cb.js",
-      "size": 4055749,
-      "sha256": "abb1d2bd6b48913c5bf50f225ca14f8732185244c807536ad2c25d7a1f1a5e8e"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4258.865b10621e555ec85fbe.js",
+      "size": 11271,
+      "sha256": "77d4e4c0d6842e91251ad3e8259c10b4310608a8ea726e43f078a9617a43b032"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2542.6724e7ac93ca3f2c49cb.js.LICENSE.txt",
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4393.7129f3bdbd2a35d2df82.js",
+      "size": 193861,
+      "sha256": "d332f8fa315aed68a4a8f808132fe0d627adadba075ecdaaffb8f9470634cd42"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4474.19676e422803d9fdf178.js",
+      "size": 2482,
+      "sha256": "37228bb0a8562f16582b732d84783b4bbe7b60155aba55d7249d1a1a613fc94b"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4518.941efcb04e8c8df47ce6.js",
+      "size": 2257,
+      "sha256": "3984c6d5b2aa2b18079184acf877e87c5d9ed4a57ba83f6d51370685ba5ee95f"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4524.363acd02b8ae03133bb2.js",
+      "size": 11797,
+      "sha256": "994f47a2fb7357f9e702ed3e78ceaca1cca9cc03effbe3b54d08fe3bc58a40d5"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4640.0a71b9f7594d441a1e21.js",
+      "size": 3185,
+      "sha256": "a1a2850038586d6e1144564eca746c3f573a56a8db043705036df8b760571c0e"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/476.7be394ac90187fe5c19d.js",
+      "size": 4055333,
+      "sha256": "fbc091ae76f52799cc2047eb7ee9e5e1c61e3c30ade9e30bbcfe194c23300c34"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/476.7be394ac90187fe5c19d.js.LICENSE.txt",
       "size": 188,
       "sha256": "29f856b9b8d4514fa1101e09c35b2d3b0e44c561ccf8326979b0507a42ebff2f"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2561.bef61918bcab67f4838c.js",
-      "size": 3266,
-      "sha256": "6bbdd956528e61c450848f79e7fab0bc0a79559be1f9d4fb0fb2433d9e523a6c"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/478.631b3cca155a9da103db.js",
+      "size": 117916,
+      "sha256": "d6afd38a2ccab5502f93c44d1d3ba4b22dbe58ba6a66dac30ef04eea5296c831"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/257.ae71f937dfd9ed949e15.js",
-      "size": 9040,
-      "sha256": "4e61ddfae89904a415cb9c6b10aa6cd9c073558969d662cae5288e3f7afed675"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4826.ea011c20dda5d7b7feaa.js",
+      "size": 9640,
+      "sha256": "d6127996df3f64bbf3e539778dcff540edbf61f7539956fe9601f7c22586e175"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2576.939e6ab8315e6fc59c29.js",
-      "size": 427405,
-      "sha256": "4a291924f92d751815c037cdf6d5b28f4bf0090feb4dc8b5510e913839726633"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2715.9e6aed087e9f2420bc76.js",
-      "size": 14160,
-      "sha256": "c4b137743a6f760c951dd1a8f3e06ec94157e6617a12e6f96800410ea83b0323"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2724.4c48a6603ff985725eeb.js",
-      "size": 411418,
-      "sha256": "6abf1bbe652678616c2524b0f50c12aa0e521f254242663a127b22e361e8a598"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2769.c63948a65af20d00bb99.js",
-      "size": 7396,
-      "sha256": "0e94e64138420b229549c1e0f64f7261f860e17909618aea1d612c6f4e19cd16"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/2785.9a05c96d9ccb00154d60.js",
-      "size": 3586,
-      "sha256": "569b37e517d696a5eb526876700ead0fc6b9f80d3d225407327366b27a86f559"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3441.f0864b113566fe7eb33c.js",
-      "size": 3896,
-      "sha256": "30a16712dbacf298498a2a28c968e34e548a61bf2c53bcc372cf34086cfbfbd9"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/347.2b2c4ee715ec40eb5865.js",
-      "size": 8501,
-      "sha256": "58da9ba634ecd1d874b461af4b2b65e1ec8f05bea6c65221d156f86ba5a8c855"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3580.2e77af9a1ca2d18477b0.js",
-      "size": 3749,
-      "sha256": "98bb9e691d0d0241b068fab85dcce380ef27979315e0d7103a27c99e92bdf4dd"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3745.5b3ef319956ea573aed5.js",
-      "size": 1416,
-      "sha256": "5e13d96dde07a21bb383ab1b7cb97d5e4bd00d73dc258aa0cdecdb5df3ad6d56"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3895.3dfd553b1e5a443de85f.js",
-      "size": 28977,
-      "sha256": "a20b0385367b7d58aa3b64c784f133a74464f8e9b75154b2e95db491e8891f57"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3935.60103251721686e71d66.js",
-      "size": 193857,
-      "sha256": "59e9b8dd552749fa6310a0cbd7eebfc518d03433b813680cd161c80f2742ad02"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/3947.15e831122c8d060ccd34.js",
-      "size": 97979,
-      "sha256": "d76a9f52cd0cd0b68b1367ca8394ec4b4687c3ddf1357afe666db10bf9a830ee"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4001.30e6619df3ab1c47ac13.js",
-      "size": 4510,
-      "sha256": "d77408fb34dd0f71ae3b069cba3ac4bf4eca5f30de2fe3dae5f9f1d8f95eceda"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4061.d57869f8dff785cd4c82.js",
-      "size": 2759,
-      "sha256": "a04a7133bdadd350b494ccff07ed8225515b8cebe8fcccd38ea35e4f2dcb463f"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4067.828c385ba6b851ca6dea.js",
-      "size": 6409,
-      "sha256": "7f42dc681f123f0e3b9dc445382e32e743187d12f2cf6b6754d982484c12adc4"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4073.1a65ea6064e361bf89c3.js",
-      "size": 7600,
-      "sha256": "c5ba7b3e64b141393327318624f40d109f73fcadc09f87a09823b27327a14de5"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4097.7ccc2a4ca77f69036899.js",
-      "size": 6546,
-      "sha256": "f1f7f9a3c59b697ca8a120ec00c737c6fe590867fe07377c011cd7163dd0dcfd"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4353.a0a763510f959285f75b.js",
-      "size": 2576,
-      "sha256": "ebece8864702ebd45b0b53010cae26ed7a9b99fa57e1610d167a2443b2f0435e"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4661.6b56778e31a4b64f9872.js",
-      "size": 3385,
-      "sha256": "858ee8a8721d8bae9cc4aeea3cd7be1014635b2f522dd674d056fcf68ba6af01"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4793.fea22bf95553809bb128.js",
-      "size": 5338,
-      "sha256": "fade6335340ef0a79edf2284217b6bdbad63b14961291f5fde4e6784a3e6f76f"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/481.02eb3f964390730fca25.js",
-      "size": 8023,
-      "sha256": "1d4ff20ec1174fb3b0f7d81fb9da452b00c12612eba468af6315625fd7a8acbb"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4993.527f342f85c68238a0cf.js",
-      "size": 7315,
-      "sha256": "7234a46c234eee73c2cc0a60c85454f5e8295e4be87b321053169c37a2149ba7"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4863.534426f3f8ecad637cec.js",
+      "size": 12986,
+      "sha256": "6febf3c49f025e73bd71964dbb3332d4eee3b7642709ee9c3211773942f5e446"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/4c354c82c52ca6cc2543.ttf",
@@ -3515,299 +3740,244 @@
       "sha256": "9d25513c861704be650eacef8c4588aceabdc8b668857747b5e42b299e926918"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5001.46c9a82575780c402877.js",
-      "size": 2482,
-      "sha256": "de657e563010da881b82c1509b241d05a04d110ed72f3ea6c6e479a12fdc14de"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5066.58423ea6908ec442a73d.js",
+      "size": 7065,
+      "sha256": "00e3f97cf2ca96e7d0e36840be0e9d1203acb9cdee71663678e3cfe7ed990d10"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5213.ef8e3e86e2a708d7125c.js",
-      "size": 16936,
-      "sha256": "ada7035f4e6b7170174c1bbf34c1ef7593556178d1bff616958b7bdf3186a2f0"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5338.c19613cc6e3351d99cd5.js",
+      "size": 5152,
+      "sha256": "16c83285cdf21f1bd47fe706b7867c3742f1c4f203b231063cf43184260e8c5f"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5301.58417e65a8de0249f538.js",
-      "size": 2120,
-      "sha256": "b584c202f3f7f01544865e4f88e2debcdd84e3d2c15ea37c548a0fd4e80bfd70"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5307.2d491cd8288ba975ba7e.js",
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5354.f3d738d6cce17f64d329.js",
       "size": 4157,
-      "sha256": "00cb8267d5857f6207a42e4789f8b6b29b95f5961c80b117da0055b4fc532910"
+      "sha256": "ba057e9460f99ac340186c37cb6cf8f59832e196b453cd3836ba39446e436277"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5313.57e9a3705809b7364c8f.js",
-      "size": 4521,
-      "sha256": "a6a82ad165cf838f565e63939bb4cb4381bf2f98867315e2d93c9e5aa33e8b5b"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5404.988d7948f6935aecca50.js",
+      "size": 16936,
+      "sha256": "4d3916f2fe4e3f1aeb132cc95b9c82229f1b003afe95b73bf154041ae5fb72cd"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5333.de30b60ae96d798fef2a.js",
-      "size": 117921,
-      "sha256": "c2eb94120960cb5f678f2045b9cc25c818a466fe34180339c7089c084a027a22"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5412.01a6c0e896493a3c85e9.js",
+      "size": 6545,
+      "sha256": "94c17ebccfa8768fd04b4534f8a3735125ab42673d258caeca51c95a5158cdbe"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5581.4588cb3780f1d748df6d.js",
-      "size": 10294,
-      "sha256": "159185112fd61c76a2d58bdf4efa88521d5387641b91cae2bcb0d787116b8796"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5419.97f665ce74e7fa3af489.js",
+      "size": 6723822,
+      "sha256": "3952624df634c8c6cd6ac397ac336fb604b9f8b5da19e3ee76ab7c449de0a9df"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5617.e45803d88d868e13a9b4.js",
-      "size": 7853,
-      "sha256": "9581a6f72173f970df0d9ff1f62d802bb4249d97ea86d900637aa48c21f5b241"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5693.5acfb5029459932c5a42.js",
-      "size": 7146,
-      "sha256": "3cd4af990826450a5f6ffe52d5837a705e4f48a68b5d64b2b09d6dae4fd3ed49"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5827.cfcef243e9d21485fed6.js",
-      "size": 3218,
-      "sha256": "a2d7f0ec16321c61f7709472aebc68f357761ade70e5afc037613b7237bcb9fa"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6129.1434ca2400588df86a60.js",
-      "size": 779777,
-      "sha256": "2bce949169c92686bbcca9716b91e0c3ce777f34dbd6b2e24b15f77ed12b6d19"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6183.f19e63746348832b336d.js",
-      "size": 7067,
-      "sha256": "60fe9d8ed7f6d15d6a2347f2711b5363b87939b4f992cb2a4dd2c661714907e3"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6257.ab4059b01a7301faf1eb.js",
-      "size": 1997,
-      "sha256": "43a767ab418dea026edcee3768e8f8ca08c4c248804946e9e4d631a5494d9b88"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6289.973ea01ff84017c0b775.js",
-      "size": 5325,
-      "sha256": "953b83c653c29a46f14424dbfca0ba33ef01e34a7854045533292bd99299d7f4"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6363.02995384cdefa0f2f986.js",
-      "size": 3951,
-      "sha256": "4d2be48d856d64fb0201d56a1a5c6fc908e3cce0a737eea4b38098af20238eaa"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/645.bb80138c3e3116daede1.js",
-      "size": 5296,
-      "sha256": "c2d901af948ba2cd265477eb8ef1384bdf14e0026df2d37cfb380663146bda25"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6525.680f0acb70b64d16ea89.js",
-      "size": 1764,
-      "sha256": "9ff51bdf9b9dc6e13934eb5311507a3cf5a95dc68fd90f1404cf9a14329d49f5"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6777.b17f39d0653ea7d90aad.js",
-      "size": 10254,
-      "sha256": "8503e1c37026ae07a8b9e0e19ca33c0159680111105a5ff7eb94c1594a820ad9"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6859.7b890b663e1ebac1a2f0.js",
-      "size": 3587,
-      "sha256": "36711f94497ea1b7c7a84ab45d48e0f0f92fe882b120c04110267d994762f779"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6865.a08b5c307787537be0db.js",
-      "size": 13461,
-      "sha256": "e340f35379f4f61cffcc4a0ac9a02ca3addc9c646344da75866f96d282f36818"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6917.4e2812f3f53f9a859b27.js",
-      "size": 9077,
-      "sha256": "faae287462dd33e778f3395f69d3758e97442a0c97b4e4d7ecf9c97d88d2571b"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/697.6f080ccce691f7b0a04d.js",
-      "size": 11796,
-      "sha256": "dbcce13d085562393a8d5114e3ea210a978d6dafd7bac031ff9989b5262923a5"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6984.204d2495ebffa47a0d0c.js",
-      "size": 14655,
-      "sha256": "1ff56d88528b3ffa79e1f1632e14e598fa81a53f2b3956531eccea015763770f"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7017.fa755713ea0bd3dbbfbc.js",
-      "size": 8252,
-      "sha256": "9a80d63ef676a26305093ef0ab1376411e797a1c0f9014428c1b498f9e3f38ec"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7201.30ceee7573b623a29c5c.js",
-      "size": 3568,
-      "sha256": "79ba6734e84d2b5cb12d15578ad2a178260bf210989d3b07f4b6568570c1f493"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7281.d823800c22052b1505cd.js",
-      "size": 5976,
-      "sha256": "801eda8f62d222fee2bc54f72bab2e8c94cfa07701f99cb617f2409b8e980e14"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7282.870bba237b575c76d6d3.js",
-      "size": 12990,
-      "sha256": "1e0156ce1095067bdbf8ecc62dac551970635d782aee0f63bc844d7648946cc0"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7289.c775befc4d941a498354.js",
-      "size": 23392,
-      "sha256": "4769533271a860fb1ca4937d337a3a48c7c436d66c526f53c745a7c0250ce615"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7457.e29ea074c579b2be1cda.js",
-      "size": 16393,
-      "sha256": "091e0685d17251bd2498573e4cdcd22d8c70ac697b549b140d540dbd3b69b3fc"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7519.dc9a7fc4f3da2141274e.js",
-      "size": 5787,
-      "sha256": "a9f3983029f77574df9dca129bd0598b4028765b196b641c13fd2c831c395c62"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7581.b505350100a5bf10d396.js",
-      "size": 11271,
-      "sha256": "c6ceabb1279741aeb5e2388de6da6ac13e7dff212619ae0c977b6c90e6db80a0"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7721.fa5877daa26180f53242.js",
-      "size": 4246,
-      "sha256": "60fc56998d0acfc4bbd2eaf4f177ee452511123e3476a6bb609e35e8d5c49e21"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/773.6c395245cd953adaa749.js",
-      "size": 4908,
-      "sha256": "9e371708ebe44b61c47db6466c5c0cd8adaf3e846a2e9de38f027461f050d1a5"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7889.b6bcddedca13fac8aa39.js",
-      "size": 8415,
-      "sha256": "99db337929ca5bbdd742c0eb738c559545fb1a23ba08dbcfaaca22b43a42ebdb"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8017.252408d359d8acd9a10c.js",
-      "size": 5154,
-      "sha256": "fda5972a0993368d92c6471a2debe34123246a92e8190eba55aef8acf358a996"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8021.7cefe57fd7a1d9d3a5c6.js",
-      "size": 2434,
-      "sha256": "2fcd24377dd15f709c9369ddcd6653e7351c5d8c2dade7bd033ed51dd4e08f25"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8041.6d7147dbfa4fa56ef36e.js",
-      "size": 1680,
-      "sha256": "2a87e8845b7cf332997a8313e339e3adb35b55b0f9eef8d0ac3e4058257bd0d4"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8097.927822e395284e0634d3.js",
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5538.14c98e0b23f1d135120d.js",
       "size": 1098,
-      "sha256": "8a784681b831c97cb01827da24db75c1ad63288313fd98db078a663e544ef7dc"
+      "sha256": "77a5ade96d3713343ccf1392317cd11d46fdc46ff9942024d75077eb709d3b6c"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8105.0945462bc4771d6084a6.js",
-      "size": 2706,
-      "sha256": "b88c6cb054b5f42a8c2436442b34a6fd6c160ccc50d7cb84b5a00089e9165a09"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5540.c3f789e05d6b9e42bc0b.js",
+      "size": 2759,
+      "sha256": "91532233b1db8d44a2be4cfa3f2b35d9a7fbddd8e62015ece39b84ff3b0ce1d9"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8113.5069732f117603397932.js",
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5578.bd11ffb54ed163baf6f3.js",
+      "size": 3128,
+      "sha256": "4a9c34f1e83389c0d7e4ad79b047f40fbd5c5e1cae3360ea6a86d925994ffda1"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5582.4ecc0e7e77112945f59c.js",
+      "size": 7315,
+      "sha256": "1cb07be374ac2f4458173e7f18843731651330e2a958f11a048eee7e48201eb9"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5760.cd62a90413223f644275.js",
+      "size": 7853,
+      "sha256": "d8e1941920fca2197badd0968cbbdd3ab406b82808b447a4920396869bb2ec91"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5770.966eb9164329f3ae544b.js",
+      "size": 8024,
+      "sha256": "abc5bd7f32549a26653acb5b41b41220f99759988ab25ca535532e9cbb931700"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5878.338eb0db5e52ca1c4228.js",
+      "size": 16391,
+      "sha256": "cf790cf063608d2908e0b1e79f15767f54b0b13b94490b12f5525f6cf32134d5"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/5906.3fcc0f5639e9f87c4014.js",
+      "size": 3587,
+      "sha256": "5854213deaf217e5fc54969a4d6110092310afe20badc17caeee18051c20bef9"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6202.aeb12a5e167a0a324ef3.js",
+      "size": 3587,
+      "sha256": "9b2905bec90e1ab4bf6c445dc5d3a573525e601aa550935abb3e9d168e3d9261"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6572.3341820cf5d922dac2e8.js",
+      "size": 5323,
+      "sha256": "9415b9efcfce9e588e572c6a0be0c3efb4a44e3cd2b7cb55fad4bfc962e8c9f1"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6626.a0ba4df7c72bd0624e21.js",
+      "size": 6409,
+      "sha256": "ad2590c5df58438797973bd6530256c0ef7b463644ad94626f796af9a240c443"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6830.e3120174af062e5801d2.js",
+      "size": 845,
+      "sha256": "23376ad3d47a92ea14280901bf11a8611cff1858c6f32f9e622fb17a1550c7e6"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6972.a6ece43fcafe0a851807.js",
+      "size": 2576,
+      "sha256": "7c5aa47115f85984da34e2e290dbae9f8d15c1c99f97b20f18828b5997404499"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/6980.59391bdde341f5b32918.js",
+      "size": 8415,
+      "sha256": "f544d00731eb1bca7c6af82bf37350f58c396cdcf7341d829e23f6dfbfcf6276"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7052.616c0c5284475455ddd8.js",
+      "size": 779777,
+      "sha256": "86e2438ffc88ac85efd399e819bf5c9d7c15fb2245f966215ce75abef60d94a4"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7288.943d1a5d67d7bef25ffe.js",
+      "size": 1826,
+      "sha256": "d57005f19c7a67c88b6745342846003a991922012cb13f83a65f9df73eee768d"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7322.b934283115de846477ba.js",
+      "size": 1866,
+      "sha256": "849adf2202921a8cb648a1d1f93bef41950a2033c8978c02256495a00f566862"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7364.7c8a427279f6c9aee3cb.js",
       "size": 3902,
-      "sha256": "7fbd7ab86010512c4d6b3a8039fa4a00706bd4e51c762b330d40711e3929be9d"
+      "sha256": "e9de400264815621abf307fb9bf28c4d04e1eae2e7fe62133a028b091f1948bb"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8305.8486a1c0875d3d2d25c9.js",
-      "size": 2399,
-      "sha256": "9198a9ca281656d16c71c565287547f2ceda5f8cc29c592f2832a9bd32ffcfab"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8321.bbb2ae1292ea3fe81b62.js",
-      "size": 1842,
-      "sha256": "8c561543c5deffcfd9c317d0343e9a372740b88333084727ac9c2d6cc1be6c26"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8670.4f05819df842e773c997.js",
-      "size": 4306,
-      "sha256": "4240a909ddfb9d0570227d01e13bd44d2b0eee2e07e8287180ac6c927e01e175"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8675.0dfb7277fce5bbfc6df4.js",
-      "size": 4253,
-      "sha256": "569846b2364710ec30ea1c9c3c8784d511d69261e36f77bbd3ebef73413b9933"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8801.d76e348d960849e24fe9.js",
-      "size": 2256,
-      "sha256": "391e445063d1e53461fe34567da53f28003271fec53cdf5faaedc15b47d6eabd"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/887.7e3beca06601e3a97f80.js",
-      "size": 2813,
-      "sha256": "de42f6b2353cf9ab64173814f3f753b9bb19de98573ab5ee62db22721d02f616"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9105.2822993eb429c1194924.js",
-      "size": 2181,
-      "sha256": "567e98aaac6d989b5ef166bbb9c501622e9799e678b4b517a52d8bb35df9fbd8"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9233.68f9b0f32e20ea39bca5.js",
-      "size": 4992,
-      "sha256": "abc139e3796132561c6222d2b5579c2e50899f4a237521faaac777048ec926bb"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9233.68f9b0f32e20ea39bca5.js.LICENSE.txt",
-      "size": 260,
-      "sha256": "b4edb4ca357ec7fbacb839f6c65518b23b622e664eed770c1bd934d9b73b24b4"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9601.2d0c3558dbc91c28635d.js",
-      "size": 3553,
-      "sha256": "aa7c87e8caf5e7dcf24f19ebb348e18e7571eb97aa7f148dbbf63996064bb4fe"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9743.a2bb016975c7ed0aaf20.js",
-      "size": 4481,
-      "sha256": "ffc96ee33940a38f33ea323737436717bc0394a1be9d7bb18e8651cfc4955a5f"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9781.b2bc0cdd810c55f0e37d.js",
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7402.c82eb837535bb036e078.js",
       "size": 4825,
-      "sha256": "990fdc67a7620aa9cc4eff7c677bad739a3cb90c6b7503dfc65908de8ac20059"
+      "sha256": "2c18a19ed3fc67cf3a1dfac73bfa73cf89072140ea38d4618731373ccde3d3d2"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9805.53edbcc8cd35bbc688e9.js",
-      "size": 139900,
-      "sha256": "efbf69846b1008ae2760226982f5b8aa8a63bb5153de030f92ed40768f1994c6"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7466.d8bb5404f8d0947fb495.js",
+      "size": 5297,
+      "sha256": "6c81c27312deb6af8e3cb2cafea3dd16e590b9133b787ac8d91cc4347b4a0578"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9805.53edbcc8cd35bbc688e9.js.LICENSE.txt",
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7516.29b6b2197bc59f233675.js",
+      "size": 1764,
+      "sha256": "5885b9f25d547b3013d785e251661d314efc870280e2ec9641b32eb554cdd789"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7798.a362c351a730da9985de.js",
+      "size": 2814,
+      "sha256": "c545c613e437794a3a976ceb7b8f5c948a136a3b064d2efae34289cd75551477"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/7866.80fd4c41025fb2123856.js",
+      "size": 5339,
+      "sha256": "43eb0fbc91f785c574447e3915135e49d6a6716d8f7fc90c7f4000d2e247a85f"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8076.5f85ebe3567d13ab9a3f.js",
+      "size": 5692,
+      "sha256": "49a5c7f56c087d3bc26ed685a8af62516ec3678db1ac12bbfa2065700468ff22"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8134.50844ea11ba1d0fcf8f4.js",
+      "size": 411414,
+      "sha256": "c795ea109ba82d5244a7f98ff47d77802e17da81a525aa34e0b0876c351197f7"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8184.cacd8699b5c2358469c1.js",
+      "size": 18594,
+      "sha256": "9cf663a2231904b81efdc52471ea0c4ef360954da7d6d6841e02447ce4263ea6"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/820.a43332eac86065cdf42f.js",
+      "size": 2181,
+      "sha256": "2ec3645a8800c3acee25f18df03211eed8c2143b10088751fdcd84a34acb3846"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8300.51eeebc9d0f9c30f1e5c.js",
+      "size": 5975,
+      "sha256": "cc59b55561b5f1befade25330b5516df344c909fb3f910b2541335dbdd193523"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8314.c63754e2628a6274a96a.js",
+      "size": 10294,
+      "sha256": "a774f6a3e1af5cb67d6d6e86cc6ec1c20ae2965c9b00c9ad5eb34f870a82347d"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8416.827686857f3a098b5ff7.js",
+      "size": 23391,
+      "sha256": "3e2a651fcffa5fc0f83c6d1b4cd2af7a8675b0310d88cad4d539b0d248661f01"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8506.508629307155d3df88bc.js",
+      "size": 3069,
+      "sha256": "a3fed620157ce031a5ce8dd21998772b29a2333ca0e2af1cff02a618c02a7d75"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8592.c474bc6cc1ced7819453.js",
+      "size": 3896,
+      "sha256": "5f1151c85be7ad12076db48727a3ec5732541f8e09d9b2fcc47f14e9867a2bae"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8762.d41ab924bf38ac26b379.js",
+      "size": 7146,
+      "sha256": "5e48c9c6cfb4c0abb407ffbfba465c43294900ce81b80e7fe317ac4b6f9b0165"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/8868.ba1e9b7ed31d8dda9ed7.js",
+      "size": 3385,
+      "sha256": "5153ddab979c30e578180544859ea1fc0a20cf65330b5eaec7292876ed70acc4"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9010.3647d1b0479f53a1b299.js",
+      "size": 9075,
+      "sha256": "8f4f45db3a082acdc7926d6037b619b2749796c2c11ca6e106292cc65be4499a"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9130.d569342e9013676715d9.js",
+      "size": 4479,
+      "sha256": "8b9fa0e00673eea1e113c53aa45ba9316bcdce693e3032e58d1abf119240ce1c"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9204.67c28f09d51a79243542.js",
+      "size": 9041,
+      "sha256": "fd58fe7ce0501cd66e8c072decaab8ff60ce5c3670f801fe166017b595ee3c5e"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9216.511535c24453b8aceb7b.js",
+      "size": 28975,
+      "sha256": "5d628db1eae0103b333ac8c7089c77b6f1f58f4095d64954d370f3701a3a115d"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9347.0d6e2cc52889f1fc40cd.js",
+      "size": 209445,
+      "sha256": "478551fc505824d067b33f3ebe1876bfb2075897e23d94220e1387ad6112eef8"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9347.0d6e2cc52889f1fc40cd.js.LICENSE.txt",
       "size": 313,
       "sha256": "49528977863b4df6414536110b6e7f34bf634acb748153350c325b5069cea4ef"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9827.7ab5a33b9d8a0aa56702.js",
-      "size": 1865,
-      "sha256": "2b146b785513ab22a47c38643a01648a73123036c805f3669eda375ea90a1bfd"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9554.f7f3bd7c2bd7d3345b3c.js",
+      "size": 3552,
+      "sha256": "59e2ff286f2b011f6c6b364cbe2987d7c0fbcaf25079e093e8941a4fa4247463"
     },
     {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9889.3a8346bcbcbd42e33dd7.js",
-      "size": 3397,
-      "sha256": "51e63b2f071e43e73a9cf78ae43e186fdbe3de6778c21122509742708194736b"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9941.941e83b7dbea9792c767.js",
-      "size": 4294,
-      "sha256": "6aa1460632b221742320a0072e24ef26ab9864ff053c043b4922fcb6acaaf8da"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9960.0ed385fe88d6bf922e46.js",
-      "size": 6723822,
-      "sha256": "af8778380a72c8d573577d17acc3990180dc2d37c013e56ee3c03319cfe5de27"
-    },
-    {
-      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9985.7852613037a8a8bea06e.js",
-      "size": 845,
-      "sha256": "ccd7abed90210f00bca4f246a79440524fadb3368d0715998f7fe55542813039"
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/9750.5cc8852f0d4471ba48f1.js",
+      "size": 7600,
+      "sha256": "e9d7a07ef62d4ca14f04d06af89357d763ec9953d3bb3855c320bb31d1bbaffb"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/editor.worker.js",
@@ -3816,13 +3986,13 @@
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/index.js",
-      "size": 243770,
-      "sha256": "1fd652890d6aae896d665d60c5fc5530cedd3f7ee0a36040e83a7ab40f11c74a"
+      "size": 244019,
+      "sha256": "3d65d1e7a3be0546d0a044ce8f72c34b3cdceaeb2c74be91c263802721f3e24c"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/manifest.json",
-      "size": 16254,
-      "sha256": "eece79a1265f8a105ede9c2fd50e0f834d365fbda71789810dde0390de86d723"
+      "size": 16258,
+      "sha256": "ed553c41866b4747b5a6763498bc0f3b931a0c7fd5b8f60864fd41bd58be9edd"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/artifact/settings.html",
@@ -3846,8 +4016,8 @@
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/build.mjs",
-      "size": 4154,
-      "sha256": "a34d82f0235b5b05c7319d64c581e81c15d38fb095f5cd8566d4f3ba494eb877"
+      "size": 4267,
+      "sha256": "992a01ba1bb5346b4eed78697439f66ec6ced885b52213c2cb8ac0d00a9a734d"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/editor-exports-loader.cjs",
@@ -3856,8 +4026,8 @@
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/entry.js",
-      "size": 3294,
-      "sha256": "b47d693c8aa6a091c960f95e605f94f6cec9027207cb2a23d25b406b8e82911b"
+      "size": 3297,
+      "sha256": "d9b9262f3a83d91eacd4e90d125a885016cb18ed2f7e3fc53e5267eebf0ac310"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/events.js",
@@ -3880,9 +4050,14 @@
       "sha256": "34aefe88319418a5b3d82e73c829e610c56b8669e54c62aa8129dfda14454485"
     },
     {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/host-build/worker-loader.cjs",
+      "size": 1439,
+      "sha256": "362766b8313c2f4ffc296720e942e8c191364b0f9ef5231ad66a1c6921018244"
+    },
+    {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream-lock.json",
-      "size": 4670,
-      "sha256": "6f15f12e927dd71698acc569198d3e0769bbf91c6760e851cc639ed844a28dc5"
+      "size": 4731,
+      "sha256": "d5fc9e4fb49da81872d4440a423f50f3ff4e1ed98a8e4147f1f9ef39c4f2670a"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/.gitignore",
@@ -3908,6 +4083,11 @@
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/babel.config.json",
       "size": 211,
       "sha256": "677c1c7ac0229a8621f85829fb178466892e60444fb99f4b1b5bba5a4785e907"
+    },
+    {
+      "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/dist/ejs.workers.js",
+      "size": 860,
+      "sha256": "faab85d2f929ab9b0976a86fd29e4abfb82ab25fd7a778cde0e9e0928e1d64aa"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/include/reference.js",
@@ -3941,8 +4121,8 @@
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/manifest.json",
-      "size": 355,
-      "sha256": "6337ad56c4bc2f48e28f874533f690e48918900afe4bbb0d68e5125d7204e5fc"
+      "size": 358,
+      "sha256": "9bdb96626dcb6fb47c9de6b70e183b78f80d3710254ce7624384495ded02c52f"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/package-lock.json",
@@ -3991,8 +4171,8 @@
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/src/function/ejs.ts",
-      "size": 26960,
-      "sha256": "a5b1e8e45687fb53d128cdf817fe098d73e40b1a3d20d60f4fdc2c08f1aee69f"
+      "size": 28141,
+      "sha256": "c8b25830bc539002c6ca5b29b69e68a6bcc2d6349d5054ceeb3315b54e9cec0c"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/src/function/faker.ts",
@@ -4006,8 +4186,8 @@
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/src/function/inject.ts",
-      "size": 4006,
-      "sha256": "04dca525b16ce33c393b9e349aee3c37e0ded48206a8eecc069ab93e819cb9de"
+      "size": 8490,
+      "sha256": "3860272c253ae7b1d39773458392545b3196a7b3367cd49546bfa8eb77e2df37"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/src/function/json-patch.ts",
@@ -4066,13 +4246,13 @@
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/src/modules/exports.ts",
-      "size": 1972,
-      "sha256": "65b78ff7831492ef0413e25669cdd1e469758e10dbd57aeeb0cc236185266476"
+      "size": 2065,
+      "sha256": "f57392dee8fbbbc30fb16efc9f202920594f0e10afdddb647f4231cbbfb2bc42"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/src/modules/handler.ts",
-      "size": 38171,
-      "sha256": "0694fe613f72f5796587cac1023ea0ce554c3e5c122be20a9850f84008b8d91a"
+      "size": 38185,
+      "sha256": "cdff15344228d845dbce421f258ee8c1cafb57f5cf9cbca7efff651eb71fdf4e"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/src/modules/ui.ts",
@@ -4091,8 +4271,8 @@
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/src/utils/prompts.ts",
-      "size": 7501,
-      "sha256": "a30fd85ddaed666b907a73814a43115718d8595a32e9a93f6408b8f259002720"
+      "size": 8539,
+      "sha256": "2350e26bf09a1f23a6ecff387d105184ce81e340b893da3168fcf7b2fba6a9e2"
     },
     {
       "path": "tavern-plugin/lib/vendor/st-prompt-template/upstream/src/utils/zodutl.ts",
@@ -4701,8 +4881,8 @@
     },
     {
       "path": "tavern-plugin/src/client/main.js",
-      "size": 1067089,
-      "sha256": "9b61e8df87cc7d248fc4e683afe8e8f9c66ed7566dd6974df59de3a0eb1ba8e5"
+      "size": 1059655,
+      "sha256": "d8dd66dfbab73d7e6f2e0f7cb267694e7ef7270471f7cf31851bc58d96bfb0d1"
     },
     {
       "path": "tavern-plugin/src/client/modules/assistant-visibility.js",
@@ -4720,24 +4900,39 @@
       "sha256": "6cdfe80f075e6b033c41558d8ec43b9cd6b0db3fa1c9bc1b2df162fc2ec7800c"
     },
     {
+      "path": "tavern-plugin/src/client/modules/card-archive-stage.js",
+      "size": 3514,
+      "sha256": "d346dc858b169fc946922b8012f3e8bff7ab3aa7d4465d35410ac6421aaa366c"
+    },
+    {
       "path": "tavern-plugin/src/client/modules/card-archive-ui.js",
-      "size": 6220,
-      "sha256": "15c6684933b014dc18e896d21a3e4ec378585520f4c6999591a2c6316ad5bb18"
+      "size": 8791,
+      "sha256": "44c560c210e6b418705c44863072fc537dcc050c7bec1ddd6e8ac231d67c6476"
     },
     {
       "path": "tavern-plugin/src/client/modules/card-permissions.js",
-      "size": 5861,
-      "sha256": "2755ac556203d086d94eaa6f6b10812850965967c452b65499c3f9a1600d779a"
+      "size": 5986,
+      "sha256": "f0966171a4a9ff38acf992cf333384c532e28e266122bfafa95c2780b129ec3b"
+    },
+    {
+      "path": "tavern-plugin/src/client/modules/cocktail-chat.js",
+      "size": 4352,
+      "sha256": "9600194652443f6afe6fff8e9486a62cdceddff0df4006eafefbc9d2d716a793"
     },
     {
       "path": "tavern-plugin/src/client/modules/confirm-dialog.js",
-      "size": 7626,
-      "sha256": "8e1a3a51574ff7b7ec94a85b59a36af4d07bcc815708e6b522f445e65b545d43"
+      "size": 8069,
+      "sha256": "1ec43831dfe2fc68a7398bf498d560ceb960247edd443b4bd1b9003bc3066cae"
     },
     {
       "path": "tavern-plugin/src/client/modules/confirmation-actions.js",
       "size": 903,
       "sha256": "0ab1ecb189bbf9d638ad1f59956231ff838c7d27b4b21653792e4ac258e244c0"
+    },
+    {
+      "path": "tavern-plugin/src/client/modules/creative-play.js",
+      "size": 9187,
+      "sha256": "2f996fd4026785c3ecf9604795994dad6f597afcf657e2fde9fe074b9edf88f4"
     },
     {
       "path": "tavern-plugin/src/client/modules/database-provider-router.js",
@@ -4751,8 +4946,8 @@
     },
     {
       "path": "tavern-plugin/src/client/modules/extension-host.js",
-      "size": 9704,
-      "sha256": "180760c27628e87d465a926dc127161f1b06bd8df913e4800c783dda2bc36519"
+      "size": 9694,
+      "sha256": "70104ade2d723294bbef849e018ca86394cf6e76df0793079e2d12c8a80f9d4d"
     },
     {
       "path": "tavern-plugin/src/client/modules/extension-manager.js",
@@ -4791,8 +4986,8 @@
     },
     {
       "path": "tavern-plugin/src/client/modules/github-extension-host.js",
-      "size": 15281,
-      "sha256": "c824352e9f7ba4d62631309e18fd9be7bb261e3cfa95a40504ca91a70bdba40d"
+      "size": 29684,
+      "sha256": "2bb036041bd0b27bd8c618d36aec4ca5ff1c5b5e417ee4736f84ed67e7fcfa35"
     },
     {
       "path": "tavern-plugin/src/client/modules/helper-audio-bridge.js",
@@ -4810,24 +5005,39 @@
       "sha256": "9567a16a26e6bfc6e9785fbb749294e9dd91fb47031b74d79a0cfa0ca8a405d4"
     },
     {
+      "path": "tavern-plugin/src/client/modules/helper-frame-document.js",
+      "size": 11165,
+      "sha256": "c533e6cb65454ecafeecb6a6da2960698a70efd9c60290b8361a95279f2fb00e"
+    },
+    {
+      "path": "tavern-plugin/src/client/modules/helper-frame-module-loader.js",
+      "size": 6462,
+      "sha256": "96a0bea8368994543500bdd9a440ed576f4c4b74b0f7e0b7c9e4aa9aebc446ec"
+    },
+    {
+      "path": "tavern-plugin/src/client/modules/helper-frame-transport.js",
+      "size": 6298,
+      "sha256": "c10411ad10ba13999fe673c4ebab31ea1b0742b539dd590303017b1d513e7d74"
+    },
+    {
       "path": "tavern-plugin/src/client/modules/helper-native-presets.js",
-      "size": 4660,
-      "sha256": "9cfa97b80cd030688e2e8560061fd06d2b67fec3827d6c97b00a8316d48e2e9a"
+      "size": 4794,
+      "sha256": "a8c7e467e938907ef941fe2e62005e4eb8218ab02c30be247f4930fc9e5dc900"
     },
     {
       "path": "tavern-plugin/src/client/modules/helper-preset-library.js",
-      "size": 3080,
-      "sha256": "268ae4575ef97bd0f5c5b642d7f0e5034d8da81d1591cfd3a8892c08ec166c52"
+      "size": 3111,
+      "sha256": "f03781e4d7c44676a359bcfda3810ed3f01e2eb83774f971a4be2da3d7758f61"
     },
     {
       "path": "tavern-plugin/src/client/modules/helper-slash.js",
-      "size": 8346,
-      "sha256": "4c1be56dea61636e0ff995cff17719a2ecedd2e6020ed31ca85e72339d04d8d7"
+      "size": 8767,
+      "sha256": "16fca72f15e15ff7f05814f0366f3c56a20b8e5963774dd966f05d12097b5310"
     },
     {
       "path": "tavern-plugin/src/client/modules/helper-utilities.js",
-      "size": 6233,
-      "sha256": "ec39022a82089863e474d49989be61884c58b2ac25613b6cbba16d9e023610a6"
+      "size": 7792,
+      "sha256": "22d23fe0942e84c55c9e32754ed116b471404c3dc7c377627169667256c2713f"
     },
     {
       "path": "tavern-plugin/src/client/modules/helper-worldbook-library.js",
@@ -4835,9 +5045,14 @@
       "sha256": "c64a5fb61122913a2dbf40763eda76d753f2c374faddebc2fe3e08b2ecd16d97"
     },
     {
+      "path": "tavern-plugin/src/client/modules/helper-writer-context.js",
+      "size": 4282,
+      "sha256": "7f4571c4359cf4bda0671c54e0a2be57c4885e8b8cea0a4ccdb6b45aa8cec345"
+    },
+    {
       "path": "tavern-plugin/src/client/modules/history-viewport.js",
-      "size": 5558,
-      "sha256": "4bc5eaca95cc1e520c1fc34309e5a3662276e5446121737eb39966404ed95148"
+      "size": 7809,
+      "sha256": "b561c6ef2c2b02e400262a139ddab80aa9aa7ff5a8f619c93dfee963e48a2683"
     },
     {
       "path": "tavern-plugin/src/client/modules/history-window.js",
@@ -4891,8 +5106,8 @@
     },
     {
       "path": "tavern-plugin/src/client/modules/play-settings.js",
-      "size": 12112,
-      "sha256": "95650e78e35ed456d3ba54a66133342b31e2b09552f503010e4f0191e7750f64"
+      "size": 16868,
+      "sha256": "28e738568d94535cd40c0091609002fe15dadb8de3f87084cba316194baf92f0"
     },
     {
       "path": "tavern-plugin/src/client/modules/preference-storage.js",
@@ -4901,8 +5116,13 @@
     },
     {
       "path": "tavern-plugin/src/client/modules/prompt-template-panel.js",
-      "size": 17082,
-      "sha256": "e598a0e26bc927340bfef4b92dc356845dbc80bd69426db53d992be2d7ee0b71"
+      "size": 17085,
+      "sha256": "f06c65aaa4c36604421a55514b640668370480b25d9429161bb9727d463a960c"
+    },
+    {
+      "path": "tavern-plugin/src/client/modules/reading-controls.js",
+      "size": 4082,
+      "sha256": "7e944bdf36066f295cfec5a7572df89cb1901c128dc6f15f8d9e899bdf87861d"
     },
     {
       "path": "tavern-plugin/src/client/modules/resource-permissions.js",
@@ -4926,23 +5146,23 @@
     },
     {
       "path": "tavern-plugin/src/client/modules/script-file-bridge.js",
-      "size": 5819,
-      "sha256": "7924db14ee67a6bfb42de63695f4016b8c3401dada93fdde4602fc54361e8a85"
+      "size": 7470,
+      "sha256": "b08ade008df788f50fa84a487217723d2a38895c1ea01100112b593faf8278fe"
     },
     {
       "path": "tavern-plugin/src/client/modules/script-generation-bridge.js",
-      "size": 10858,
-      "sha256": "e66e7b74bc264b34def2dbb4e125e4c206eabb32284b39187a7515bfeba7d845"
+      "size": 11217,
+      "sha256": "823d5efbd7daf238dfd6b0b64d7ea4cd5d3a21cac2106c9d4789844b3771f1a3"
     },
     {
       "path": "tavern-plugin/src/client/modules/script-library-bridge.js",
-      "size": 4984,
-      "sha256": "4a59dfcade3b538b53196a818d4aa25b109d240a9719b21ba182da4c19a1f4dd"
+      "size": 5196,
+      "sha256": "d20290bad2e80e0b8e93f04531a0a2eef9866176a6c9b0c539703e36af49b80e"
     },
     {
       "path": "tavern-plugin/src/client/modules/script-manager.js",
-      "size": 32475,
-      "sha256": "3f3222731c11396483d5016a956b3f5841dfdbf051efc3c5eed28334c76c5232"
+      "size": 33823,
+      "sha256": "5c5a9dbfabbd57267d648a8ae0399168e26c10078f161f499cc8b89af5d5279b"
     },
     {
       "path": "tavern-plugin/src/client/modules/script-storage-bridge.js",
@@ -5016,8 +5236,8 @@
     },
     {
       "path": "tavern-plugin/src/client/modules/st-migration.js",
-      "size": 69042,
-      "sha256": "268dd71837ef1b0d206593306741e52919eea0dfb5087366acf355b978236f35"
+      "size": 69517,
+      "sha256": "0f53c321f42808e12487369cb6c2d57eee025a55e59e82a8f3ad53f3b290b0e5"
     },
     {
       "path": "tavern-plugin/src/client/modules/status-display-refresh.js",
@@ -5036,8 +5256,13 @@
     },
     {
       "path": "tavern-plugin/src/client/modules/story-ledger.js",
-      "size": 9008,
-      "sha256": "261e48a22ffc1656abc22a30eafb446b945d7b0c5c235c8d3f6075df8c1cf7fb"
+      "size": 10005,
+      "sha256": "02cb350fce20b7054700cd787e84627a4db8d93ce24b733c3240361305de2a62"
+    },
+    {
+      "path": "tavern-plugin/src/client/modules/story-speech.js",
+      "size": 8330,
+      "sha256": "0a2ff03f6baf9d59ef08a74cac42798d586d09e3783aeffeaff4d0871619f46d"
     },
     {
       "path": "tavern-plugin/src/client/modules/template-worker-bridge.js",
@@ -5046,8 +5271,8 @@
     },
     {
       "path": "tavern-plugin/src/client/modules/tool-workbench.js",
-      "size": 7830,
-      "sha256": "3cdfe412c0d74058d7fd785104b4c9cd247b8ee43b7087798d1a0d28a1f4f0fb"
+      "size": 8445,
+      "sha256": "1b92b3e83b781a751cf1ab056d604ed4a67a90e81f55e4bf5c4356877996d9f2"
     },
     {
       "path": "tavern-plugin/src/client/modules/usability-settings.js",
@@ -5061,8 +5286,8 @@
     },
     {
       "path": "tavern-plugin/src/client/modules/worldbook-manager.js",
-      "size": 9275,
-      "sha256": "1bfb267cbc19419d34499e093f4a7a9bb51de6e05fcf58d2247c717e304de6cb"
+      "size": 15934,
+      "sha256": "c81372b9a94b5302d1559be992f017297c65af4cbd4880d719abcf7d2c2ac5f5"
     },
     {
       "path": "tavern-plugin/src/client/modules/worldbook-transfer.cjs",
@@ -5071,8 +5296,8 @@
     },
     {
       "path": "tavern-plugin/src/client/opening-preview.js",
-      "size": 16376,
-      "sha256": "05dac7b6b099dbd90e2c1f10fe309a6c29c6b7ad6e3b4ca297c7fe3dbde158a6"
+      "size": 16550,
+      "sha256": "7cb171ec4547abeb4165340a78ee11485358c2d11e13d5a9ba5053507dbc79e9"
     },
     {
       "path": "tavern-plugin/src/client/request-context.js",
@@ -5101,8 +5326,8 @@
     },
     {
       "path": "tavern-plugin/src/client/text-colors.js",
-      "size": 13456,
-      "sha256": "03bbd5468c31f40ac33adca27480c58831cb39240194113d3d9b5553c0280cdd"
+      "size": 13606,
+      "sha256": "00e14cd8c44098a1df4c6ffd5c565c72824a2afa196bb8aace628bf73419cff9"
     },
     {
       "path": "tavern-plugin/src/client/text-resource-file.js",
