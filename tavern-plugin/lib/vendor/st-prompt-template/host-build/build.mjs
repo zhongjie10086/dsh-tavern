@@ -21,6 +21,7 @@ export async function buildTemplatePlugin({ dependencyRoot, outputPath }) {
     resolve: { extensions: ['.ts', '.js'], modules: [resolve(dependencyRoot, 'node_modules'), 'node_modules'] },
     module: { rules: [
       { test: /code-editor\.ts$/, enforce: 'pre', use: {loader: resolve(here, 'editor-exports-loader.cjs')} },
+      { test: /[\\/]function[\\/]ejs\.ts$/, enforce: 'pre', use: {loader: resolve(here, 'worker-loader.cjs')} },
       { test: /\.ts$/, exclude: /node_modules/, use: { loader: require.resolve('babel-loader'), options: { configFile: false, babelrc: false, presets: [require.resolve('@babel/preset-typescript')] } } },
       { test: /\.css$/, use: [require.resolve('style-loader'), require.resolve('css-loader')] }
     ] },

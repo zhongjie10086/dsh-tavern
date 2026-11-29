@@ -610,6 +610,16 @@ body.dsh-tavern-shell-active [data-ref-chip="file"] { max-width: calc(100% - 4px
 .dsh-tavern-worldbook-kind { border: 1px solid rgba(166,107,53,.45); border-radius: 999px; background: rgba(166,107,53,.08); color: #a66b35; cursor: pointer; padding: 2px 7px; font-size: 10px; }
 .dsh-tavern-worldbook-trigger { display: block; max-width: 100%; margin: 0 0 6px; padding: 1px 0; overflow: hidden; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 10px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .dsh-tavern-worldbook-trigger:hover { color: #a66b35; }
+.dsh-game-lore { margin: 8px 0; min-width: 0; }
+.dsh-game-lore > summary { cursor: pointer; padding: 8px 0; }
+.dsh-game-lore-body { font-size: 14px; line-height: 1.5; }
+.dsh-game-lore-body li { margin-block: 4px; }
+.dsh-game-lore-body li > span { margin-inline-end: 8px; }
+.dsh-game-lore :is(fieldset,textarea,select) { box-sizing: border-box; min-width: 0; max-width: 100%; }
+.dsh-game-lore :is(label,textarea) { display: block; margin-block: 6px; }
+.dsh-game-lore textarea { width: 100%; }
+.dsh-game-lore :is(pre,p) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dsh-game-lore button { margin: 2px; }
 .dsh-tavern-worldbook-note { margin: -2px 0 8px; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.5; }
 .dsh-tavern-worldbook-sort { display: flex; align-items: center; gap: 7px; width: fit-content; margin: 2px 0 12px; padding: 4px 5px 4px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-secondary); cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,.04); }
 .dsh-tavern-worldbook-sort:focus-within { border-color: rgba(166,107,53,.65); box-shadow: 0 0 0 2px rgba(166,107,53,.12); }
@@ -1236,3 +1246,23 @@ html.dsh-tavern-hide-process [data-chat-flow-kind="context"]:has(.dsh-tavern-sto
  .dsh-tavern-settings-panel .dsh-tavern-settings-row { padding:14px; }
  .dsh-tavern-settings-nav { gap:6px; }
 }
+.dsh-tavern-story-speech summary { cursor: pointer; font-weight: 600; }
+.dsh-tavern-story-speech > label { display: grid; grid-template-columns: 5em minmax(0, 1fr); align-items: center; gap: .5em; margin: .6em 0; }
+.dsh-tavern-story-speech select, .dsh-tavern-story-speech input { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; }
+.dsh-tavern-story-speech > div { display: flex; flex-wrap: wrap; gap: .4em; }
+.dsh-tavern-speech-passage { max-height: 6em; overflow: auto; overflow-wrap: anywhere; }
+
+.dsh-creative-play > details { padding: .5rem 0; border-bottom: 1px solid color-mix(in srgb, currentColor 13%, transparent); }
+.dsh-creative-play > details > summary { cursor: pointer; font-weight: 600; }
+.dsh-creative-play details[open] > summary { margin-bottom: .5rem; }
+.dsh-creative-play .dsh-creative-check { display: flex; align-items: center; gap: .45rem; margin: .45rem 0; }
+.dsh-creative-play .dsh-creative-check input { width: auto; flex: none; margin: 0; }
+.dsh-creative-play button { margin: .15rem .3rem .15rem 0; }
+.dsh-creative-result { margin-top: .65rem; }
+.dsh-creative-routes article { padding: .6rem 0; border-top: 1px solid color-mix(in srgb, currentColor 13%, transparent); }
+.dsh-creative-routes article p { margin: .25rem 0; }
+
+/* Scope the extension preference to native play Markdown code blocks. */
+.dsh-tavern-colored-markdown pre.dsh-cocktail-code {cursor:pointer}
+.dsh-tavern-colored-markdown pre.dsh-cocktail-code::before {content:attr(aria-label);display:block;font:inherit;color:inherit;opacity:.75}
+.dsh-tavern-colored-markdown pre.dsh-cocktail-code[aria-expanded="false"] > * {display:none}

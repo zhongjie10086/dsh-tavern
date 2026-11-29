@@ -1,3 +1,4 @@
+import {changePresetRegexBinding} from './preset-regex-binding.js'
 import {createHash} from 'node:crypto'
 import {assertPluginJson} from './tavern-chat-plugin-data.js'
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -43,9 +44,13 @@ export function createNativePresetLibrary({presets,chats,store,assertOwner,remov
    if(!chat||isBusy(chat)||Object.values(chat.timeline?.operations||{}).some(op=>op.status==='running'))throw Error('请等待生成和后台任务完成后再修改预设')
    const name=String(command.name||'').trim()
    if(!name||name.length>160||/[\\/:*?"<>|]/.test(name)||['.','..','in_use'].includes(name))throw Error('预设名称无效')
-   if(!['native-save','native-delete'].includes(command.kind))throw Error('未知原生预设操作')
+   if(!['native-save','native-delete','native-regex-binding'].includes(command.kind))throw Error('未知原生预设操作')
    const entry=(await catalog(sessionId)).entries.find(e=>e.name===name),previous=entry?await presets.readDocument(entry.path):null
    if(command.expectedDigest!==(previous?digest(previous):null))throw Error('预设已被其他操作修改，请重新读取后重试')
+   if(command.kind==='native-regex-binding') {
+    if(!previous)throw Error('预设不存在：'+name)
+    command={...command,kind:'native-save',preset:changePresetRegexBinding(previous,command.enabled)}
+   }
    if(command.kind==='native-delete'&&!entry)throw Error('预设不存在：'+name)
    if(command.kind==='native-save') {
     assertPluginJson(command.preset,'原生预设')

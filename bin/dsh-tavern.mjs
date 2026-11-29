@@ -23,13 +23,14 @@ function fail(message) {
 }
 
 function usage() {
-  console.log('用法：dsh-tavern install [--host cli|desktop|android] | {update|start|launch|open|stop|restart|status} | doctor [--repair]（stop/restart 可显式使用 --force）')
+  console.log('用法：dsh-tavern install [--host cli|desktop|android] | {update|start|launch|open|stop|restart|status} | doctor [--repair]（stop/restart 可显式使用 --force，stop --for-backup 等待配置写完）')
   console.log('launch：启动或复用服务并只打开一个网页。启动计时从命令处理开始，browser.open.accepted 仅表示系统接受打开命令，页面和人物卡脚本可能仍在加载。')
 }
 
-function stopOptions(args) {
-  if (args.some(value => value !== '--force')) throw new Error('停止服务只接受 --force 参数')
-  return { force: args.includes('--force') }
+function stopOptions(args, allowBackup = false) {
+  if (args.some(value => value !== '--force' && !(allowBackup && value === '--for-backup'))) throw new Error('无法识别停止服务的参数，请查看 --help')
+  if (args.includes('--force') && args.includes('--for-backup')) throw new Error('停服备份需要正常关闭服务')
+  return { force: args.includes('--force'), forBackup: args.includes('--for-backup') }
 }
 
 async function main() {
@@ -59,7 +60,7 @@ async function main() {
         await launchService({ timing })
         break
       case 'stop':
-        await stopService(stopOptions(process.argv.slice(3)))
+        await stopService(stopOptions(process.argv.slice(3), true))
         break
       case 'restart':
         await stopService(stopOptions(process.argv.slice(3)))

@@ -4,11 +4,31 @@ import {walkSp129} from './sp129-source.js'
 // covered-checkpoint downgrade only after strict replay proves every retained
 // assistant boundary unchanged. Keep the original transaction's rollback/save.
 export function adaptSp129TemplateCheckpoint(ctx) {
+ if(ctx.version==='1.4.2')adaptInitialSeedNotification(ctx)
  const fn=ctx.function('commitCurrentFloorTemplateChanges_ACU'),matches=[]
  walkSp129(fn,node=>{if(node.type==='LogicalExpression'&&node.left.type==='Identifier'&&node.right.type==='AssignmentExpression'&&node.right.right.type==='CallExpression'&&node.right.right.callee.name==='beginMaterialCheckpointSync_ACU')matches.push(node)})
  if(matches.length!==1||ctx.text(matches[0])!=='N&&(F=beginMaterialCheckpointSync_ACU(C,m.index))')throw Error('SP 1.2.9 hard-delete checkpoint boundary changed')
  ctx.replace(matches[0],'(N&&B&&B.index<m.index&&await __dshConvergeHardDeleteCheckpoint_ACU(C,g,B.index,m.index),'+'assertTemplateCommitChatContext_ACU(C,t),'+ctx.text(matches[0])+')')
  ctx.insert(ctx.root.start+1,hardDeleteCheckpointProof)
+}
+
+// The first generation can materialize template rows after the host has cached
+// the header-only view. SQLite may replace the export during its subsequent reload.
+function adaptInitialSeedNotification(ctx) {
+ const hooks=ctx.rootNodes.filter(node=>node.type==='FunctionDeclaration'&&node.id?.name==='ensureInitialSeedCheckpointBeforeGeneration_ACU')
+ if(hooks.length!==1)throw Error('SP 1.4.2 首楼初始化入口不唯一')
+ const block=hooks[0].body.body[0]?.block
+ const [write,ret]=block?.body.slice(-2)||[]
+ const result=write?.declarations?.[0]
+ if(result?.init?.argument?.callee?.name!=='ensureInitialSeedCheckpoint_ACU'||result.id.type!=='Identifier'||ret?.type!=='ReturnStatement')throw Error('SP 1.4.2 首楼初始化回执形态改变')
+ const name=result.id.name
+ if(ctx.text(ret.argument)!==name+'?.success&&isSqliteMode()&&await reloadStorageProvider(),'+name)throw Error('SP 1.4.2 首楼 provider 重载边界改变')
+ ctx.insert(write.start,'const __dshSeedChat=currentChatKey_ACU(),__dshSeedKey=getCurrentIsolationKey_ACU();')
+ ctx.replace(ret,`if(${name}?.success){
+   const loaded=!isSqliteMode()||(await reloadStorageProvider())?.ok===true;
+   if(loaded&&__dshSeedChat!==null&&currentChatKey_ACU()===__dshSeedChat&&getCurrentIsolationKey_ACU()===__dshSeedKey&&${ctx.hostName}.AutoCardUpdaterAPI===${ctx.apiName})
+    ${ctx.apiName}._notifyTableUpdate({persisted:true});
+  }return ${name};`)
 }
 
 export const hardDeleteCheckpointProof=`

@@ -243,6 +243,30 @@ export function createDurableFilePromotion(options = {}) {
         return describe(info)
       } catch (error) { if (error?.code === 'ENOENT') return ''; throw error }
     },
+    async readWindow(target,offset,limit) {
+      const absolute = path.resolve(target)
+      const snapshots = await pendingSnapshots(absolute)
+      if (snapshots.length) {
+        const latest = snapshots.at(-1)
+        return { total:latest.value.length, revision:latest.path.split(PENDING_MARKER).at(-1), bytes:latest.value.subarray(offset,offset+limit) }
+      }
+      let handle
+      try {
+        handle = await open(absolute,'r')
+        const info = await handle.stat({bigint:true}), total = Number(info.size)
+        const bytes = Buffer.alloc(Math.max(0,Math.min(limit,total-offset)))
+        let read = 0
+        while (read < bytes.length) {
+          const {bytesRead} = await handle.read(bytes,read,bytes.length-read,offset+read)
+          if (!bytesRead) throw Error('文件已修改，请重新打开')
+          read += bytesRead
+        }
+        const after = await handle.stat({bigint:true})
+        if (info.size!==after.size || info.ctimeNs!==after.ctimeNs || info.mtimeNs!==after.mtimeNs) throw Error('文件已修改，请重新打开')
+        return {total,bytes,revision:[info.ino,info.size,info.ctimeNs,info.mtimeNs].join(':')}
+      } catch(error) { if (error.code === 'ENOENT') return undefined; throw error }
+      finally { await handle?.close() }
+    },
     async read(target) { return readTarget(path.resolve(target)) },
     // Content-addressed objects cannot have a newer value at the same path.
     // Their caller verifies the digest. Only an unpublished/missing target needs

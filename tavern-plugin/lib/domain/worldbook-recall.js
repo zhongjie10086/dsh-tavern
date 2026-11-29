@@ -1,3 +1,4 @@
+import { orderAdmittedEntries, preparedOrderParts } from './worldbook-order.js'
 import { bm25Scores, buildBm25Index, tokenizeBigram } from './worldbook-bm25.js'
 import {BoundedRegExp} from './bounded-regex.js'
 import { projectAgentContent } from './runtime-content-projection.js'
@@ -119,15 +120,31 @@ function selectKeywordEntries(ordered, limit, body) {
   return [...ordered.slice(0, first), ...tied.filter(entry => chosen.has(entry))]
 }
 
-function latestBody(chat) {
+// A lone Chinese bigram commonly matches pronouns such as “他们” in an
+// unrelated scene. The automatic fallback needs a longer current-text anchor.
+function recallAnchors(text) {
+  const terms = new Set()
+  for (const [segment] of text.toLocaleLowerCase().matchAll(/[\p{Script=Han}]{3,}|[a-z0-9_]{3,}/gu)) {
+    if (/^[a-z0-9_]/.test(segment)) terms.add(segment)
+    else {
+      const chars = Array.from(segment)
+      for (let i = 2; i < chars.length; i++) terms.add(chars[i - 2] + chars[i - 1] + chars[i])
+    }
+  }
+  return terms
+}
+
+function recentBodies(chat, limit) {
+  const bodies = []
   const messages = Array.isArray(chat && chat.messages) ? chat.messages : []
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
     if (!message || message.role !== 'assistant') continue
     const text = (str(message.sourceText) || str(message.text)).trim()
-    if (text !== '') return text
+    if (text) bodies.push(text)
+    if (bodies.length >= limit) break
   }
-  return ''
+  return bodies
 }
 
 function regexKey(value) {
@@ -205,9 +222,9 @@ function readRecorder(entries, turn) {
 
 /** Constant Tavern entries are part of the stable play prefix and never enter cooldown. */
 export function constantWorldBookContext(input = {}) {
-  const entries = tavernOrder(enabledEntries(input.worldBook).filter(function (entry) {
+  const entries = orderAdmittedEntries(tavernOrder(enabledEntries(input.worldBook).filter(function (entry) {
     return entry.constant === true && !isMvuUpdateEntry(entry) && (input.includeTemplates===true || !isWorldBookTemplateEntry(entry))
-  }))
+  })), input.worldBook, input.chat?.worldBookResidentOrder)
   return {
     context: entries.map(function (entry) { return str(entry.content).trim() }).filter(Boolean).join('\n\n'),
     refs: entries.map(function (entry) { return str(entry.ref) }),
@@ -226,9 +243,9 @@ export function projectWorldBookTemplates(input = {}) {
   const runtime = input.runtime
   if (!runtime || typeof runtime.render !== 'function') throw new Error('缺少世界书模板运行时')
   const resources = allEntries(input.worldBook)
-  const controllers = tavernOrder(resources.filter(function (entry) {
+  const controllers = orderAdmittedEntries(tavernOrder(resources.filter(function (entry) {
     return entry.enabled !== false && entry.constant === true && !isMvuUpdateEntry(entry) && (input.includeConstants === true || isWorldBookTemplateEntry(entry))
-  }))
+  })), input.worldBook, input.chat?.worldBookResidentOrder)
   let scopes = {
     global: clone(input.globalVariables || {}),
     initial: clone(input.chat && input.chat.promptTemplateInitialVariables || {}),
@@ -286,17 +303,38 @@ export function prepareWorldBookRecall(input = {}) {
     return { kind: 'skip', context: '', refs: [], totalChars: 0, reason: 'empty', recordReads: emptyRecorder }
   }
   const totalChars = all.reduce(function (total, entry) { return total + charCount(entry.content) }, 0)
-  const body = str(input.latestBody) || latestBody(input.chat)
-  const matched = tavernOrder(all.filter(function (entry) {
-    return entry.constant !== true && !isCoolingDown(input.chat, entry, input.turn) && keywordMatch(entry, body)
-  }))
-  const selected = selectKeywordEntries(matched, worldBookRecallLimit(input.limit), body)
+  // Standalone script scans already carry their own input and history contract.
+  const bodies = input.latestBody ? [str(input.latestBody)] : recentBodies(input.chat, 10)
+  const body = bodies[0] || ''
+  const eligible = all.filter(entry => !entry.constant && !isCoolingDown(input.chat, entry, input.turn))
+  const windows = new Map([[1, body]])
+  let activated = eligible.filter(entry => {
+    const depth = Math.min(10, Math.max(1, Math.floor(Number(entry.scanDepth)) || 1))
+    if (!windows.has(depth)) windows.set(depth, bodies.slice(0, depth).join('\n'))
+    return keywordMatch(entry, windows.get(depth))
+  })
+  if (!activated.length && bodies[1] && body.trim()) {
+    // Require both the previous trigger and a current lexical anchor in this entry.
+    const recent = bodies.slice(0, 2).join('\n')
+    const previous = eligible.filter(entry => entry.scanDepth == null && !isWorldBookTemplateEntry(entry) && keywordMatch(entry, recent))
+    if (previous.length) {
+      const current = recallAnchors(body)
+      activated = previous.filter(entry => {
+        for (const term of recallAnchors([entry.title, entry.content].join('\n'))) if (current.has(term)) return true
+        return false
+      })
+    }
+  }
+  const matched = tavernOrder(activated)
+  const admitted = selectKeywordEntries(matched, worldBookRecallLimit(input.limit), body)
+  const selected = orderAdmittedEntries(admitted, input.worldBook, input.chat?.worldBookDynamicOrder, 'dynamic')
   return {
     kind: 'keywords',
     context: selected.map(function (entry) { return str(entry.content).trim() }).filter(Boolean).join('\n\n'),
     refs: selected.map(function (entry) { return str(entry.ref) }),
     totalChars,
     matchedCount: selected.length,
+    ...(input.captureOrder && selected.length > 1 ? { orderParts: preparedOrderParts(input.worldBook, selected) } : {}),
     recordReads: readRecorder(selected, input.turn)
   }
 }

@@ -1,8 +1,10 @@
+import { reorderPreparedWorldbook } from './worldbook-order.js'
 import { composeTavernRegexScripts } from './card-extension-reading.js'
 import { personaFrameInput } from './play-management.js'
 import { inputAttachments } from './player-input-content.js'
 import { scriptPromptFrameInputs, consumeScriptPrompts } from './tavern-script-prompts.js'
 import { openingCommandPrompt, consumeOpeningCommandPrompt, settleOpeningCommandPrompt } from './opening-command.js'
+import {bindPlayChecks,playTurnPrompt} from './play-checks.js'
 import { bindManualMvuNotice, manualMvuPrompt, commitManualMvuNotice } from './manual-mvu-edit.js'
 import { effectiveGamePreset, resolveGamePreset, adviceFrameInput } from './st-game-features.js'
 import { databaseState, databaseRecall } from './sp-database.js'
@@ -305,6 +307,7 @@ export function createTurnOrchestrator(options) {
       foregroundOperation = begun.value
       const operation=chat.timeline.operations[foregroundOperation.operationId]
       bindManualMvuNotice(chat,{turn,requestId})
+      bindPlayChecks(chat,operation)
       operation.manualMvuRequestId=requestId
       chatChanged=true
       operation.runtimeRandomSeed ||= requestId?JSON.stringify([chat.id,operation.basedOn.branchId,requestId]):operation.id
@@ -388,6 +391,7 @@ export function createTurnOrchestrator(options) {
     // 保存好的下一轮上下文，玩家输入和候选项选择都不能在此重新触发匹配。
     // 脚本显式提供的扫描文本单独复用同一匹配器，不把玩家输入混入扫描。
     const templateWorldBook = await projectWorldBookTemplates({ chat, card, turn, userText: runtimeUserText })
+    if (chat.preparedWorldBook?.orderParts?.length) reorderPreparedWorldbook(chat)
     const scriptWorldBook = typeof options.projectScriptPromptWorldbook === 'function' ? await options.projectScriptPromptWorldbook({ chat, card, turn }) : null
     let worldBookContext = [str(chat.preparedWorldBookContext).trim(), str(scriptWorldBook && scriptWorldBook.context).trim(), templateWorldBook?.dynamicConstants ? '' : str(templateWorldBook && templateWorldBook.context).trim()].filter(Boolean).join('\n\n')
     if (typeof options.prepareDatabaseMemory === 'function') {
@@ -412,13 +416,14 @@ export function createTurnOrchestrator(options) {
     try { if (typeof options.prepareDatabasePlot === 'function') plot = await options.prepareDatabasePlot({ chat, card, userText: runtimeUserText, worldBookContext, signal: input.signal, operationId: foregroundOperation.operationId }) }
     catch (error) { input.signal?.throwIfAborted(); options.onPreparationWarning?.(error) }
     input.signal?.throwIfAborted()
+    const playPrompt=playTurnPrompt(chat,chat.timeline.operations[foregroundOperation.operationId])
     const frame = frameBuilder.build({
       chatId: chat.id,
       branchId: foregroundOperation.basedOn.branchId,
       basedOnRevision: foregroundOperation.basedOn.revision,
       operationId: foregroundOperation.operationId,
       turn,
-      inputs: [...foregroundFrameInputs(plan, userText, runtimeUserText, resolved.snapshot, chat, plot, options.databaseEnabled?.(chat)!==false,options.promptLimits), ...(requestId&&manualMvuPrompt(chat,requestId)?[{kind:'foreground.current-state',text:manualMvuPrompt(chat,requestId).content,required:true,source:{stage:'manual-mvu-edit'}}]:[])],
+      inputs: [...foregroundFrameInputs(plan, userText, runtimeUserText, resolved.snapshot, chat, plot, options.databaseEnabled?.(chat)!==false,options.promptLimits), ...(playPrompt?[{kind:'foreground.current-state',text:playPrompt,required:true,source:{stage:'play-checks-director'}}]:[]), ...(requestId&&manualMvuPrompt(chat,requestId)?[{kind:'foreground.current-state',text:manualMvuPrompt(chat,requestId).content,required:true,source:{stage:'manual-mvu-edit'}}]:[])],
       source: { ...source, ...(openingCommandPrompt(chat) ? { openingCommandPrompt: openingCommandPrompt(chat) } : {}), ...(sceneWorldbook ? { sceneWorldbook } : {}) }
     })
     consumeOpeningCommandPrompt(chat, frame.source.openingCommandPrompt, { turn, requestId })
@@ -452,6 +457,7 @@ export function createTurnOrchestrator(options) {
     chat = begun.chat
     const operation = chat.timeline.operations[begun.value.operationId]
     bindManualMvuNotice(chat,{turn,requestId})
+    bindPlayChecks(chat,operation)
     operation.manualMvuRequestId=requestId
     operation.runtimeRandomSeed ||= requestId?JSON.stringify([chat.id,operation.basedOn.branchId,requestId]):operation.id
     if (operation && !Object.hasOwn(operation, 'sceneWorldbook') && typeof options.captureSceneWorldbook === 'function') {
@@ -703,6 +709,8 @@ export function createTurnOrchestrator(options) {
           mvu: { pending: true, modified: false, diagnostics: [], events: [] }
         })
         bindSceneWorldbook(assistantMessage, rememberedFrame(chat, operation.id)?.source?.sceneWorldbook || operation.sceneWorldbook)
+        if(operation.playChecks)assistantMessage.playChecks=structuredClone(operation.playChecks)
+        if(!draft.regenInProgress)delete draft.pendingPlayChecks
         draft.messages.push(assistantMessage)
         draft.settleStatus = 'pending'
         draft.settleError = null
@@ -802,6 +810,7 @@ export function createTurnOrchestrator(options) {
     const mode = chat.mode || 'story'
     const writingTools = Array.isArray(chat.disabledWritingSkills) ? ['skill'] : []
     const webTools = chat.webSearchEnabled === true ? ['web_search'] : []
+    if (mode !== 'card' && chat.requestMode === 'sillytavern') return webTools
     if (mode === 'script') return ['tavern_read_script', 'tavern_recall_history', 'worldbook_search', ...writingTools, ...webTools]
     if (mode === 'card') return [...webTools, shellToolName, ...dshFileToolNames, 'skill', 'tavern_save_skill', ...cordisToolNames, 'tavern_user_profile_read', 'tavern_user_profile_save_draft', 'tavern_user_profile_confirm', 'tavern_convert_to_mvu', 'tavern_design_mvu_appearance', 'tavern_validate_mvu_conversion', 'tavern_read_card', 'tavern_read_card_raw', 'tavern_search_card', 'tavern_replace_card_text', 'tavern_read_play_chat', 'tavern_read_script', 'tavern_read_worldbook', 'tavern_update_worldbook', 'tavern_read_preset', 'tavern_update_preset', 'tavern_update_card', 'tavern_restore_card', 'tavern_validate_card', 'tavern_test_response']
     return ['tavern_recall_history', 'worldbook_search', ...writingTools, ...webTools]

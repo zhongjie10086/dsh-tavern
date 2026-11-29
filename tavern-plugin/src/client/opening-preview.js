@@ -42,11 +42,15 @@ function installOpeningPreviewBridge(token, preview) {
     });
   };
   window.executeSlashCommandsWithOptions = async source => ({ pipe: await window.triggerSlash(source), isError: false });
-  window.iframe_events ||= Object.freeze({MESSAGE_IFRAME_RENDER_STARTED:'message_iframe_render_started',MESSAGE_IFRAME_RENDER_ENDED:'message_iframe_render_ended',GENERATION_STARTED:'js_generation_started',STREAM_TOKEN_RECEIVED_FULLY:'js_stream_token_received_fully',STREAM_TOKEN_RECEIVED_INCREMENTALLY:'js_stream_token_received_incrementally',GENERATION_ENDED:'js_generation_ended'});
+  window.iframe_events ||= Object.freeze({MESSAGE_IFRAME_RENDER_STARTED:'message_iframe_render_started',MESSAGE_IFRAME_RENDER_ENDED:'message_iframe_render_ended',GENERATION_REQUESTED:'js_generation_requested',GENERATION_STARTED:'js_generation_started',STREAM_TOKEN_RECEIVED_FULLY:'js_stream_token_received_fully',STREAM_TOKEN_RECEIVED_INCREMENTALLY:'js_stream_token_received_incrementally',GENERATION_ENDED:'js_generation_ended'});
   window.generateRaw = async function (config) {
-    const payload=copy(config||{}),streaming=payload.should_stream===true&&typeof window.eventEmit==='function',types=window.iframe_events;
+    const payload=copy(config||{}),types=window.iframe_events;
     const id=String(payload.generation_id||window.crypto?.randomUUID?.()||('preview-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)));
-    if(streaming){payload.generation_id=id;await window.eventEmit(types.GENERATION_STARTED,id);}
+    payload.generation_id=id;
+    await window.eventEmit?.(types.GENERATION_REQUESTED,id,'generateRaw',payload);
+    payload.generation_id=id;
+    const streaming=payload.should_stream===true&&typeof window.eventEmit==='function';
+    if(streaming)await window.eventEmit(types.GENERATION_STARTED,id);
     const result=await request('dsh-tavern-helper-call', { method: 'generateTavernHelperRaw', args: { config: payload } });
     if(streaming){await window.eventEmit(types.STREAM_TOKEN_RECEIVED_FULLY,result.text,id);await window.eventEmit(types.STREAM_TOKEN_RECEIVED_INCREMENTALLY,result.text,id);await window.eventEmit(types.GENERATION_ENDED,result.text,id);}
     return result.text;

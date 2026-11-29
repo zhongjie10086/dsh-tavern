@@ -17,7 +17,7 @@ export function createPlayCardSnapshots({ worldBooks, planner, readCard, writeCh
   const pending = new Map()
 
   async function constantContext(chat, card) {
-    try { return constantWorldBookContext({ worldBook: await worldBooks.bound(chat.cardPath, card, chat) }).context }
+    try { return constantWorldBookContext({ chat, worldBook: await worldBooks.bound(chat.cardPath, card, chat) }).context }
     catch (error) { logger.warn('dsh-tavern: 常驻世界书读取失败，已跳过:', str(error && error.message || error)) }
     return ''
   }
@@ -46,8 +46,9 @@ export function createPlayCardSnapshots({ worldBooks, planner, readCard, writeCh
     let worldBook = resolvedWorldBook ?? null
     try { if (resolvedWorldBook === undefined) worldBook = await worldBooks.bound(chat.cardPath, card, chat) }
     catch (error) { logger.warn('dsh-tavern: 常驻世界书读取失败，已跳过:', str(error && error.message || error)) }
-    const worldBookContext = constantWorldBookContext({ worldBook }).context
-    const planned = sanitizeAgentProjectionText((await planner.plan({ purpose: 'play-card-snapshot', card, chat, worldBookContext, worldBookLabel: '常驻世界书' })).text)
+    const worldBookContext = constantWorldBookContext({ chat, worldBook }).context
+    const plan = await planner.plan({ purpose: 'play-card-snapshot', card, chat, worldBookContext, worldBookLabel: '常驻世界书' })
+    const planned = sanitizeAgentProjectionText(plan.text)
     let preference = null
     if (preservePreferences) {
       if (chat.userProfileContextSnapshot) preference = { text: chat.userProfileContextSnapshot, revision: chat.userProfileRevision, profileId: chat.userProfileId }
@@ -58,6 +59,7 @@ export function createPlayCardSnapshots({ worldBooks, planner, readCard, writeCh
     const patch = {
       ...(worldBooks.bindingStamp?{helperWorldbookBindingsStamp:await worldBooks.bindingStamp(chat)}:{}),
       cardContextSnapshot: text,
+      cardPlayerBindings: plan.playerBindings || null,
       cardContentDigest: cardContentDigest(card),
       cardScriptsDigest: cardContentDigest(await readCardScripts(chat)),
       worldbookLibraryDigest: worldbookContentDigest(worldBook),
@@ -105,7 +107,8 @@ export function createPlayCardSnapshots({ worldBooks, planner, readCard, writeCh
           preparation = { ...chat, userProfileEnabled: profile?.hasConfirmed === true && profile.defaultEnabled === true,
             userProfileId: profile?.profileId || 'default', userProfileManagementId: chat.userProfileManagementId || chat.userProfileId || 'default' }
         }
-        patch = await build(preparation, cardAgent(chat) && chat.cardReferenceContext?.version !== 1 ? null : card === undefined ? await readCard(chat) : card)
+        const keepConfirmedProfile = !cardAgent(chat) && typeof chat.userProfileContextSnapshot === 'string' && Boolean(existing)
+        patch = await build(preparation, cardAgent(chat) && chat.cardReferenceContext?.version !== 1 ? null : card === undefined ? await readCard(chat) : card, keepConfirmedProfile)
         source = 'card-context.snapshot'
       }
       const draft = Object.assign({}, chat, patch)
@@ -172,6 +175,56 @@ export function createPlayCardSnapshots({ worldBooks, planner, readCard, writeCh
     return { ...patch, ...(draft.worldbookState?{worldbookState:draft.worldbookState}:{}), openingWorldbookSnapshot, cardContextRevision: (Number(chat.cardContextRevision) || 0) + 1 }
   }
 
+  async function renamePlayer(chat, name) {
+    const previous = chat.macroState?.userName || '你'
+    if (previous === name && (!chat.cardPlayerBindings?.name || chat.cardPlayerBindings.name === name)) return
+    const prefix = sanitizeAgentProjectionText(chat.userProfileContextSnapshot)
+    const existing = str(chat.cardContextSnapshot)
+    const start = prefix && existing.startsWith(prefix + '\n\n') ? prefix.length + 2 : 0
+    let body = existing.slice(start)
+    let binding = chat.cardPlayerBindings
+    if (!binding && body && readCard) {
+      // Old saves only contain expanded text. Reuse source positions only when
+      // projecting that source under the old name reproduces the frozen bytes.
+      let card
+      try { card = await readCard(chat) } catch { /* Missing library cards still have a usable frozen snapshot. */ }
+      if (card && (!chat.cardContentDigest || cardContentDigest(card) === chat.cardContentDigest)) {
+        const plan = await planner.plan({ purpose: 'play-card-snapshot', chat, card,
+          worldBookContext: await constantContext(chat, card), worldBookLabel: '常驻世界书' })
+        if (plan.text === body) binding = plan.playerBindings
+      }
+    }
+    if (body) {
+      if (Array.isArray(binding?.offsets) && typeof binding.name === 'string' && binding.name &&
+          binding.offsets.every((pos,index) => Number.isSafeInteger(pos) && pos >= (index ? binding.offsets[index - 1] + binding.name.length : 0) &&
+            body.slice(pos, pos + binding.name.length) === binding.name)) {
+        let from = 0, text = ''
+        const offsets = []
+        for (const pos of binding.offsets) {
+          text += body.slice(from, pos)
+          offsets.push(text.length)
+          text += name
+          from = pos + binding.name.length
+        }
+        body = text + body.slice(from)
+        chat.cardPlayerBindings = { name, offsets }
+      } else {
+        // A drifted legacy library cannot identify literal names in old prose.
+        // Preserve the bytes and supply an explicit interpretation for the model.
+        const original = binding?.legacyName || previous
+        const oldNote = binding?.note || ''
+        if (oldNote && body.startsWith(oldNote)) body = body.slice(oldNote.length)
+        const note = name === original ? '' : '【当前玩家称呼】固定设定中的玩家旧称为「' + original + '」，当前称呼为「' + name + '」。\n\n'
+        body = note + body
+        chat.cardPlayerBindings = { name, legacyName: original, note }
+      }
+      chat.cardContextSnapshot = existing.slice(0, start) + body
+    }
+    chat.cardContextRevision = Number(chat.cardContextRevision || 0) + 1
+    chat.macroState = { ...chat.macroState, userName: name }
+    delete chat.preparedForegroundFrame
+  }
+
   async function preferenceReplacement(chat, enabled, profileId) {
     if (!usesFixedContext(chat) || chat.mode === 'card') throw new Error('仅支持游玩会话')
     if (typeof enabled !== 'boolean') throw new Error('画像开关必须为布尔值')
@@ -196,5 +249,5 @@ export function createPlayCardSnapshots({ worldBooks, planner, readCard, writeCh
     }
   }
 
-  return Object.freeze({ prepare, ensure, constantContext, replacement, preferenceReplacement, updateStatus })
+  return Object.freeze({ prepare, ensure, constantContext, replacement, preferenceReplacement, renamePlayer, updateStatus })
 }

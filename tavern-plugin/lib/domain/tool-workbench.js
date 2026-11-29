@@ -54,7 +54,7 @@ export function readToolWorkbenchPackage(document) {
   if(document?.format!=='dsh-tavern-tool-workbench'||document.version!==1||document.sha256!==hash(document.configuration))throw Error('工具分享包格式或摘要校验失败')
   return normalizeToolWorkbench(document.configuration)
 }
-export function createToolWorkbench({store,chatForSession,updateChat,catalog,isBusy}) {
+export function createToolWorkbench({store,chatForSession,updateChat,catalog,isBusy,recentTools}) {
   const read=async()=>await store.readJson(file)||empty()
   async function context(sessionId){const chat=sessionId?await chatForSession(sessionId):null;if(sessionId&&!chat)throw Error('会话不存在');return chat}
   async function view(sessionId,mode) {
@@ -62,7 +62,7 @@ export function createToolWorkbench({store,chatForSession,updateChat,catalog,isB
     if(!modes.includes(currentMode))throw Error('当前模式没有前台工具工作台')
     const local=chat?.toolWorkbench||{revision:0,tools:{},groups:{}},tools=(await catalog(sessionId)).filter(row=>row.name!=='run_code')
     const known=new Set(tools.map(row=>row.name)),references=new Set([...shared.groups.flatMap(group=>group.tools),...Object.values(shared.modes).flatMap(policy=>Object.keys(policy.tools||{})),...Object.keys(local.tools||{})])
-    return {shared,local,mode:currentMode,sessionId:sessionId||null,tools:tools.map(({name,description})=>({name,description,decision:toolWorkbenchDecision(shared,local,currentMode,name)})),unmatched:[...references].filter(name=>!known.has(name)).sort()}
+    return {recentRequests:chat&&recentTools?await recentTools(chat.id):{},shared,local,mode:currentMode,sessionId:sessionId||null,tools:tools.map(({name,description})=>({name,description,decision:toolWorkbenchDecision(shared,local,currentMode,name)})),unmatched:[...references].filter(name=>!known.has(name)).sort()}
   }
   async function save({sessionId,scope,expectedRevision,configuration,mode}) {
     const chat=await context(sessionId)

@@ -1,3 +1,6 @@
+import { createGameLore, gameLoreMethods } from './domain/game-lore.js'
+import { applyCardStyle } from './domain/card-style-selection.js'
+import {ownedOriginalSpVersion} from './domain/tavern-original-extension-129.js'
 import {createSpWebResearch} from './domain/sp-web-research.js'
 import {initializeNewPageHomeIfEmpty} from './domain/page-retention-upgrade.js'
 import { createStoryAlignment } from './domain/story-alignment.js'
@@ -24,6 +27,9 @@ import {createDisplayDiagnostics,displayMessageIdentity} from './domain/display-
 import { isRescuedHistoryMessage } from './domain/chat-history-rescue.js'
 import { playRuntimeSettings } from './domain/play-runtime-settings.js'
 import {fetchGithubScript} from './domain/tavern-github-script.js'
+import {createRubyCardPublication} from './domain/ruby-card-writer.js'
+import {assertNativeGenerationAllowed,isRubyAgentScript} from './domain/st-generation-interceptor.js'
+import tavernPluginPackage from '../package.json' with {type:'json'}
 import {frontendGenerationConfig,frontendMainGenerationConfig} from './domain/frontend-generation.js'
 import {createPermissionDenials,projectPermissionDenials} from './domain/permission-denials.js'
 import {presetSampling,nativePresetSampling,unsupportedPresetSampling,configuredPresetWire,configuredOutputLimit,configuredBackgroundOutput} from './domain/preset-sampling.js'
@@ -52,11 +58,11 @@ import {createCardPermissions,cardExecutableIdentity,authorizeScriptOperation,is
 import {createOneTimeApprovals} from './domain/one-time-approvals.js'
 import {createFrameResources} from './domain/frame-resources.js'
 import { createFullTemplateWorldbookCycles } from './domain/full-prompt-template-worldbook-cycle.js'
-import { projectTemplateWorldbookEntries, restoreTemplateWorldbookEntries } from './domain/full-prompt-template-worldbook.js'
+import { projectTemplateWorldbookEntries, restoreTemplateWorldbookEntries, fullTemplateResidents } from './domain/full-prompt-template-worldbook.js'
 import { createNativePresetLibrary } from './domain/helper-native-presets.js'
 import { createTavernScriptAssetCache } from './domain/tavern-script-asset-cache.js'
 import { applyNativeSessionUpgrade } from './domain/native-session-upgrade.js'
-import { projectNativeHistoryVisibility } from './domain/session-history-edit.js'
+import { playerTurnOwnership, projectNativeHistoryVisibility } from './domain/session-history-edit.js'
 import { appendAssistantEvent, authoredTurnMappings, tavernAssistantTurn } from './domain/session-surface-edit.js'
 import { clearLegacyTavernDefault } from './domain/legacy-agent-default.js'
 import { conversationStateAtTurn, conversationForkBoundary, conversationForkTurnsByMessageId } from './domain/conversation-fork-point.js'
@@ -77,7 +83,7 @@ import { createPromptTemplateGlobalVariables } from './domain/prompt-template-gl
 import { FULL_PROMPT_TEMPLATE_ASSET_PREFIX, readFullPromptTemplateAsset } from './domain/full-prompt-template-assets.js'
 import { createTavernApiDiagnostics } from './domain/tavern-api-diagnostics.js'
 import { generateHelperRaw } from './domain/helper-generation.js'
-import { createMigrationSettings, effectiveGamePreset, gamePresetControls, changeGamePreset, realUserText } from './domain/st-game-features.js'
+import { createMigrationSettings, effectiveGamePreset, gamePresetControls, changeGamePreset } from './domain/st-game-features.js'
 import { createPresetCommand } from './domain/preset-command.js'
 import { createToolWorkbench } from './domain/tool-workbench.js'
 import { createSpStorageStore } from './domain/sp-storage.js'
@@ -123,7 +129,8 @@ import { TAVERN_RELEASE_CAPABILITIES } from './domain/release-capabilities.js'
 import { createSessionStablePrefixStorage, ensureSessionStablePrefix, readSessionStablePrefix, sessionStablePrefixSections, withCurrentWorldbook } from './domain/session-stable-prefix.js'
 import { waitForWritableSession } from './domain/agent-readiness.js'
 import { createCardDeletion } from './domain/card-deletion.js'
-import { orderCardsByNewestImport } from './domain/card-list-order.js'
+import {createCocktailCatalogService} from './domain/cocktail-catalog-service.js'
+import { readTavernCardCatalog } from './domain/card-list-order.js'
 import { createCardPreparation } from './domain/card-preparation.js'
 import { withGlobalRegexScripts, composeTavernRegexScripts } from './domain/card-extension-reading.js'
 import { projectCardOpeningPreviews } from './domain/card-opening-previews.js'
@@ -138,7 +145,8 @@ import {createResourceVersionPanel} from './domain/resource-version-panel.js'
 import {createResourceVersionAdapter} from './domain/resource-version-adapter.js'
 import { createUserPreferenceProfile } from './domain/user-preference-profile.js'
 import { createContextPlanner } from './domain/context-planner.js'
-import { createConversationTextExport } from './domain/conversation-text-export.js'
+import { listLocalSpeechVoices, synthesizeLocalSpeech } from './domain/local-speech.js'
+import { createConversationTextExport, conversationSpeechRows } from './domain/conversation-text-export.js'
 import { createCoordinationEventPublisher } from './domain/coordination-event-publisher.js'
 import { createSessionSignalTransport } from './domain/session-signal-transport.js'
 import { createCandidateTasks } from './domain/candidate-tasks.js'
@@ -157,6 +165,7 @@ import { WORLD_BOOK_SEARCH_TOOL, createWorldbookSearch } from './domain/worldboo
 import { sharedWorldbookSearch } from './domain/shared-worldbook-search.js'
 import { createGuideLibrary } from './domain/guide-library.js'
 import { appendGuides } from './domain/guide-content.js'
+import { createRecentRequestTools } from './domain/recent-request-tools.js'
 import { createModelRequestLog } from './domain/model-request-log.js'
 import { MVU_SUBMIT_UPDATE_TOOL, createMvuSettlementModule } from './domain/mvu-background-settlement.js'
 import { applyMvuSettlementEffect } from './domain/mvu-settlement-effect.js'
@@ -169,6 +178,8 @@ import {
 } from './domain/character-design-document.js'
 import { writeCharacterDesignWorldbook, removeCharacterDesignWorldbook, characterDesignWorldbookNote } from './domain/character-design-worldbook.js'
 import { createManualCharacterDesign, characterDesignRemovalStamp } from './domain/manual-character-design.js'
+import { createCreativePlay,playToolsView,playStamp,recordPlayMilestones } from './domain/creative-play.js'
+import { playTurnPrompt,settleCheckRules } from './domain/play-checks.js'
 import { createLedgerEditor } from './domain/ledger-editor.js'
 import { readLedger,createLedgerSubmission,LEDGER_SUBMIT_TOOL,LEDGER_RULES,ledgerContext } from './domain/story-ledger.js'
 import { POSTURE_SUBMIT_TOOL, POSTURE_SUBMIT_TOOL_NAME, normalizePostureSubmission } from './domain/posture-submission.js'
@@ -185,7 +196,7 @@ import { createForegroundOrchestrationStrategies } from './domain/foreground-orc
 import { foregroundSuppressedTurns, clearFailedTurnSurface, hasRollbackMessages, supersededRegenerationErrorTurns } from './domain/rollback-surface.js'
 import { assistantResultForTurn } from './domain/session-turn-result.js'
 import { createTavernRetryLimiter } from './domain/tavern-retry-limiter.js'
-import { mvuSettlementBaseline, lastTavernHelperVariables, projectTavernHelperContext, projectTavernHelperContextReadonly } from './domain/tavern-helper-context.js'
+import { mvuSettlementBaseline, lastTavernHelperVariables, replaceTavernHelperMessages, projectTavernHelperContext, projectTavernHelperContextReadonly } from './domain/tavern-helper-context.js'
 import { projectTavernHelperWorldbook } from './domain/tavern-helper-worldbook.js'
 import { applyTavernHelperVariableMacros } from './domain/tavern-helper-variable-macros.js'
 import { scriptScopeTrees, projectScriptLibraryForFrame } from './domain/tavern-script-library.js'
@@ -241,13 +252,13 @@ import { createScriptNavigation } from './domain/script-navigation.js'
 import {consumeTemplateInput,templateInputView,persistTemplateInputView,rememberTemplateInputScopes} from './domain/full-prompt-template-input.js'
 import {renderLightTemplateRequest} from './domain/light-template-request.js'
 import {replaceTavernHelperVariables} from './domain/tavern-helper-context.js'
-import { filterSkillMessages, ensureWritingSkillStatus } from './domain/skill-visibility.js'
+import { ensureWritingSkillStatus } from './domain/skill-visibility.js'
 import { createStoryTimeline } from './domain/story-timeline.js'
 import { RETAINED_ROUNDS_WINDOW_SHARE, STORY_VOLUMES_WINDOW_SHARE, prepareStoryCompaction, storyHistoryFullyRetained, usesStoryCompaction } from './domain/story-compaction.js'
 import { resolveTavernDataRoot } from './domain/tavern-data.js'
 import { FileSystemSkillProvider } from '@deepseek-ai/dsh-skill-filesystem'
 import { createTavernSkillProvider } from './domain/tavern-skill-provider.js'
-import { createTavernSkillModule, compatibilityWritingMessages } from './domain/tavern-skills.js'
+import { createTavernSkillModule, compatibilityWritingMessages, writingSkillEnabled } from './domain/tavern-skills.js'
 import { createTavernConversationRegistry } from './domain/tavern-conversation-registry.js'
 import { applyTavernRegexText } from './domain/tavern-regex-display.js'
 import { installTavernTokenMeter } from './domain/tavern-token-meter.js'
@@ -414,6 +425,10 @@ export async function apply(ctx) {
       tavernSettingsDocument = await profileData.updateJson(settingsPath, function (current) {
         return applyTavernSettingsPatch(current, patch)
       })
+      if (Object.hasOwn(patch, 'defaultForegroundModel')) {
+        await Promise.all(agentRegistry.list().filter(agent => !backgroundAgentRunner.owns(agent.session.id))
+          .map(agent => foregroundModels.synchronize(agent, {prepare:true})))
+      }
       return presentTavernSettings(tavernSettingsDocument, promptDefaults())
     })
   }
@@ -453,6 +468,7 @@ export async function apply(ctx) {
     hostDependencyAnchor: fileURLToPath(import.meta.url),
   })
   const responseTestSessions=new Set()
+  const recentRequestTools = createRecentRequestTools(profileData)
   const modelRequestLog = createModelRequestLog({
     maxRecords:retentionLimits.modelRequests,maxBytes:retentionLimits.modelRequestBytes,
     capture:input=>responseTestSessions.has(input.chat.sessionId),
@@ -483,7 +499,7 @@ export async function apply(ctx) {
   ctx.effect(()=>tavernSkills.subscribe(invalidateSkills))
   ctx.effect(function*(){yield ()=>filesystemSkills.dispose()},'tavern skill watcher')
   ctx.on('fs/observed',(target)=>filesystemSkills.observeHostMutation(target.displayPath))
-  async function writingSkillsFor(chat){return (await tavernSkills.list()).filter(skill=>skill.purpose==='writing').map(skill=>({name:skill.name,description:skill.description,enabled:Array.isArray(chat?.disabledWritingSkills)&&!chat.disabledWritingSkills.includes(skill.name)}))}
+  async function writingSkillsFor(chat){return (await tavernSkills.list()).filter(skill=>skill.purpose==='writing').map(skill=>({name:skill.name,description:skill.description,enabled:writingSkillEnabled(skill,chat?.disabledWritingSkills)}))}
 
   // The native include requires a literal path. Resolve it from this shipped
   // module, preserving the preset file's own base for its relative imports.
@@ -616,6 +632,7 @@ export async function apply(ctx) {
     }))
     return groups.filter(function (group) { return group.models.length > 0 })
   }
+  const styledBodyRequests = new WeakSet()
   const helperModelRequests=new WeakSet()
   async function callModel(opts) {
     assertOutboundEnabled()
@@ -638,6 +655,7 @@ export async function apply(ctx) {
     helperModelRequests.add(options)
     opts.signal?.throwIfAborted()
     let text = ''
+    let reasoning = ''
     const toolCalls = createHelperToolAccumulator()
     let finish = null
     try {
@@ -645,6 +663,7 @@ export async function apply(ctx) {
         opts.signal?.throwIfAborted()
         toolCalls.apply(chunk)
         if (chunk.type === 'text-delta') { text += chunk.text; opts.onDelta?.(chunk.text) }
+        else if (opts.returnReasoning && chunk.type === 'reasoning-delta' && typeof chunk.text === 'string') reasoning += chunk.text
         else if (chunk.type === 'finish') finish = chunk.reason
       }
     } catch (err) {
@@ -658,10 +677,10 @@ export async function apply(ctx) {
       throw new Error('模型输出达到 token 上限')
     }
     const generatedTools = toolCalls.result(text)
-    if (generatedTools) return generatedTools
+    if (generatedTools) return reasoning ? {...generatedTools,reasoning} : generatedTools
     const out = text.trim()
-    if (out === '') throw new Error('模型返回为空')
-    return out
+    if (!out && !reasoning) throw new Error('模型返回为空')
+    return opts.returnReasoning ? {content:out,...(reasoning ? {reasoning} : {})} : out
   }
 
   // ---------- 角色卡 ----------
@@ -753,9 +772,12 @@ export async function apply(ctx) {
   async function readCardExtensions(cardPath) {
     if(!str(cardPath))return undefined
     const normalized=normalizeResourcePath(cardPath,'card')
-    return mutableJsonDraft(await cardExtensionCache.read(normalized,async()=>JSON.stringify(await Promise.all([fileResources.version(normalized),profileData.version('tavern-extension-settings.json')])),async()=>{
+    return mutableJsonDraft(await cardExtensionCache.read(normalized,async()=>JSON.stringify(await Promise.all([fileResources.version(normalized),profileData.version('tavern-extension-settings.json'),profileData.version('st-migration.json')])),async()=>{
       const workspace=await readCardWorkspace(normalized);if(workspace===undefined)return undefined
-      return withGlobalRegexScripts(cardPreparation.present({card:workspace,as:'card-extensions'}),await tavernExtensionSettings.read())
+      const [settings,migration]=await Promise.all([tavernExtensionSettings.readReadonly(),profileData.readReadonly('st-migration.json')])
+      const stScopeBindings=migration?.stScopeBindings
+      const avatar=workspace.meta?.stSourceAvatar||(stScopeBindings&&await fileResources.hasCardImage(normalized)?normalized.split('/').at(-1).replace(/\.json$/i,'.png'):null)
+      return withGlobalRegexScripts(cardPreparation.present({card:workspace,as:'card-extensions'}),{regex:settings.regex,stScopeBindings},avatar)
     }))
   }
   const scriptLayoutCache = createScriptLayoutCache({
@@ -794,6 +816,7 @@ export async function apply(ctx) {
   async function importScript(cardPath, payload) {
     const prepared = prepareTextImport(payload, '剧本文件为空')
     const existing = (await listSources()).find(function (source) { return source.title === prepared.name })
+    if (existing && await fileResources.readText(existing.path) !== prepared.text) throw Error('同名剧本的正文不同，请更换文件名再导入')
     const materialPath = existing ? existing.path : await fileResources.importText('source', prepared)
     await fileResources.bindMaterial(cardPath, materialPath)
     const script = await readScript(cardPath)
@@ -829,6 +852,11 @@ export async function apply(ctx) {
   const scriptAssets = createTavernScriptAssetCache()
   const scriptLibrary = createTavernScriptLibrary({ isBusy:chat=>{try{assertConversationIdle(chat);return false}catch{return true}},resourceVariableDefault:async(scope,chat)=>{const path=scope==='character'?chat.cardPath:scope==='preset'?chat.runtimePresetSnapshot?.presetPath:'';return path?(await resourceIdentities.claim(path)).scriptVariableScope==='shared':false},historyBytes:capacityLimits.storage.historyBytes,store: profileData, chats: { forSession: chatForSession, update: updateChat }, readCardScripts: async chat => (await readCardExtensions(chat.cardPath))?.helperScripts || [] })
   function cardOwnedScripts(scripts) { return scripts.filter(script => script.id !== '__dsh_official_mvu__' && !String(script.id).startsWith('extension-')) }
+  async function ownsRubyAgent(sessionId, scriptId) {
+    const chat = await chatForSessionReadonly(sessionId)
+    if (chat?.tavernPluginMetadata?.extensions?.RubyAnalyzer?.agent?.mode !== 'agent') return false
+    return (await effectiveHelperScripts(chat)).some(script => script.id === scriptId && isRubyAgentScript(script))
+  }
   async function effectiveHelperScripts(chat) { return [...extensionRuntime.scripts(chat.sessionId),...cardOwnedScripts(resolveTavernScripts(chat, (await readCardExtensions(chat.cardPath))?.helperScripts || []).scripts)] }
   async function isSelectedMvuCore(chat, scriptId) {
     const selection = selectMvuRuntime(await effectiveHelperScripts(chat), { enabled: chat.mvu?.enabled === true })
@@ -853,7 +881,7 @@ export async function apply(ctx) {
     }
   const spFillWorldbook=createSpFillWorldbook({chats:{forSession:chatForSession,update:updateChat},worldBooks:new Proxy({},{get:(_,key)=>(...args)=>worldBooks[key](...args)}),readCard:readChatCard,stateOf:databaseState})
   let helperGenerations,spAuthority;
-  const extensionRuntime = await createTavernExtensionRuntime({ store:profileData, assertOriginalWrite:()=>{throw Error('此局 SP 由原包唯一写入；宿主仅保存只读缓存。')},assertNativeWrite:async(method,args)=>{const id=typeof args[0]==='string'?args[0]:args[0]?.sessionId||args[0]?.chat?.sessionId;if(id)await spAuthority?.assertNativeWritable(id)}, externalBusy:()=>helperGenerations?.busy('extension-sp-database')===true, createDatabase:()=>createSpDatabase({ sqlLimits:capacityLimits.sql,loadLayer: hash=>spStorage.resolveLayer(hash), chats: { forSession: chatForSession, update: updateChat }, generate: callModel, books:spFillBooks, syncWorldbook:sessionId=>spFillWorldbook.sync(sessionId),
+  const extensionRuntime = await createTavernExtensionRuntime({ store:profileData,withOriginalChange:(affected,publish)=>spOwnedScripts.owned.withPackageChange(affected,publish), assertOriginalWrite:()=>{throw Error('此局 SP 由原包唯一写入；宿主仅保存只读缓存。')},assertNativeWrite:async(method,args)=>{const id=typeof args[0]==='string'?args[0]:args[0]?.sessionId||args[0]?.chat?.sessionId;if(id)await spAuthority?.assertNativeWritable(id)}, externalBusy:()=>helperGenerations?.busy('extension-sp-database')===true, createDatabase:()=>createSpDatabase({ sqlLimits:capacityLimits.sql,loadLayer: hash=>spStorage.resolveLayer(hash), chats: { forSession: chatForSession, update: updateChat }, generate: callModel, books:spFillBooks, syncWorldbook:sessionId=>spFillWorldbook.sync(sessionId),
     publish: (sessionId, event) => sessionSignals.publish(sessionId, event) }) })
   const spDatabase=extensionRuntime.database
   const originalSpCatalog=createOriginalSpCatalog({store:profileData,legacy:spTemplates,status:extensionRuntime.status})
@@ -976,7 +1004,7 @@ export async function apply(ctx) {
     const chat = await chatForSession(sessionId); if (!chat) throw new Error('找不到当前游戏')
     const card = await readChatCard(chat), worldBook=await worldBooks.bound(chat.cardPath,card,chat), scriptPrompts=structuredClone(chat.tavernScriptPrompts||[]);
     const scan=[String(config?.user_input||''),scriptPromptScanText(chat,capacityLimits.prompts),...(config?.max_chat_history===0?[]:config?.max_chat_history==='all'||config?.max_chat_history===undefined?chat.messages:chat.messages.slice(-Number(config.max_chat_history))).map(m=>m.text||'')].join('\n');
-    const constant=constantWorldBookContext({worldBook}),recalled=prepareWorldBookRecall({chat:{...chat,worldBookReads:{}},worldBook,latestBody:scan,turn:chat.turn||1,limit:(await readTavernSettings()).worldBookRecallLimit});
+    const constant=constantWorldBookContext({worldBook,chat}),recalled=prepareWorldBookRecall({chat:{...chat,worldBookReads:{}},worldBook,latestBody:scan,turn:chat.turn||1,limit:(await readTavernSettings()).worldBookRecallLimit});
     const refs=new Set([...constant.refs,...recalled.refs]),entries=(worldBook?.view.entries||[]).filter(e=>refs.has(e.ref));
     const historySource=openingCommandHistory(chat.messages),projectedHistory=projectTavernHelperContext({...chat,messages:historySource}).messages;
     const history=spQuiet&&scriptId==='extension-sp-database'?await spQuietHistory(projectedHistory,historySource,ref=>ctx.get('attachments').readImage(ref)):projectedHistory.map(m=>({role:m.role,text:m.message}));
@@ -1000,10 +1028,10 @@ export async function apply(ctx) {
   const { read: readPreset, readDocument: readPresetDocument, preview: previewPreset,
     import: importPreset, editor: presetEditor, runtime: runtimePresets, plans: bypassPlans } = presetLibrary
   const settingsBundles=createSettingsBundleController({readSettings:readTavernSettings,updateSettings:updateTavernSettings,presentSystemPrompts,presets:presetLibrary,resources:fileResources,profiles:userPreferenceProfile,importProfile:(item,choice)=>userPreferenceProfile.importBundle(item,choice)})
-  const playManagement=createPlayManagement({settings:readTavernSettings,validateModel:selection=>llm.resolveCallConfig(selection),store:profileData,chats:{forSession:chatForSession,update:updateChat},presets:presetLibrary,builtinSnapshot:async()=>scriptLibrary.snapshot(await migrationSettings.snapshot(null)),snapshotDatabase:databaseState,readScripts:async chat=>scriptScopeTrees(chat,(await readCardExtensions(chat.cardPath))?.helperScripts||[]),isBusy:chat=>backgroundTasks.activity(chat).busy||Boolean(chat.regenInProgress)||agentRegistry.get(chat.sessionId)?.phase?.kind==='running'})
+  const playManagement=createPlayManagement({renamePlayer:(chat,name)=>playCardSnapshots.renamePlayer(chat,name),settings:readTavernSettings,validateModel:selection=>llm.resolveCallConfig(selection),store:profileData,chats:{forSession:chatForSession,update:updateChat},presets:presetLibrary,builtinSnapshot:async()=>scriptLibrary.snapshot(await migrationSettings.snapshot(null)),snapshotDatabase:databaseState,readScripts:async chat=>scriptScopeTrees(chat,(await readCardExtensions(chat.cardPath))?.helperScripts||[]),isBusy:chat=>backgroundTasks.activity(chat).busy||Boolean(chat.regenInProgress)||agentRegistry.get(chat.sessionId)?.phase?.kind==='running'})
   const helperPresets=createHelperPresetLibrary({presets:presetLibrary,chats:{forSession:chatForSession,update:updateChat},store:profileData,assertOwner:assertHelperOwner,isBusy:chat=>backgroundTasks.activity(chat).busy||Boolean(chat.regenInProgress)||agentRegistry.get(chat.sessionId)?.phase?.kind==='running'})
   const nativePresets=createNativePresetLibrary({presets:presetLibrary,chats:{forSession:chatForSession},store:profileData,assertOwner:assertHelperOwner,remove:path=>deletePreset(path),isBusy:chat=>backgroundTasks.activity(chat).busy||Boolean(chat.regenInProgress)||agentRegistry.get(chat.sessionId)?.phase?.kind==='running'})
-  const spWebResearch=createSpWebResearch({assertOwner:async(sessionId,owner,lifecycle)=>{await assertHelperOwner(sessionId,owner,lifecycle);if(owner!=='extension-sp-database'||!extensionRuntime.usesOriginal(sessionId)||extensionRuntime.status().installed?.version!=='1.2.9')throw Error('网页研究仅用于固定原版 SP 1.2.9')},networkPolicy:async(sessionId,owner)=>({trustedResource:(await scriptPolicy(await chatForSessionReadonly(sessionId),owner)).capabilities.includes('network')})})
+  const spWebResearch=createSpWebResearch({assertOwner:async(sessionId,owner,lifecycle)=>{await assertHelperOwner(sessionId,owner,lifecycle);if(owner!=='extension-sp-database'||!extensionRuntime.usesOriginal(sessionId)||!ownedOriginalSpVersion(extensionRuntime.status().installed?.version))throw Error('网页研究仅用于已验证的原版 SP')},networkPolicy:async(sessionId,owner)=>({trustedResource:(await scriptPolicy(await chatForSessionReadonly(sessionId),owner)).capabilities.includes('network')})})
   const izumiConnection=createIzumiConnection({networkPolicy:async(sessionId,id)=>({trustedResource:(await scriptPolicy(await chatForSessionReadonly(sessionId),id)).capabilities.includes('network')}),store:profileData,allowedModelOrigins:configuredModelOrigins,chats:{forSession:chatForSession,update:updateChat},llm,settings:modelSettings,credentials:{resolve:(...args)=>ctx.get('credentials')?.resolve(...args)},selection:modelSelection,selectModel:request=>ctx.get('sessionController').selectModel(request),assertOwner:assertHelperOwner,isBusy:chat=>backgroundTasks.activity(chat).busy||Boolean(chat.regenInProgress)||agentRegistry.get(chat.sessionId)?.phase?.kind==='running'})
   let resourceGraph
   const resourceIdentities=createResourceVersionRegistry(profileData)
@@ -1101,9 +1129,12 @@ export async function apply(ctx) {
     if(previous?.sessionId&&previous.sessionId!==chat.sessionId)maintenanceChatSessionIds.delete(previous.sessionId)
     maintenanceChatSessionIds.set(chat.sessionId,chat.id)
     const lifecycleRevision=Number(chat.tavernHelperLifecycleRevision||0),scriptTreeRevision=Number(chat.tavernScriptTreeRevision||0)
-    maintenanceChatIdentity.set(chat.id,{id:chat.id,sessionId:chat.sessionId,_storageRevision:chat._storageRevision,lifecycleRevision,scriptTreeRevision,mode:chat.mode||'story',
-      ...(previous?.lifecycleRevision===lifecycleRevision&&previous.scriptTreeRevision===scriptTreeRevision&&previous.sessionId===chat.sessionId&&previous.mode===(chat.mode||'story')?{unloadSource:previous.unloadSource}:{}),
-      ...(previous?.lifecycleRevision===lifecycleRevision&&previous.sessionId===chat.sessionId&&previous.mode===(chat.mode||'story')?{spOwnedSource:previous.spOwnedSource}:{}),
+    const branchId=chat.timeline?.branchId||'',cardPath=chat.cardPath||'',mode=chat.mode||'story'
+    const sameBinding=previous&&previous.sessionId===chat.sessionId&&previous.lifecycleRevision===lifecycleRevision&&previous.mode===mode&&previous.branchId===branchId&&previous.cardPath===cardPath
+    maintenanceChatIdentity.set(chat.id,{id:chat.id,sessionId:chat.sessionId,_storageRevision:chat._storageRevision,lifecycleRevision,scriptTreeRevision,mode,branchId,cardPath,
+      spBinding:sameBinding?previous.spBinding:{},
+      ...(sameBinding&&previous.scriptTreeRevision===scriptTreeRevision?{unloadSource:previous.unloadSource}:{}),
+      ...(sameBinding?{spOwnedSource:previous.spOwnedSource}:{}),
       taskMailbox:{tasks:Object.fromEntries(Object.keys(chat.taskMailbox?.tasks||{}).map(id=>[id,true]))},
       timeline:{participants:Object.fromEntries(Object.entries(chat.timeline?.participants||{}).map(([key,value])=>[key,{sessionId:value.sessionId}]))}})
   }
@@ -1111,14 +1142,26 @@ export async function apply(ctx) {
   function originalSpUnloadScope(sessionId){
     const id=maintenanceChatSessionIds.get(sessionId),identity=maintenanceChatIdentity.get(id),scope=identity?.unloadSource;
     if(!scope||deletedChatIds.has(id)||deletingChatIds.has(id)||identity.sessionId!==sessionId||identity.lifecycleRevision!==scope.lifecycleRevision||identity.scriptTreeRevision!==scope.scriptTreeRevision||!['story','script'].includes(identity.mode)||!extensionRuntime.installed()||!extensionRuntime.usesOriginal(sessionId)||extensionRuntime.status().installed?.digest!==scope.packageDigest||extensionRuntime.status().revision!==scope.extensionRevision||!extensionRuntime.scripts(sessionId).some(script=>script.id==='extension-sp-database'))return null;
-    return extensionRuntime.status().installed?.version==='1.2.9'?{...scope,participants:scope.participants.filter(p=>p.scriptId!=='extension-sp-database')}:scope;
+    return ownedOriginalSpVersion(extensionRuntime.status().installed?.version)?{...scope,participants:scope.participants.filter(p=>p.scriptId!=='extension-sp-database')}:scope;
   }
   function rememberOriginalSpUnloadScope(chat,capturedIdentity,packageDigest,extensionRevision,publishedScripts,extensionScripts,mvuSelection){
     const identity=maintenanceChatIdentity.get(chat.id),original=publishedScripts.filter(script=>script.id==='extension-sp-database'),source=extensionScripts.find(script=>script.id==='extension-sp-database');
     const currentSource=extensionRuntime.scripts(chat.sessionId).find(script=>script.id==='extension-sp-database');
     // use() publishes immutable JSON snapshots, not extension object identity.
-    if(!capturedIdentity||!identity||Number(identity._storageRevision)!==Number(chat._storageRevision)||identity.lifecycleRevision!==Number(chat.tavernHelperLifecycleRevision||0)||identity.sessionId!==chat.sessionId||identity.mode!==(chat.mode||'story')||deletedChatIds.has(chat.id)||deletingChatIds.has(chat.id)||!extensionRuntime.installed()||!extensionRuntime.usesOriginal(chat.sessionId)||extensionRuntime.status().installed?.digest!==packageDigest||extensionRuntime.status().revision!==extensionRevision||!source||!currentSource||source.id!==currentSource.id||source.scope!==currentSource.scope||typeof source.content!=='string'||source.content!==currentSource.content||original.length!==1||original[0].scope!=='extension'||! /^[a-f0-9]{64}$/.test(original[0].sourceDigest||''))return;
-    if(mvuSelection?.status==='incompatible')return;
+    if(!capturedIdentity?.spBinding||capturedIdentity.spBinding!==identity?.spBinding||
+       identity.lifecycleRevision!==Number(chat.tavernHelperLifecycleRevision||0)||identity.sessionId!==chat.sessionId||
+       identity.mode!==(chat.mode||'story')||identity.branchId!==(chat.timeline?.branchId||'')||identity.cardPath!==(chat.cardPath||'')||
+       deletedChatIds.has(chat.id)||deletingChatIds.has(chat.id))return;
+    if(!extensionRuntime.installed()||!extensionRuntime.usesOriginal(chat.sessionId)||
+       extensionRuntime.status().installed?.digest!==packageDigest||extensionRuntime.status().revision!==extensionRevision||
+       !source||!currentSource||typeof source.content!=='string'||
+       ['id','scope','content','type','enabled','extension'].some(key=>source[key]!==currentSource[key]))return;
+    if(original.length!==1||original[0].scope!=='extension'||! /^[a-f0-9]{64}$/.test(original[0].sourceDigest||'')||
+       !scriptAssets.available(chat.sessionId,[original[0].sourceDigest])||mvuSelection?.status==='incompatible')return;
+    // An unrelated save can finish while this view is being built. It cannot
+    // replace the admitted original SP source, but can change unload participants.
+    identity.spOwnedSource={chatId:chat.id,branchId:identity.branchId,lifecycleRevision:identity.lifecycleRevision,scriptId:source.id,sourceDigest:original[0].sourceDigest,packageDigest,extensionRevision,extensionSource:{id:source.id,scope:source.scope,content:source.content,type:source.type,enabled:source.enabled,extension:source.extension}};
+    if(Number(identity._storageRevision)!==Number(chat._storageRevision)||identity.scriptTreeRevision!==Number(chat.tavernScriptTreeRevision||0))return;
     const participants=publishedScripts.map(script=>({scriptId:script.id,sourceDigest:script.sourceDigest}));
     // This is the same official-core projection as scriptsForView, including its
     // exact immutable loader source when the selected core is not in the list.
@@ -1126,7 +1169,6 @@ export async function apply(ctx) {
     participants.sort((a,b)=>a.scriptId.localeCompare(b.scriptId));
     if(participants.some(p=>!p.scriptId||!p.sourceDigest)||new Set(participants.map(p=>p.scriptId)).size!==participants.length)return;
     identity.unloadSource={chatId:chat.id,lifecycleRevision:identity.lifecycleRevision,scriptTreeRevision:identity.scriptTreeRevision,scriptId:'extension-sp-database',sourceDigest:original[0].sourceDigest,packageDigest,extensionRevision,participants};
-    identity.spOwnedSource={...identity.unloadSource,extensionSource:{id:source.id,scope:source.scope,content:source.content,type:source.type,enabled:source.enabled,extension:source.extension}};
   }
   // A card tree edit invalidates unload's complete participant inventory, but
   // does not replace the dedicated original SP source. Revalidate that source
@@ -1220,6 +1262,15 @@ export async function apply(ctx) {
       removeChat: async function (chatId) { await chatPersistence.remove(chatId) }
     }
   })
+  async function publishConversation(chat) {
+    const published = await conversationRegistry.publish(chat)
+    // A newly imported or forked Chat can link an already announced native Agent.
+    const agent = chat.sessionId && agentRegistry.get(chat.sessionId)
+    if (agent && !backgroundAgentRunner.owns(chat.sessionId)) {
+      await foregroundModels.synchronize(agent, {prepare:true})
+    }
+    return published
+  }
   async function readSessionMap() { return await conversationRegistry.links() }
   async function chatForSession(sessionId) { return await conversationRegistry.resolve(sessionId) }
   const historyRecall = createHistoryRecall()
@@ -1228,7 +1279,7 @@ export async function apply(ctx) {
     if (chat === undefined) throw new Error('当前 Session 没有对应的 Tavern Chat')
     const mode = chat.mode || 'story'
     if (mode !== 'story' && mode !== 'script') throw new Error('历史正文只能在游玩模式中检索')
-    return historyRecall.recall(Object.assign({ chat }, args || {}))
+    return historyRecall.recall({ ...args, chat })
   }
   // Upstream 54fd7e1b (foreground only): the story agent looks up the game's bound worldbook,
   // private layer included, instead of inventing settings recall did not inject.
@@ -1260,6 +1311,7 @@ export async function apply(ctx) {
     return card
   }
   const cardArchiveOperations = createCardArchiveOperations({
+    characterBookForCard:cardPath=>worldBooks.characterBookForCard(cardPath),
     dataRoot, fileResources, cardPreparation, cardWorkspaceIdentity,
     assertScriptRemovable: path => assertArchiveScriptRemovable(path, { readIndex, readChat: readChatReadonly }),
     assertRemovable: (cardPath, importedScript) => assertArchiveCardRemovable(cardPath, {
@@ -1276,33 +1328,11 @@ export async function apply(ctx) {
     await cardPermissions.change(identity,identity.digest,trustResource?COMPATIBILITY_CAPABILITIES:[])
     return { path: cardPath, name: card.name, description: card.description, tags: card.tags, importWarnings:workspace.meta?.importWarnings || [], variableReview:inspectImportedVariables(workspace,'角色卡') }
   }
-  async function listCards() {
-    const cardPaths = await fileResources.list('card')
-    const scriptBindings = await fileResources.scriptBindingsForCards(cardPaths)
-    const cards = await Promise.all(cardPaths.map(async function (cardPath) {
-      try {
-        const [workspace, hasImage] = await Promise.all([readCardWorkspace(cardPath), fileResources.hasCardImage(cardPath)])
-        const card = cardPreparation.project(workspace)
-        const scriptPath = scriptBindings[cardPath]
-        return {
-          path: cardPath,
-          name: card.name,
-          importedAt: Number(workspace && workspace.meta && workspace.meta.importedAt) || 0,
-          hasImage,
-          script: scriptPath === undefined ? null : { path: scriptPath, title: scriptPath.split('/').pop() }
-        }
-      } catch {
-        // A broken working file must not hide the remaining library. Keep its
-        // identity visible; do not leak parser excerpts or overwrite evidence.
-        return {
-          path: cardPath, name: cardPath.split('/').pop().replace(/\.[^.]+$/, ''),
-          importedAt: 0, hasImage: false, script: null,
-          readError: '人物卡无法读取，请检查文件格式或访问权限：' + cardPath
-        }
-      }
-    }))
-    return await cardOrganization.project(orderCardsByNewestImport(cards))
-  }
+  const listCards = () => readTavernCardCatalog({fileResources, readCardWorkspace, cardPreparation, cardOrganization})
+  const cocktailCatalog = createCocktailCatalogService({
+    store:profileData, fileResources, cardOrganization, listCards,
+    hostVersion:{agent:'DSH Tavern', pkgVersion:tavernPluginPackage.version}
+  })
   async function resourceBindingProjection() {
     const cards = await listCards()
     return await Promise.all(cards.map(async function (card) {
@@ -1458,6 +1488,11 @@ export async function apply(ctx) {
     await updateCard(cardPath, {}, undefined, [{ op: 'set', path: root, value: variables }])
     return structuredClone(variables)
   }
+  const publishRubyCard = createRubyCardPublication({files:fileResources,preparation:cardPreparation,changed:bumpCardProjectionRevision,resolve:async args=>{
+    const chat=await assertHelperOwner(args.sessionId,args.ownerId,args.expectedLifecycleRevision)
+    if (!(await effectiveHelperScripts(chat)).some(script=>script.id===args.ownerId&&isRubyAgentScript(script))) throw Error('本局需要启用已安装的原装 RUBY 扩展')
+    return chat
+  }})
   async function syncCardName(cardPath, cardName) {
     const idx = await readIndex()
     idx.chats = (idx.chats || []).map(function (item) { return item.cardPath === cardPath ? Object.assign({}, item, { cardName: cardName }) : item })
@@ -1562,6 +1597,9 @@ export async function apply(ctx) {
         return result
       })
     }finally{deletingChatIds.delete(chatId)}
+  }
+  function replySwipeRevision(chat,message) {
+    return createHash('sha256').update(JSON.stringify([chat.id, chat.tavernHelperLifecycleRevision || 0, message.tavernHistoryKey, message.turn, message.swipeId || 0, message.swipes])).digest('hex')
   }
   async function exportConversation(chatId, sessionId, title) {
     const chat = await profileSessionAccess.exportTarget(chatId, sessionId)
@@ -1757,9 +1795,42 @@ export async function apply(ctx) {
   }}
   const backgroundScripts=createTavernBackgroundScriptExecutor({...backgroundScriptOptions,rpc:dispatchMethod,dispatch:tavernScriptDispatch})
   ctx.effect(()=>()=>backgroundScripts.dispose(),'dsh-tavern: background script executor')
-  async function spOwnedScope(sessionId){
-    const chat=await chatForSessionReadonly(sessionId),source=chat&&originalSpOwnedScope(sessionId)
-    if(!chat||!source||source.lifecycleRevision!==Number(chat.tavernHelperLifecycleRevision||0)||extensionRuntime.status().installed?.version!=='1.2.9')throw Error('SP 专用执行者的卡片、脚本或版本身份已变化')
+  async function spOwnedScope(sessionId,{initialProjection=false}={}){
+    const chat=await chatForSessionReadonly(sessionId)
+    let source=chat&&originalSpOwnedScope(sessionId)
+    if(chat&&!source){
+      const previous=maintenanceChatIdentity.get(chat.id)?.spOwnedSource
+      const registry=extensionRuntime.status(),prior=registry.history?.at(-1),installed=registry.installed
+      // A cold process may receive an authorized prepare before it has built
+      // the first view. Use the same server projection that publishes the
+      // script to the viewer. Never infer authority from the requested digest.
+      const binding=maintenanceChatIdentity.get(chat.id)?.spBinding
+      if(initialProjection&&!previous&&binding&&chat.sessionId===sessionId&&maintenanceChatSessionIds.get(sessionId)===chat.id&&
+         chat.cardPath&&['story','script'].includes(chat.mode||'story')&&!deletedChatIds.has(chat.id)&&!deletingChatIds.has(chat.id)&&
+         !registry.error&&installed?.id==='sp-database'&&ownedOriginalSpVersion(installed.version)&&extensionRuntime.installed()&&extensionRuntime.usesOriginal(sessionId)){
+        binding.projection??=readChatCard(chat).then(card=>view(chat,card)).finally(()=>{delete binding.projection})
+        await binding.projection
+        if(maintenanceChatIdentity.get(chat.id)?.spBinding===binding){
+          const published=originalSpOwnedScope(sessionId)
+          if(published?.packageDigest===installed.digest&&published.extensionRevision===registry.revision)source=published
+        }
+      }
+      // Only a verified one-step replacement of this game's published original may
+      // wait for projection. Missing, disabled and unrelated sources remain errors.
+      if(previous&&maintenanceChatSessionIds.get(sessionId)===chat.id&&chat.sessionId===sessionId&&
+         !deletedChatIds.has(chat.id)&&!deletingChatIds.has(chat.id)&&['story','script'].includes(chat.mode||'story')&&
+         previous.branchId===(chat.timeline?.branchId||'')&&previous.lifecycleRevision===Number(chat.tavernHelperLifecycleRevision||0)&&
+         !registry.error&&registry.revision===previous.extensionRevision+1&&installed?.id==='sp-database'&&prior?.id===installed.id&&
+         installed.digest!==previous.packageDigest&&prior.digest===previous.packageDigest&&(!prior.scopeSessionId||prior.scopeSessionId===sessionId)&&
+         prior.enabled===true&&ownedOriginalSpVersion(prior.version)&&ownedOriginalSpVersion(installed?.version)&&
+         extensionRuntime.installed()&&extensionRuntime.usesOriginal(sessionId)){
+        const scripts=extensionRuntime.scripts(sessionId).filter(script=>script.id==='extension-sp-database')
+        if(scripts.length===1&&scripts[0].scope==='extension'&&scripts[0].extension===true&&scripts[0].enabled===true&&scripts[0].type==='script'&&typeof scripts[0].content==='string')
+          throw Object.assign(Error('SP 原包已更新，正在等待当前游戏发布新版脚本'),{code:'SP_OWNER_PROJECTION_PENDING',
+            previousScope:{chatId:chat.id,branchId:previous.branchId,lifecycleRevision:previous.lifecycleRevision,sourceDigest:previous.sourceDigest,packageDigest:previous.packageDigest,scriptId:previous.scriptId}})
+      }
+    }
+    if(!chat||!source||chat.sessionId!==sessionId||source.branchId!==(chat.timeline?.branchId||'')||maintenanceChatIdentity.get(chat.id)?.cardPath!==(chat.cardPath||'')||source.lifecycleRevision!==Number(chat.tavernHelperLifecycleRevision||0)||!ownedOriginalSpVersion(extensionRuntime.status().installed?.version))throw Error('SP 专用执行者的卡片、脚本或版本身份已变化')
     return {chatId:chat.id,branchId:chat.timeline?.branchId||'',lifecycleRevision:Number(chat.tavernHelperLifecycleRevision)||0,sourceDigest:source.sourceDigest,packageDigest:source.packageDigest,scriptId:'extension-sp-database'}
   }
   const spOwnedRpcMethods={getTavernSpOwnedTaskIdentity:'identity',registerTavernSpOwnedTask:'register',cancelTavernSpOwnedTask:'cancel',dispatchTavernSpOwnedTask:'dispatch',checkpointTavernSpOwnedTask:'checkpoint',modelTavernSpOwnedTask:'modelStep',assertTavernSpOwnedTask:'assertTaskOwner',commandTavernSpOwnedTask:'ownerCommand',prepareTavernSpOwnedSaveRetry:'prepareSaveRetry'}
@@ -1795,21 +1866,21 @@ export async function apply(ctx) {
     const gate=/^(?:get|list|poll|inspect)/.test(method)?maintenanceGate.read:maintenanceGate.mutate
     return gate(()=>spOwnedDispatch.runOwned(id,runtime,operation,{method,scriptId:args.scriptId,token:args.spRecoveryToken,taskId:args.payload?.taskId,eventId:args.apiCallOrigin?.eventId||args.eventId}))
   }
-  spOwnedScripts=createTavernBackgroundScriptExecutor({...backgroundScriptOptions,rpc:dispatchSpOwnedMethod,dispatch:spOwnedDispatch,ownedUiFactory:createSpOwnedBrowserUi,ownedSp:{scope:spOwnedScope,rpcMethods:[...Object.keys(spOwnedRpcMethods),'tavernSpZeroLayerView','tavernHelperComposer','triggerTavernSlash'],onOwner:async(sessionId,{runtimeId})=>spOwnedTasks.bindOwner(sessionId,{runtimeId,identity:await spOwnedScope(sessionId)}),canRetire:async(sessionId,{runtimeId})=>{
-    if(spOwnerController.hasViewers(sessionId))return false
+  spOwnedScripts=createTavernBackgroundScriptExecutor({...backgroundScriptOptions,rpc:dispatchSpOwnedMethod,dispatch:spOwnedDispatch,ownedUiFactory:createSpOwnedBrowserUi,ownedSp:{scope:spOwnedScope,rpcMethods:[...Object.keys(spOwnedRpcMethods),'tavernSpZeroLayerView','tavernHelperComposer','triggerTavernSlash'],onOwner:async(sessionId,{runtimeId})=>spOwnedTasks.bindOwner(sessionId,{runtimeId,identity:await spOwnedScope(sessionId)}),refreshRetiredViewer:id=>tavernScriptDispatch.invalidate(id),canRetire:async(sessionId,{replacement})=>{
+    if(replacement?spOwnerController.hasPendingOperations(sessionId):spOwnerController.hasViewers(sessionId))return false
     const state=await spOwnedTasks.inspect(sessionId)
     return !state.executing&&state.tasks.every(task=>['done','cancelled'].includes(task.state))
-  },completeSaveRecovery:async(sessionId,proof)=>{spOwnerController.savedTaskEvent(sessionId,proof);await helperEvents.completeSavedSpTask(sessionId,proof);spOwnerController.savedTaskEvent(sessionId,proof,{commit:true});},onRetired:async(sessionId,{runtimeId})=>{await spOwnedTasks.retireOwner(sessionId,{runtimeId});spOwnerController.retired(sessionId,runtimeId)}}})
+  },completeSaveRecovery:async(sessionId,proof)=>{spOwnerController.savedTaskEvent(sessionId,proof);await helperEvents.completeSavedSpTask(sessionId,proof);spOwnerController.savedTaskEvent(sessionId,proof,{commit:true});},onRetired:async(sessionId,{runtimeId,packageReplacement})=>{await spOwnedTasks.retireOwner(sessionId,{runtimeId});spOwnerController.retired(sessionId,runtimeId,{packageReplacement})}}})
   spOwnedTasks=createTavernSpOwnedTaskService({chats:{forSession:chatForSession,update:updateChat},store:profileData,scope:spOwnedScope,assertOwner:(id,runtime)=>spOwnedScripts.owned.assertOwner(id,runtime),assertSaveRecovery:(id,runtime,recovery)=>spOwnedScripts.owned.assertSaveRecovery(id,runtime,recovery),prepare:(id,{runtimeId,task})=>spOwnedScripts.owned.command(id,{kind:'task-prepare',task}),execute:(id,{runtimeId,kind,taskId,task,recovery})=>spOwnedScripts.owned.command(id,kind==='save-retry'?{kind,runtimeId,taskId,recovery}:{kind:'task',task}),validateTarget:async(id,target,identity)=>{
     const chat=await chatForSessionReadonly(id),row=projectTavernHelperContextReadonly(chat).messages?.[target?.index]
     return chat?.id===identity.chatId&&Number.isSafeInteger(target?.index)&&!!row&&String(row.message||'')===target.content&&(row.role==='user')===target.isUser&&row.message_id===target.messageId
   }})
-  spOwnerController=createTavernSpOwnerController({executor:spOwnedScripts,dispatch:spOwnedDispatch,frontendDispatch:tavernScriptDispatch,scope:spOwnedScope,saveRecoveryState:async(id,runtimeId)=>{await spOwnedScripts.owned.assertOwner(id,runtimeId);return {required:(await spOwnedTasks.inspect(id)).pendingTasks.some(task=>task.saveRetryAvailable)}},retrySave:async(id,runtimeId)=>{const pending=(await spOwnedTasks.inspect(id)).pendingTasks.filter(task=>task.saveRetryAvailable);if(pending.length!==1)throw Error(pending.length?'有多项未完成保存，请先检查任务状态':'当前原实例没有可仅重试的保存；未知执行不会自动重播');const taskId=pending[0].id;const result=await spOwnedScripts.owned.withSaveRecovery(id,{runtimeId,taskId},recovery=>spOwnedTasks.retrySave(id,{runtimeId,taskId,recovery}));spOwnedTasks.resumeQueued?.(id);return result}})
+  spOwnerController=createTavernSpOwnerController({executor:spOwnedScripts,dispatch:spOwnedDispatch,frontendDispatch:tavernScriptDispatch,scope:spOwnedScope,saveRecoveryState:async(id,runtimeId)=>{await spOwnedScripts.owned.assertOwner(id,runtimeId);return {required:(await spOwnedTasks.inspect(id)).pendingTasks.some(task=>task.saveRetryAvailable)}},retrySave:async(id,runtimeId)=>{const drained=await spOwnedScripts.owned.retryPackageDrain(id,runtimeId);if(drained)return drained;const pending=(await spOwnedTasks.inspect(id)).pendingTasks.filter(task=>task.saveRetryAvailable);if(pending.length!==1)throw Error(pending.length?'有多项未完成保存，请先检查任务状态':'当前原实例没有可仅重试的保存；未知执行不会自动重播');const taskId=pending[0].id;const result=await spOwnedScripts.owned.withSaveRecovery(id,{runtimeId,taskId},recovery=>spOwnedTasks.retrySave(id,{runtimeId,taskId,recovery}));spOwnedTasks.resumeQueued?.(id);return result}})
   ctx.effect(()=>async()=>{spOwnerController.dispose();return spOwnedScripts.dispose()},'dsh-tavern: persistent SP owner')
   const helperPresetVariables=createHelperPresetVariables({store:profileData,readPreset:name=>name==='builtin'?null:readPresetDocument(name)})
   const scriptVariablePolicy=createScriptVariablePolicy({store:profileData,chats:{forSession:chatForSession,update:updateChat},scripts:effectiveHelperScripts,readCardVariables:async chat=>(await readCardExtensions(chat.cardPath))?.variables||{},readStorage:(chat,scripts)=>scriptServices.storageSnapshot(scripts.map(script=>script.id),chat),isBusy:chat=>backgroundTasks.activity(chat).busy||Boolean(chat.regenInProgress)||agentRegistry.get(chat.sessionId)?.phase?.kind==='running'})
   const tavernScriptHostAdapter = createTavernScriptHostAdapter({
-    assertSp129ProjectionOwner:async(sessionId,owner,lifecycle)=>{await assertHelperOwner(sessionId,owner,lifecycle);if(owner!=='extension-sp-database'||!extensionRuntime.usesOriginal(sessionId)||extensionRuntime.status().installed?.version!=='1.2.9')throw Error('正文投影仅允许固定原版 SP 1.2.9')},
+    assertSp129ProjectionOwner:async(sessionId,owner,lifecycle)=>{await assertHelperOwner(sessionId,owner,lifecycle);if(owner!=='extension-sp-database'||!extensionRuntime.usesOriginal(sessionId)||!ownedOriginalSpVersion(extensionRuntime.status().installed?.version))throw Error('正文投影仅允许已验证的原版 SP')},
     readDisplayedMessageIdentity:async(sessionId,messageId)=>{
       const chat=await chatForSessionReadonly(sessionId),session=sessionStore.get(str(sessionId))||agentRegistry.get(str(sessionId))?.session;
       if(!chat||!session||await outboundDisabled())return null;
@@ -1967,9 +2038,10 @@ export async function apply(ctx) {
   const helperRuntimeCache=createDependencyProjectionCache()
   const sessionViewTransport=createSessionViewTransport()
   // Assigned with the background coordinator below; a view built before that reports the stored state.
+  let creativePlay = null
   let manualCharacterDesign = null
   async function view(chat, card) {
-    const unloadIdentity=maintenanceChatIdentity.get(chat.id),unloadPackageDigest=extensionRuntime.status().installed?.digest,unloadExtensionRevision=extensionRuntime.status().revision
+    const unloadIdentity=maintenanceChatIdentity.get(chat.id)
     return viewProjectionCache.read(chat.sessionId,[chat,card],async use=>{
     await use(readTavernSettings)
     let scriptProgress = null
@@ -2022,11 +2094,13 @@ export async function apply(ctx) {
     const debugTurns = []
     const recentStoryTurns = []
     const openingStoryTurns = []
-    for (const message of Array.isArray(chat.messages) ? chat.messages : []) {
+    const replySwipes = {}
+    for (const [floor,message] of (Array.isArray(chat.messages) ? chat.messages : []).entries()) {
       if (!message || message.role !== 'assistant') continue
       const turn = Math.max(0, Number(message.turn) || (message.greeting === true ? 1 : 0))
       if (turn === 0) continue
       const source = (str(message.sourceText) || str(message.text)).replace(/\s+/g, ' ').trim()
+      if (Array.isArray(message.swipes) && message.swipes.length > 1) replySwipes[turn] = { floor, current:message.swipeId || 0, count:message.swipes.length, revision:replySwipeRevision(chat,message) }
       debugTurns.push({ turn, preview: source.slice(0, 90), chars: source.length })
       if (['story','script'].includes(chat.mode || 'story') && message.greeting === true && Number.isSafeInteger(turn) && !openingStoryTurns.includes(turn)) openingStoryTurns.push(turn)
       // HTML projections are sparse: native Markdown replies still occupy a
@@ -2060,7 +2134,9 @@ export async function apply(ctx) {
     const nativeNodes = new Set(liveSession?.surface?.nodes || [])
     const nativeEvents = sessionEvents(liveSession)
     for (const event of nativeEvents) {
-      if (event.type !== 'assistant/message' || !nativeNodes.has(event.seq) || !event.data.message.content.some(block => block.type === 'text' && block.text)) continue
+      if (event.type !== 'assistant/message' || !nativeNodes.has(event.seq)) continue
+      const opening = event.data.message.source?.provider === 'dsh-tavern' && event.data.message.source.model === 'character-card'
+      if (!opening && !event.data.message.content.some(block => block.type === 'text' && block.text)) continue
       if (event.data.message.source?.model === 'synthetic-trajectory') continue
       nativeBodyMessageIds[tavernAssistantTurn(event, nativeEvents)] = event.data.message.id
     }
@@ -2071,14 +2147,8 @@ export async function apply(ctx) {
     const userProjections = []
     const displayScripts = composeTavernRegexScripts(cardExtensions, activePresetSnapshot?.regexScripts)
     const projectUserDisplay=createRuntimeDisplayProjector({regexScripts:displayScripts,placement:1,isMarkdown:true,isEdit:false,charName:chat.cardName,macroState:chat.macroState})
-    const history = Array.isArray(chat.messages) ? chat.messages : []
-    const nextAssistantTurns=[];let nextAssistantTurn=0
-    for(let index=history.length-1;index>=0;index--){nextAssistantTurns[index]=nextAssistantTurn;if(history[index].role==='assistant')nextAssistantTurn=Number(history[index].turn)||0}
-    const userRows=history.flatMap((message,index)=>{
-      if(message.role!=='user')return []
-      const turn=Number(message.turn)||nextAssistantTurns[index]||0
-      return turn?[{turn,source:realUserText(message),depth:history.length-1-index}]:[]
-    })
+    const playerOwnership=playerTurnOwnership(chat,nativeEvents,liveSession?.surface ? nativeNodes : undefined)
+    const userRows=playerOwnership.rows
     const userDisplays=projectUserDisplay.many(userRows)
     for(const [index,row] of userRows.entries()){
       inputSources[row.turn]=row.source
@@ -2087,7 +2157,7 @@ export async function apply(ctx) {
     }
     const runtimeInputs = chat.runtimeInputs && typeof chat.runtimeInputs === 'object' ? chat.runtimeInputs : {}
     for (const turn of Object.keys(runtimeInputs)) {
-      if (tavernTriggerTurnInput(nativeEvents, Number(turn))) continue
+      if (playerOwnership.ambiguous.has(Number(turn)) || tavernTriggerTurnInput(nativeEvents, Number(turn))) continue
       const input = runtimeInputs[turn]
       inputSources[turn] = str(input && input.source)
       if (!userProjections.some(item => item.turn === Number(turn))) {
@@ -2097,7 +2167,15 @@ export async function apply(ctx) {
     }
     const currentCardDigest = cardContentDigest(card)
     const scriptResolution = resolveTavernScripts(chat, cardExtensions.helperScripts)
-    const extensionScripts=await use(()=>extensionRuntime.scripts(chat.sessionId))
+    // A package can be installed while an earlier view dependency is loading.
+    // Publish the registry identity and the actual scripts from the same read.
+    const {scripts:extensionScripts,registry:extensionRegistry,installed:extensionInstalled}=await use(()=>({
+      scripts:extensionRuntime.scripts(chat.sessionId),registry:extensionRuntime.status(),installed:extensionRuntime.installed()
+    }))
+    const installedFrontendExtensions = Object.fromEntries(scriptResolution.scripts
+      .filter(script => script.extension && script.github?.repo)
+      .map(script => [script.id, script.github.repo]))
+    if (extensionRegistry.installed?.source === 'sillytavern') installedFrontendExtensions['extension-sp-database'] = 'shujuku'
     const pinnedScripts = await use(()=>tavernRemoteAssets.pinExtensions({ helperScripts: [...extensionScripts,...cardOwnedScripts(scriptResolution.scripts)], regexScripts: [] }))
     const mvuSelection = selectMvuRuntime(pinnedScripts.helperScripts, { enabled: chat.mvu?.enabled === true })
     const helperEnabled = hasTavernScriptRuntime(chat, pinnedScripts.helperScripts)
@@ -2123,7 +2201,7 @@ export async function apply(ctx) {
         helperRuntime.diagnostics.push({ scriptId: '', name: '世界书', status: 'unavailable', message: str(error && error.message || error) })
       }
     }
-    const spState = await use(()=>extensionRuntime.installed()) && groupOfMode(chat.mode) === 'play' ? (chat.spDatabase || databaseState(chat)) : null
+    const spState = extensionInstalled && groupOfMode(chat.mode) === 'play' ? (chat.spDatabase || databaseState(chat)) : null
     const projectionEvents = await use(()=>sessionDebugEvidence(chat.sessionId).events)
     const suppressedDshTurns = foregroundSuppressedTurns(chat, projectionEvents)
     const runtimePolicy = {...await use(async()=>cardPermissions.read(await cardSecurityIdentity(chat)))}
@@ -2149,6 +2227,7 @@ export async function apply(ctx) {
       scriptLibraryUpdate:await use(()=>scriptLibrary.versionStatus(chat,scriptResolution.trees)),
       posture: chat.posture || '',
       ledger: readLedger(chat.ledger),
+      playTools: playToolsView(chat,chat.messages?.at(-1)?.directorReview?.status==='running'?await use(()=>creativePlay?.activeReviewId(chat.id)):undefined),
       characterDesigns: projectCharacterDesignDocument(chat.characterDesignDocument),
       characterDesignRemovalStamp: characterDesignRemovalStamp(chat),
       characterDesignTask: manualCharacterDesign ? manualCharacterDesign.project(chat, await use(()=>manualCharacterDesign.runtime(chat.id))) : (chat.characterDesignTask || { status: 'idle' }),
@@ -2157,7 +2236,8 @@ export async function apply(ctx) {
       debugTurns: debugTurns.slice(-12).reverse(),
       latestAssistantMessageId,
       nativeBodyMessageIds,
-      nativeHistoryVisibility: projectNativeHistoryVisibility(liveSession, chat),
+      replySwipes,
+      nativeHistoryVisibility: projectNativeHistoryVisibility(liveSession, chat, playerOwnership),
       forkTurnsByMessageId,
       latestAssistantTurn: latestStoryTurn,
       recentStoryTurns,
@@ -2166,7 +2246,7 @@ export async function apply(ctx) {
       inputSources,
       userProjections,
       presetControls: gamePresetControls(chat),
-      extensions:await use(()=>extensionRuntime.status()),
+      extensions:extensionRegistry,
       spDatabase: spState ? { revision: spState.revision, maintenance: await use(()=>spDatabase.taskStatus(chat.id)) || spState.maintenance, activity: spState.activity, plotActivity: await use(()=>spDatabase.plotStatus(chat.id)), inspiration: spState.inspiration && { status: spState.inspiration.status, finishedAt: spState.inspiration.finishedAt } } : null,
       canRollback: hasRollbackMessages(chat.messages, nativeEvents) && !isRescuedHistoryMessage(chat, chat.messages?.findLast(m=>m.role==='assistant')),
       rescueNotice: chat.importHistory?.rescue ? chat.importHistory.warnings?.at(-1) || '' : '',
@@ -2175,7 +2255,7 @@ export async function apply(ctx) {
       tavernStatusView: replyDisplay.statusView || null,
       tavernStatusViews: replyDisplay.statusViews || [],
       mvuReceipts: mvuReceiptsOf(chat),
-      tavernHelper: helperEnabled ? { ...projectTavernHelperContextReadonly(templateInputView(chat).chat),mainModel:await use(()=>foregroundModels.effectiveSelection(chat,()=>readForegroundModelSelection({sessionId:chat.sessionId,session:sessionStore.get(chat.sessionId)||agentRegistry.get(chat.sessionId)?.session,persistence:ctx.get('sessionPersistence'),sessions:sessionStore,projections:ctx.get('sessionProjections'),fallback:()=>modelSelection(chat.sessionId)}))),scriptVariables:await use(()=>scriptVariablePolicy.effective(chat)),...await use(()=>tavernScriptDispatch.mvuActivity(chat)),assetAccess:runtimePolicy.assetAccess,helperPresetRevision:[chat.helperPresetRevision||0,chat.presetControls?.version||0,chat.playConfigRevision||0].join(":"), helperAudio:await use(()=>helperAudio.snapshot(chat)), worldbookLibrary:await use(()=>helperWorldbooks.catalog(chat)), presetVariables:await use(()=>helperPresetVariables.read(chat)), openingHost: sessionOpeningDescriptor(chat, card), proxyPresetNames: await use(()=>llm.listProviders().map(p => p.id)), scriptStorage: await use(async()=>({...await scriptServices.storageSnapshot(helperRuntime.scripts.map(s => s.id),chat,{readonly:true}),...await scriptServices.messageStorageSnapshot(chat,{readonly:true})})), scriptTreesDigest: scriptDigests[0], scriptTreeRevision: Number(chat.tavernScriptTreeRevision || 0), scriptMetadata: chat.tavernScriptMetadata || {}, database: spState ? scriptDatabaseSnapshot(spState,{chat}) : null, worldbook: helperWorldbook, globalVariables: await use(()=>readPromptTemplateGlobalVariables(chat)), characterVariables: cardExtensions.variables || {}, compatibilityCapabilities: TAVERN_COMPATIBILITY_CAPABILITIES, extensionSettingsProtocol:2, extensionSettings: await use(()=>tavernExtensionSettings.readReadonly()), regexScripts: { global: cardExtensions.globalRegexScripts || [], preset:activePresetSnapshot?.regexScripts||[], character: cardExtensions.characterRegexScripts || [] } } : null,
+      tavernHelper: helperEnabled ? { installedFrontendExtensions, ...projectTavernHelperContextReadonly(templateInputView(chat).chat),mainModel:await use(()=>foregroundModels.effectiveSelection(chat,()=>readForegroundModelSelection({sessionId:chat.sessionId,session:sessionStore.get(chat.sessionId)||agentRegistry.get(chat.sessionId)?.session,persistence:ctx.get('sessionPersistence'),sessions:sessionStore,projections:ctx.get('sessionProjections'),fallback:()=>modelSelection(chat.sessionId)}))),scriptVariables:await use(()=>scriptVariablePolicy.effective(chat)),...await use(()=>tavernScriptDispatch.mvuActivity(chat)),assetAccess:runtimePolicy.assetAccess,helperPresetRevision:[chat.helperPresetRevision||0,chat.presetControls?.version||0,chat.playConfigRevision||0].join(":"), helperAudio:await use(()=>helperAudio.snapshot(chat)), worldbookLibrary:await use(()=>helperWorldbooks.catalog(chat)), presetVariables:await use(()=>helperPresetVariables.read(chat)), openingHost: sessionOpeningDescriptor(chat, card), proxyPresetNames: await use(()=>llm.listProviders().map(p => p.id)), scriptStorage: await use(async()=>({...await scriptServices.storageSnapshot(helperRuntime.scripts.map(s => s.id),chat,{readonly:true}),...await scriptServices.messageStorageSnapshot(chat,{readonly:true})})), scriptTreesDigest: scriptDigests[0], scriptTreeRevision: Number(chat.tavernScriptTreeRevision || 0), scriptMetadata: chat.tavernScriptMetadata || {}, database: spState ? scriptDatabaseSnapshot(spState,{chat}) : null, worldbook: helperWorldbook, globalVariables: await use(()=>readPromptTemplateGlobalVariables(chat)), characterVariables: cardExtensions.variables || {}, compatibilityCapabilities: TAVERN_COMPATIBILITY_CAPABILITIES, extensionSettingsProtocol:2, extensionSettings: await use(()=>tavernExtensionSettings.readReadonly()), characterRegexesEnabled:cardExtensions.characterRegexesEnabled!==false, regexScripts: { global: cardExtensions.globalRegexScripts || [], preset:activePresetSnapshot?.regexScripts||[], character: cardExtensions.characterRegexScripts || [] } } : null,
       tavernMvuRuntime: mvuSelection,
       tavernMvuSettlementPaused: chat.mvu?.enabled === true && chat.mvu.settlementPaused ? { at: Number(chat.mvu.settlementPaused.at) || 0, reason: str(chat.mvu.settlementPaused.reason) } : null,
       suppressedDshTurns,
@@ -2187,7 +2267,7 @@ export async function apply(ctx) {
         suppressedDshTurns: chat.suppressedDshTurns
       }),
       tavernHelperScripts: publishedScripts,
-      tavernSpOwned: extensionRuntime.status().installed?.version==='1.2.9'&&publishedScripts.some(script=>script.id==='extension-sp-database'),
+      tavernSpOwned: ownedOriginalSpVersion(extensionRegistry.installed?.version)&&publishedScripts.some(script=>script.id==='extension-sp-database'),
       tavernHelperScriptDiagnostics: helperRuntime.diagnostics.concat(scriptResolution.diagnostics,tavernSourceDiagnostics(projectionEvents)),
       tavernRemoteAssetPins: Array.isArray(cardExtensions.remoteAssetPins) ? cardExtensions.remoteAssetPins : [],
       tavernHelperWorldbook: helperWorldbook,
@@ -2216,7 +2296,7 @@ export async function apply(ctx) {
     }
     result.resourceRestrictions=projectPermissionDenials(await use(()=>permissionDenials.read(chat.sessionId)),{scripts:helperRuntime.scripts,cardPolicy:runtimePolicy,scriptPolicies:result.tavernRuntimePolicy.scriptPolicies})
     if(result.tavernHelper)result.tavernHelper.contextRevision=createHash('sha256').update(JSON.stringify([result.tavernHelper,result.card,result.tavernHelperWorldbook,result.tavernHelperScripts])).digest('hex')
-    rememberOriginalSpUnloadScope(chat,unloadIdentity,unloadPackageDigest,unloadExtensionRevision,publishedScripts,extensionScripts,mvuSelection)
+    rememberOriginalSpUnloadScope(chat,unloadIdentity,extensionRegistry.installed?.digest,extensionRegistry.revision,publishedScripts,extensionScripts,mvuSelection)
     return result
     })
   }
@@ -2413,7 +2493,7 @@ export async function apply(ctx) {
       return saved.chat
     },
     cards: { read: readCard, readChat: readChatCard, script: readScript, extensions: readCardExtensions },
-    chats: { resolve: chatForSession, publish: conversationRegistry.publish, write: writeChat },
+    chats: { resolve: chatForSession, publish: publishConversation, write: writeChat },
     timeline: storyTimeline,
     snapshots: playCardSnapshots,
     prepareOpening: async chat => {
@@ -2462,7 +2542,7 @@ export async function apply(ctx) {
     planner: contextPlanner,
     initialization: conversationInitialization,
     cards: { read: readCard }, worldBooks, store: profileData,
-    chats: { resolve: chatForSession, publish: conversationRegistry.publish, read: readChat, readRevision: readChatRevision, write: rawWriteChat },
+    chats: { resolve: chatForSession, publish: publishConversation, read: readChat, readRevision: readChatRevision, write: rawWriteChat },
     native: {
       wait: sessionId => waitForWritableSession({ registry: agentRegistry, sessions: sessionStore, sessionId, sleep }),
       ensurePrefix: (session, text) => ensureSessionStablePrefix(session, text, stablePrefixStorage),
@@ -2477,7 +2557,7 @@ export async function apply(ctx) {
     trust:async chat=>{const identity=await cardSecurityIdentity(chat);await cardPermissions.change(identity,identity.digest,COMPATIBILITY_CAPABILITIES);if(chat.runtimePresetPath)await cardPermissions.changeResource('preset',chat.runtimePresetPath,COMPATIBILITY_CAPABILITIES);for(const script of Object.values(chat.tavernScriptTrees||{}).flatMap(rows=>flattenScriptTrees(rows)))if(script._dshResourceId)await cardPermissions.changeResource('script',script._dshResourceId,COMPATIBILITY_CAPABILITIES)}
   })
   const gamePackages=createGamePackageService({store:profileData,resources:gamePackageResources,native:createGamePackageNative({sessions:sessionStore,persistence:ctx.get('sessionPersistence'),agents:agentRegistry,cwd:()=>dataRoot+'/resources',workspaces:()=>ctx.get('workspaceRegistry')}),
-    chats:{forSession:chatForSession,read:readChat,readRevision:readChatRevision,write:async(chat,metadata)=>{chat._storageRevision=(await readChat(chat.id))?._storageRevision||0;return rawWriteChat(chat,metadata)},publish:async chat=>{chat._storageRevision=(await readChat(chat.id))?._storageRevision||0;return conversationRegistry.publish(chat)}},
+    chats:{forSession:chatForSession,read:readChat,readRevision:readChatRevision,write:async(chat,metadata)=>{chat._storageRevision=(await readChat(chat.id))?._storageRevision||0;return rawWriteChat(chat,metadata)},publish:async chat=>{chat._storageRevision=(await readChat(chat.id))?._storageRevision||0;return publishConversation(chat)}},
     isBusy:chat=>!chat||backgroundTasks.activity(chat).busy||Boolean(chat.regenInProgress)||agentRegistry.get(chat.sessionId)?.phase?.kind==='running'
   })
   const gamePackageTransfer=createGamePackageTransfer({root:dataRoot+'/cache/game-package-transfers',packages:gamePackages})
@@ -2497,7 +2577,7 @@ export async function apply(ctx) {
       return { source, state, turn, atSeq: conversationForkBoundary(session, state, turn, source) }
     } finally { if (handle) await handle.dispose() }
   }
-  async function forkChat(sourceChatId, sourceSessionId, targetSessionId, requestedTurn, expectedRevision, expectedAtSeq) {
+  async function forkChat(sourceChatId, sourceSessionId, targetSessionId, requestedTurn, expectedRevision, expectedAtSeq, route) {
     const { source, state, turn, atSeq } = await prepareConversationFork(sourceChatId, sourceSessionId, requestedTurn)
     if (expectedRevision !== source._storageRevision || expectedAtSeq !== atSeq) throw new Error('源对话已变化，请重新选择分叉回合')
     const targetId = str(targetSessionId)
@@ -2508,7 +2588,11 @@ export async function apply(ctx) {
     const fork = forkConversationChat(state, { chatId: uid('chat'), sessionId: targetId, id: uid, now: Date.now })
     fork.forkedFrom = { ...fork.forkedFrom, chatId: source.id, sessionId: source.sessionId, storageRevision: source._storageRevision,
       stateChatId: state.id, stateRevision: state._storageRevision, turn, atSeq }
-    await conversationRegistry.publish(fork)
+    if(route) {
+      if(turn!==Number(route.turn)||playStamp(source,'routes')!==route.expected||typeof route.action!=='string'||!route.action.trim()||route.action.length>500)throw Error('路线预览已失效，请重新生成')
+      fork.routeOpening = {turn,title:typeof route.title==='string'?route.title.slice(0,100):'',action:route.action}
+    }
+    await publishConversation(fork)
     return conversationForkReceipt(fork, { lastTurn: turn, messageCount: fork.messages.length })
   }
 
@@ -2838,15 +2922,14 @@ export async function apply(ctx) {
       const processEntries=()=>executeTemplate({kind:'worldbook',entries:entriesForTemplate})
       const nativeTurn=turn || sessionEvents(sessionStore.get(chat.sessionId) || agentRegistry.get(chat.sessionId)?.session).findLast(e=>e.type==='turn/start')?.data.turn || 0
       const processed=foreground ? await fullWorldbookCycles.run(chat.sessionId,{turn:nativeTurn,lifecycle:chat.tavernHelperLifecycleRevision,entries:entriesForTemplate},processEntries) : await processEntries()
-      const entries = restoreTemplateWorldbookEntries(processed.entries).filter(entry => entry.enabled !== false && entry.constant === true && !/^\s*\[mvu_update\]/i.test(entry.comment || entry.title || ''))
-      entries.sort((a,b) => (Number(b.order)||0)-(Number(a.order)||0) || (Number(a.displayIndex)||0)-(Number(b.displayIndex)||0))
-      let context=entries.map(entry=>entry.content).filter(Boolean).join('\n\n')
+      const ordered = fullTemplateResidents(processed.entries, worldBook, chat.worldBookResidentOrder)
+      let context=ordered.map(entry=>entry.content).filter(Boolean).join('\n\n')
       if(!foreground && context.includes('<%'))context=(await executeTemplate({kind:'evaluate',code:context})).text
       const projected=projectAgentContent(context,{charName:card?.name,macroState:chat.macroState,chatId:chat.id})
-      return {context:projected.agentText,refs:entries.map(entry=>entry.ref),diagnostics:projected.diagnostics||[],evaluated:0,dynamicConstants:true,macroState:projected.macroState}
+      return {context:projected.agentText,refs:ordered.map(entry=>entry.ref),diagnostics:projected.diagnostics||[],evaluated:0,dynamicConstants:true,macroState:projected.macroState}
     }
     if(!await lightTemplateEnabled(chat,{card,worldbook:worldBook})){
-      const constant=constantWorldBookContext({worldBook,includeTemplates:true}),projected=projectAgentContent(constant.context,{charName:card?.name,macroState:chat.macroState,chatId:chat.id})
+      const constant=constantWorldBookContext({worldBook,chat,includeTemplates:true}),projected=projectAgentContent(constant.context,{charName:card?.name,macroState:chat.macroState,chatId:chat.id})
       return {...constant,context:projected.agentText,diagnostics:projected.diagnostics||[],evaluated:0,dynamicConstants:true,macroState:projected.macroState}
     }
     try {
@@ -2914,6 +2997,21 @@ export async function apply(ctx) {
       projectionRevision: cardProjectionRevision
     },
     prepareLegacy: pullBackgroundCycle
+  })
+  creativePlay = createCreativePlay({
+    read:chatForSession,update:updateChat,assertIdle:assertConversationIdle,timeline:storyTimeline,
+    async generate(chat,system,text,signal) {
+      if(!agentRegistry.get(chat.sessionId)?.session)await resolveForegroundAgent(chat.sessionId)
+      const selection=await backgroundModelSelection(chat)
+      if(!selection)throw Error('请先选择后台模型')
+      const result=await backgroundAgentRunner.run({task:'creative',sessionId:chat.sessionId,selection,system,signal,
+        messages:[{role:'user',content:[{type:'text',text}]}],tools:[]})
+      return result.text
+    },
+    async writeCharacter(chat,character) {
+      const result=await writeCharacterDesignWorldbook({worldBooks,chat,card:await readChatCard(chat),character})
+      return character.name+'：'+(characterDesignWorldbookNote(result)||'本局世界书条目已是最新')
+    }
   })
   const ledgerEditor = createLedgerEditor({
     chats: { forSession: chatForSession, update: updateChat }, timeline: storyTimeline,
@@ -3030,9 +3128,12 @@ export async function apply(ctx) {
     assertConversationIdle(chat)
     if ((chat.mode || 'story') === 'card') throw new Error('卡片工作台不使用玩家称呼')
     const name = str(userName).trim().slice(0, 80) || '你'
-    if (chat.macroState === null || typeof chat.macroState !== 'object') chat.macroState = { userName: name, local: {}, global: {} }
-    else chat.macroState.userName = name
-    await writeChat(chat, { source: 'player-name.set' })
+    await updateChat(chat.id, async current => {
+      assertConversationIdle(current)
+      await playCardSnapshots.renamePlayer(current, name)
+      if (current.tavernPersona) current.tavernPersona.name = name
+      return current
+    }, { source: 'player-name.set' })
     return name
   }
   async function setRequestMode(sessionId, requestMode) {
@@ -3116,7 +3217,7 @@ export async function apply(ctx) {
     try {
       const card = await readChatCard(snapshot)
       const worldBook = await worldBooks.bound(snapshot.cardPath, card, snapshot)
-      prepared = prepareWorldBookRecall({ turn, chat: snapshot, card, worldBook, limit: (await readTavernSettings()).worldBookRecallLimit })
+      prepared = prepareWorldBookRecall({ turn, chat: snapshot, card, worldBook, captureOrder:true, limit: (await readTavernSettings()).worldBookRecallLimit })
     } catch (caught) {
       error = str(caught && caught.message || caught)
       prepared = prepareWorldBookRecall({ turn, chat: snapshot, card: null, worldBook: null })
@@ -3134,6 +3235,7 @@ export async function apply(ctx) {
       revision: current.revision,
       mode: error === null ? str(prepared.kind) : 'error',
       refs: error === null ? prepared.refs : [],
+      ...(prepared.orderParts ? { orderParts:prepared.orderParts } : {}),
       totalChars: Number(prepared.totalChars) || 0,
       contextChars: Array.from(context).length,
       empty: error !== null || context === '',
@@ -3315,6 +3417,7 @@ export async function apply(ctx) {
                   receipt,
                   ...(waitingRuntime ? { pendingSubmission: structuredClone(mvuResult.submission) } : {})
                 }
+                if (!waitingRuntime && target.playChecks) settleCheckRules(draft,mvuTarget.messageId)
                 if (!waitingRuntime && !['error', 'partial', 'stale'].includes(receipt.status)) {
                   const variables = target.variables?.[mvuTarget.swipeId]
                   if (variables !== undefined) for (let index=mvuTarget.messageId+1;index<draft.messages.length;index++) {
@@ -3327,6 +3430,11 @@ export async function apply(ctx) {
                 }
               }
             }
+            if (!mvuResult) {
+              const targetId=mvuTarget?.messageId ?? draft.messages?.findLastIndex(m=>m.role==='assistant')
+              if(draft.messages?.[targetId]?.playChecks) settleCheckRules(draft,targetId)
+            }
+            if(!waitingRuntime && draft.messages?.length>=50)recordPlayMilestones(draft)
             draft.settleStatus = waitingRuntime ? 'waiting-runtime' : 'done'
             draft.settleError = null
             draft.lastSettle = { ts: Date.now(), posture: stat.postureUpdated, raw: text.slice(0, 200) }
@@ -3350,6 +3458,7 @@ export async function apply(ctx) {
         console.log('dsh-tavern: 结算完成', chatId, '姿势', stat.postureUpdated ? '已更新' : '未更新')
         console.log('dsh-tavern: 结算原始输出:', text.slice(0, 200))
         if (mvuTarget && pendingMvuTarget(completed.chat)) continue
+        if (completed.chat?.playTools?.autoDirector) await creativePlay.afterSettlement(completed.chat,signal).catch(error=>console.error('dsh-tavern: 导演复盘保存失败',error.message))
         return
       } catch (err) {
         if (signal?.aborted) return
@@ -3671,7 +3780,7 @@ export async function apply(ctx) {
     prepareCommit: async input => {const before=await chatForSession(input.chat.sessionId);input={...input,chat:consumeTemplateInput(input.chat)};const prepared=await fullTemplateEnabled(input.chat,{texts:[input.reply?.sourceText]})?await fullTemplateCommitter.prepare(input):input;if(!prepared.chat.regenInProgress)prepared.chat=helperEvents.stageGeneration(helperEvents.stageHistory(before,prepared.chat),input.generationId);return prepared},
     prepareUserInput: async (chat,operationId) => {
       if(!hasTavernScriptRuntime(chat,await effectiveHelperScripts(chat)))return chat
-      await writeChat(helperEvents.stageInput(chat,operationId,{spNative:extensionRuntime.usesOriginal(chat.sessionId)&&extensionRuntime.status().installed?.version==='1.2.9'}),{source:'helper.input-admission'})
+      await writeChat(helperEvents.stageInput(chat,operationId,{spNative:extensionRuntime.usesOriginal(chat.sessionId)&&ownedOriginalSpVersion(extensionRuntime.status().installed?.version)}),{source:'helper.input-admission'})
       await helperEvents.flush(chat.sessionId)
       return chatForSession(chat.sessionId)
     },
@@ -3893,7 +4002,7 @@ export async function apply(ctx) {
     const rows=[];for(const row of (await readIndex()).chats||[]){const chat=await readChatReadonly(typeof row==='string'?row:row.id);if(chat)rows.push({tavernAudio:chat.tavernAudio,tavernScriptPrompts:chat.tavernScriptPrompts})}return rows
   }})
   const retentionScanner=createRetentionScanner()
-  const toolWorkbench=createToolWorkbench({store:profileData,chatForSession:chatForSessionReadonly,updateChat,isBusy:retentionBusy,
+  const toolWorkbench=createToolWorkbench({recentTools:recentRequestTools.read,store:profileData,chatForSession:chatForSessionReadonly,updateChat,isBusy:retentionBusy,
     catalog:async sessionId=>[...new Map([...ctx.tools.schemas(),...(sessionId?ctx.tools.schemas(agentRegistry.get(sessionId)):[])].map(row=>[row.name,row])).values()]})
   ctx.effect(()=>()=>retentionScanner.dispose())
   const profileRetention=createProfileRetention({scanner:retentionScanner,dataRoot,commit:maintenanceGate.write,generation:maintenanceGate.revision,changeGeneration:maintenanceGate.changes,maintenance:maintenanceGate.runMaintenance,store:profileData,journal:chatJournalStore,backups:verifiedBackups,remoteCache:remoteCacheBudget,readIndex,isBusy:retentionBusy,sqlitePrune:spStorage.pruneSnapshots,removeChatReceipts:helperChatTransfer.removeChatReceipts,policy:retentionLimits})
@@ -3940,10 +4049,15 @@ export async function apply(ctx) {
     if(deletingChatIds.size&&args?.sessionId){const chat=await conversationRegistry.resolve(args.sessionId,{readonly:true});if(chat&&deletingChatIds.has(chat.id)&&!['stopTavernHelperGeneration','cancelSceneImage'].includes(method))throw Error('对话正在删除')}
     if(method.startsWith('gameplay.')||['deleteChat','deleteChats','prepareDeleteChats','repairStoryAlignment','inspectStoryAlignment'].includes(method))return dispatchMethodGated(method,args)
     const spReadonlyMethod=method==='prepareTavernSpOwner'||method==='attachTavernSpOwner'||method==='commandTavernSpOwner'&&args?.operation?.kind==='ui'&&['recover','capture'].includes(args.operation.command?.operation)
-    const archiveWrite = method === 'applyCardArchive' || method === 'undoCardArchive'
+    const archiveWrite = method === 'applyCardArchive' || method === 'undoCardArchive' || method === 'trustCardArchiveStage'
     const gateOperation=archiveWrite?maintenanceGate.write:method==='readCardArchiveMaterial'||spReadonlyMethod||method==='captureDisplayRuntime'||/^(?:get|list|poll|inspect|preview|export|parse|plan|browse)/.test(method)||(method==='doctorTavern'&&!args?.repair)?maintenanceGate.read:maintenanceGate.mutate
     return gateOperation(()=>args?.scriptScope==='frame'&&args.scriptId!=='__dsh_message__'?tavernScriptDispatch.runOwned(args.sessionId,args.runtimeId,()=>dispatchMethodGated(method,args),{method,scriptId:args.scriptId,token:args.spRecoveryToken,eventId:args.apiCallOrigin?.eventId||args.eventId}):dispatchMethodGated(method,args))
   }
+  const gameLore = createGameLore({
+    foreground: id => profileSessionAccess.foreground(id), update: updateChat, books: worldBooks, readCard: readChatCard,
+    busy: async id => (await sessionActivity(id))?.busy || agentRegistry.get(id)?.phase?.kind === 'running',
+    readStyle: cardArchiveOperations.readStyleReference, recall: historyRecall.recall
+  })
   async function dispatchMethodGated(method, args) {
     if (method !== "doctorTavern" && args?.sessionId) await runtimeRecovery?.waitSession(args.sessionId)
     const framePermission = await authorizeScriptOperation(method,args || {},{assertOwner:assertHelperOwner,chatForSession,policy:scriptPolicy,isMvuCore:isSelectedMvuCore,onDenied:permissionDenials.record,isBoundWorldbook:async(chat,name)=>{
@@ -3956,7 +4070,9 @@ export async function apply(ctx) {
       return sources.some(source=>sourceKey(source)===sourceKey(row?.source))
     }})
     await profileSessionAccess.assertRpc(method, args)
-    if(args?.sessionId&&['startTavernTrigger','gameplay.send','regenBody','rollbackTurn','saveBodyEdit','saveChat'].includes(method)&&(await chatForSessionReadonly(args.sessionId))?.pendingStoryAlignment)throw Error('剧情对账修复尚未完成，请先在状态恢复中重新检查并完成修复')
+    if (gameLoreMethods.has(method)) return gameLore(method, args)
+    if(args?.sessionId&&['startTavernTrigger','gameplay.send','regenBody','rollbackTurn','saveBodyEdit','undoProsePolish','changeCreativePlay','saveChat'].includes(method)&&(await chatForSessionReadonly(args.sessionId))?.pendingStoryAlignment)throw Error('剧情对账修复尚未完成，请先在状态恢复中重新检查并完成修复')
+    if(['previewCreativePlay','changeCreativePlay','undoProsePolish'].includes(method) && (args?.scriptScope || args?.scriptId))throw Error('剧情玩法只能从宿主游玩界面操作')
     if (method === 'startTavernTrigger') return tavernTrigger.start(args)
     // Reading the host's settings panel is passive. A card script using the
     // template API is an actual dependency and activates auto mode for this game.
@@ -4071,6 +4187,7 @@ export async function apply(ctx) {
       case 'tavernScriptStorage': return scriptServices.storage(args.sessionId, args.operation, args.scriptId, args.expectedLifecycleRevision)
       case 'tavernHelperBrowserCache': return scriptServices.storage(args.sessionId,args.operation || {kind:'read'},args.scriptId,args.expectedLifecycleRevision)
       case 'fillTavernScriptDatabase': return scriptServices.fill(args.sessionId, args.expectedLifecycleRevision)
+      case 'publishTavernRubyCard': return publishRubyCard(args)
       case 'getTavernScriptResource': return scriptAssets.read(args.sessionId, args.digest,args.scriptScope === 'frame' && !(await scriptPolicy(await chatForSessionReadonly(args.sessionId),args.scriptId)).capabilities.includes('shared-resources') ? args.scriptId : undefined)
       case 'tavernHelperIzumiConnection': {
         if(args.command.kind==='read'){
@@ -4092,7 +4209,7 @@ export async function apply(ctx) {
       case 'tavernHelperPresets': {
         const scope={currentOnly:false,omitSensitive:args.scriptScope==='frame'&&!framePermission?.trustedCardMode&&!framePermission?.capabilities?.includes('shared-resources')};
         if(args.command?.kind==='native-catalog')return {catalog:await nativePresets.catalog(args.sessionId,scope)};
-        if(args.command?.kind==='native-read-all')return nativePresets.readAll(args.sessionId,scope);
+        if(args.command?.kind==='native-read-all')return nativePresets.readAll(args.sessionId,{...scope,omitSensitive:scope.omitSensitive||args.command.omitConnection===true});
         if(args.command?.kind==='native-read')return {preset:await nativePresets.read(args.sessionId,args.command.name,scope)};
         if(args.command?.kind?.startsWith('native-'))return nativePresets.mutate(args.sessionId,args.command,args.scriptId,args.expectedLifecycleRevision);
         if(args.command?.kind==='read')return {presets:await helperPresets.read(args.sessionId,scope)};
@@ -4160,8 +4277,17 @@ export async function apply(ctx) {
         if(args.operation!==undefined)throw Error('未知零层提示词操作');
         return helperGenerations.prepareSpQuiet(args.sessionId,args.quietPrompt,args.scriptId,args.expectedLifecycleRevision);
       }
-      case 'startTavernFrontendMainGeneration': return helperGenerations.start(args.sessionId,frontendMainGenerationConfig(args.body,{multimodal:args.scriptId==='extension-sp-database',nativeTools:args.scriptId==='extension-sp-database'}),true,args.scriptId,args.expectedLifecycleRevision,{exactMessages:true,background:String(args.runtimeId||'').startsWith('background:'),runtimeId:args.runtimeId,eventId:args.apiCallOrigin?.eventId||args.eventId});
-      case 'startTavernFrontendGeneration': return helperGenerations.start(args.sessionId,frontendGenerationConfig(args.body,{multimodal:args.scriptId==='extension-sp-database',nativeTools:args.scriptId==='extension-sp-database'}),true,args.scriptId,args.expectedLifecycleRevision,{exactMessages:true,background:String(args.runtimeId||'').startsWith('background:'),runtimeId:args.runtimeId,eventId:args.apiCallOrigin?.eventId||args.eventId});
+      case 'startTavernFrontendMainGeneration':
+      case 'startTavernFrontendGeneration': {
+        const sp = args.scriptId === 'extension-sp-database'
+        const requestsTools = args.body?.tools?.length || args.body?.messages?.some(row => row?.role === 'tool' || row?.tool_calls?.length)
+        const ruby = !sp && requestsTools && await ownsRubyAgent(args.sessionId, args.scriptId)
+        const nativeTools = sp || Boolean(ruby)
+        const compile = method === 'startTavernFrontendGeneration' ? frontendGenerationConfig : frontendMainGenerationConfig
+        const config = compile(args.body, {multimodal:sp,nativeTools})
+        const started = await helperGenerations.start(args.sessionId,config,true,args.scriptId,args.expectedLifecycleRevision,{exactMessages:true,nativeTools,background:String(args.runtimeId||'').startsWith('background:'),runtimeId:args.runtimeId,eventId:args.apiCallOrigin?.eventId||args.eventId})
+        return nativeTools ? {...started,nativeTools:true} : started
+      }
       case 'planTavernScriptUpdate': return await scriptLibrary.planImport(args?.sessionId,args.scope,args.document,args.name,args.existing,undefined,args.selections)
       case 'parseTavernScriptImport': return { trees: importScriptTrees(args.document, args.name) }
       case 'getMigrationConfiguration': return { configuration: {...await migrationSettings.read(),...(originalSpCatalog.owns()?{templates:await originalSpCatalog.list(),templateOwner:'original'}:{})} }
@@ -4229,6 +4355,12 @@ export async function apply(ctx) {
       case 'cancelSpDatabaseFill': return await spDatabase.cancel(args?.sessionId)
       case 'generateSpInspiration': return { database: await spDatabase.inspire(args?.sessionId, args.prompt) }
       case 'cancelSpInspiration': return await spDatabase.cancelInspiration(args?.sessionId)
+      case 'tavernFrontendCharacterCatalog': {
+        if (!framePermission || args.scriptId === '__dsh_message__') throw Error('需要当前扩展身份')
+        const chat = await chatForSessionReadonly(args.sessionId)
+        if (!chat) throw Error('当前会话不存在')
+        return cocktailCatalog.request({scriptId:args.scriptId, cardPath:chat.cardPath, operation:args.operation, syncNative:args.syncNative})
+      }
       case 'listCards': return { cards: await listCards() }
       case 'getLatestRequestContext': {
         const sessionId = str(args?.sessionId)
@@ -4271,6 +4403,7 @@ export async function apply(ctx) {
           userProfile: presentUserPreferenceProfile(await userPreferenceProfile.read()),
           currentConversation: chat && groupOfMode(chat.mode) === 'play' ? {
             enabled: chat.userProfileEnabled === true,
+            snapshot: chat.userProfileContextSnapshot || '',
             profileId: chat.userProfileId || 'default',
             revision: Math.max(0, Number(chat.userProfileRevision) || 0)
           } : null
@@ -4290,7 +4423,7 @@ export async function apply(ctx) {
           return Object.assign(current, patch)
         }, { source: 'user-profile.toggle-conversation' }) : chat
         return { userProfile: presentUserPreferenceProfile(await userPreferenceProfile.read()), currentConversation: {
-          enabled: saved.userProfileEnabled === true, profileId: saved.userProfileId || 'default', revision: Math.max(0, Number(saved.userProfileRevision) || 0)
+          enabled: saved.userProfileEnabled === true, snapshot: saved.userProfileContextSnapshot || '', profileId: saved.userProfileId || 'default', revision: Math.max(0, Number(saved.userProfileRevision) || 0)
         } }
       }
       case 'setUserPreferenceProfileDefaultEnabled': return { userProfile: presentUserPreferenceProfile(await userPreferenceProfile.setDefaultEnabled(args && args.enabled === true, args?.profileId)) }
@@ -4314,6 +4447,7 @@ export async function apply(ctx) {
       }
       case 'getResourceWorkspace': return { path: dataRoot + '/resources' }
       case 'listResources': return await listTavernResources()
+      case 'getResourcePage': return fileResources.readSourcePage(args.path,args.page,args.revision)
       case 'getResource': {
         const resourcePath = await fileResources.canonicalPath(args && args.path, 'source')
         const text = await fileResources.readText(resourcePath)
@@ -4514,6 +4648,8 @@ export async function apply(ctx) {
       case 'inspectCardArchive':
       case 'applyCardArchive':
       case 'getCardArchiveMaterials':
+      case 'trustCardArchiveStage':
+      case 'downloadCardArchive':
       case 'readCardArchiveMaterial':
       case 'undoCardArchive':
         if (args?.scriptScope || args?.scriptId) throw Error('素材包只能从宿主界面操作')
@@ -4535,11 +4671,30 @@ export async function apply(ctx) {
         const plan = await prepareConversationFork(args?.chatId, args?.sessionId, args?.turn)
         return { turn: plan.turn, atSeq: plan.atSeq, sourceRevision: plan.source._storageRevision }
       }
-      case 'forkChat': return { fork: await forkChat(args?.chatId, args?.sessionId, args?.targetSessionId, args?.turn, args?.sourceRevision, args?.atSeq) }
+      case 'forkChat': return { fork: await forkChat(args?.chatId, args?.sessionId, args?.targetSessionId, args?.turn, args?.sourceRevision, args?.atSeq,args?.route) }
       case 'exportGamePackage': {if(args.scriptScope||args.scriptId)throw Error('整局包只能由宿主界面导出');await gameResourceBindings.refresh(args.sessionId);return {document:await gamePackages.export(args.sessionId)}}
       case 'exportGamePackageFile': {if(args.scriptScope||args.scriptId)throw Error('整局包只能由宿主界面导出');await gameResourceBindings.refresh(args.sessionId);return gamePackageTransfer.prepareExport(args.sessionId)}
       case 'previewGamePackage': {if(args.scriptScope||args.scriptId)throw Error('整局包只能由宿主界面导入');return {preview:await gamePackages.preview(args.document)}}
       case 'importGamePackage': {if(args.scriptScope||args.scriptId)throw Error('整局包只能由宿主界面导入');return args.transferId?gamePackageTransfer.importFile(args):gamePackages.import(args)}
+      case 'selectReplySwipe': {
+        if (args.scriptScope || args.scriptId) throw Error('请在正文中选择回复版本')
+        const chat = await chatForSession(args.sessionId)
+        if (!chat || groupOfMode(chat.mode || 'story') !== 'play') throw Error('当前会话不是游玩对话')
+        await historyOperations.mutate(chat,draft=>{
+          const row = draft.messages[args.floor]
+          if (!Number.isSafeInteger(args.floor) || row?.role !== 'assistant' || !Number.isSafeInteger(args.index) || args.index < 0 || args.index >= (row.swipes?.length || 0)
+            || replySwipeRevision(chat,chat.messages[args.floor]) !== args.revision) throw Error('回复版本已变化，请刷新')
+          return replaceTavernHelperMessages(draft,[{message_id:args.floor,swipe_id:args.index}])
+        })
+        return {updated:true}
+      }
+      case 'getSpeechRows': {
+        const chat = await profileSessionAccess.exportTarget(undefined,args.sessionId)
+        if (!chat) throw Error('当前对话不可用')
+        return { rows:conversationSpeechRows(chat) }
+      }
+      case 'listLocalSpeechVoices': return listLocalSpeechVoices()
+      case 'synthesizeLocalSpeech': return synthesizeLocalSpeech(args)
       case 'exportConversation': return await exportConversation(args && args.chatId, args && args.sessionId, args && args.title)
       case 'exportTavernLogs': return await exportTavernLogs(args && args.sessionId)
       case 'recordTavernCompatibilityCalls': {
@@ -4588,7 +4743,13 @@ export async function apply(ctx) {
       }
 	      case 'updateTavernHelperMessages': return await tavernScriptHostAdapter.updateMessages(args && args.sessionId, args && args.messages, args && args.expectedLifecycleRevision, args && args.eventId)
 	      case 'mutateTavernHelperHistory': return await tavernScriptHostAdapter.mutateHistory(args?.sessionId,args?.operation,args?.expectedLifecycleRevision,args?.eventId)
-      case 'createTavernHelperMessages': return await tavernScriptHostAdapter.createMessages(args && args.sessionId, args && args.messages, args && args.option, args && args.expectedLifecycleRevision, args && args.eventId, args?.localOfficialCore === true)
+      case 'createTavernHelperMessages':
+        if (args?.option?.rubyAgentMessage) {
+          await assertHelperOwner(args.sessionId,args.scriptId,args.expectedLifecycleRevision)
+          if (!await ownsRubyAgent(args.sessionId,args.scriptId)) throw Error('只能由当前聊天中已启用的 RUBY Agent 保存写卡消息')
+          return tavernScriptHostAdapter.appendRubyAgentMessage(args.sessionId,args.option.rubyAgentMessage,args.expectedLifecycleRevision)
+        }
+        return await tavernScriptHostAdapter.createMessages(args && args.sessionId, args && args.messages, args && args.option, args && args.expectedLifecycleRevision, args && args.eventId, args?.localOfficialCore === true)
       case 'getFullPromptTemplateRecovery': return fullTemplateCommitter.inspect(args.sessionId)
       case 'getTemplateEngineStatus': return {...await templateEngineStatus(args.sessionId),runtime:fullPromptTemplates.inspect()}
       case 'setTemplateEngineMode': {
@@ -4784,6 +4945,9 @@ export async function apply(ctx) {
         const characterBook = await worldBooks.characterBookForCard(cardPath)
         return { document: cardPreparation.present({ card: workspace, as: 'sillytavern-v3', characterBook }) }
       }
+      case 'previewCreativePlay': return await creativePlay.preview(args)
+      case 'changeCreativePlay': return {...await creativePlay.change(args),view:await sessionView(args.sessionId)}
+      case 'undoProsePolish': return {view:await bodyEditor.undo(args.sessionId,args.token)}
       case 'editLedger': { await ledgerEditor(args || {}); return { view: await sessionView(args.sessionId) } }
       case 'addGuide': return { guides: await addGuide(args && args.sessionId, args && args.text) }
       case 'deleteGuide': return { guides: await deleteGuide(args && args.sessionId, args && args.id) }
@@ -5073,7 +5237,8 @@ export async function apply(ctx) {
             return
           }
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-          res.end(JSON.stringify({ ok: false, error: str(err && err.message || err) }))
+          const conflict=err.code==='DSH_TAVERN_HISTORY_CONFLICT' ? {code:err.code,details:err.details} : {}
+          res.end(JSON.stringify({ ok: false, error: str(err && err.message || err), ...conflict }))
         }
       }
     }), 'dsh-tavern: web route')
@@ -5150,7 +5315,7 @@ export async function apply(ctx) {
     let entries = Array.isArray(worldBook && worldBook.view && worldBook.view.entries) ? worldBook.view.entries : []
     if (worldBook && await fullTemplateEnabled(chat,{card,worldbook:worldBook,texts:[input]})) entries = restoreTemplateWorldbookEntries((await fullPromptTemplates.execute(chat.sessionId, {kind:'worldbook',entries:projectTemplateWorldbookEntries(worldBook)})).entries)
     const enabled = entries.filter(entry => entry && entry.enabled !== false && str(entry.content).trim() !== '')
-    const selection = selectCompatibilityWorldInfo({ chat, entries: enabled, input, settings: { ...presetDocument, ...(presetDocument.world_info || {}) }, book: worldBook?.view?.raw || {},
+    const selection = selectCompatibilityWorldInfo({ chat, worldBook, entries: enabled, input, settings: { ...presetDocument, ...(presetDocument.world_info || {}) }, book: worldBook?.view?.raw || {},
       countTokens: text => ctx.get('tokenMeter').estimateMessage({role:'system',content:[{type:'text',text}]}) })
     return {
       ...selection,
@@ -5259,7 +5424,7 @@ export async function apply(ctx) {
     compiled.diagnostics.push(...initialized.diagnostics, ...templated.diagnostics)
     compiled.trace.promptTemplateEvaluations = initialized.evaluated + templated.evaluated
     compiled.trace.promptTemplateDiagnostics = initialized.diagnostics.length + templated.diagnostics.length
-    } else { compiled.trace.promptTemplateEngine = await fullTemplateEnabled(chat,{card}) ? "full-1.17.9" : "disabled" }
+    } else { compiled.trace.promptTemplateEngine = await fullTemplateEnabled(chat,{card}) ? "full-1.17.10.1" : "disabled" }
     const sourceMessageCount = compiled.messages.length
     compiled.messages = chat.izumiApiApplied ? compiled.messages : applySillyTavernStrictTools(compiled.messages, {
       charName: str(card.name),
@@ -5276,6 +5441,8 @@ export async function apply(ctx) {
         compiled.trace.userProfileRevision = Number(chat.userProfileRevision) || 0
       }
     }
+    const playPrompt=playTurnPrompt(chat,operation)
+    if(playPrompt)compiled.messages.push({role:'system',content:playPrompt})
     if(manualNotice)compiled.messages.push(manualNotice)
     compiled.trace.postProcessing = chat.izumiApiApplied?chat.izumiApiApplied.postProcessing||'none':'strict_tools'
     compiled.trace.sourceMessageCount = sourceMessageCount
@@ -5321,6 +5488,7 @@ export async function apply(ctx) {
     if (session === undefined) return 0
     const sessionId = session.id
     requestCoordinates.delete(sessionId)
+    recentRequestTools.release(sessionId)
     fullTemplateRequests.clear(sessionId)
     helperRequests.clear(sessionId)
     foregroundStrategies.clearRequestState(sessionId)
@@ -5398,8 +5566,6 @@ export async function apply(ctx) {
     nativePlay: {
       stagedRequests: runtimePresetSnapshots,
       modeFor: async function (sessionId) { return await turnOrchestrator.modeFor(sessionId) },
-      requestSkillFilter:async chat=>{const allowed=new Set((await writingSkillsFor(chat)).filter(skill=>skill.enabled).map(skill=>skill.name));return messages=>filterSkillMessages(messages,'story',allowed)},
-      filterMessages: async (messages,mode,chat)=>filterSkillMessages(messages,mode,new Set((await writingSkillsFor(chat)).filter(skill=>skill.enabled).map(skill=>skill.name))),
       resolvePreset: resolveChatRuntimePreset,
       prepareTurn: async function (input) { return await foregroundHandoff.prepare(input) },
       appendFrame: function (input) { return foregroundFrameSessionAdapter.append(input) },
@@ -5460,14 +5626,27 @@ export async function apply(ctx) {
     chats:{forSession:chatForSessionReadonly,update:(id,fn)=>updateChat(id,fn,{source:'foreground-model.selection',touchUpdatedAt:false})},
     settings:()=>tavernSettingsDocument,resolve:model=>llm.resolveCallConfig(model),
     select:(agent,model)=>selectSessionModel(agent,model,ctx.get('sessionController')),
+    hasRecordedSelection:session=>{
+      const state=ctx.get('sessionProjections').stateOf(session,'modelSelection')
+      return Boolean(state?.pending || state?.lastUsed || session.requestHeader?.()?.config)
+    },
     serialize:(agent,operation)=>ctx.get('sessionController').agents.serializeImageAdmission(agent,operation),
     flush:session=>sessionStore.flush(session),
     report:({sessionId,stage,error})=>console.error('dsh-tavern: '+stage+'失败',sessionId,error)
   })
   ctx.on('session/event',(session,event)=>{if(!backgroundAgentRunner.owns(session.id))foregroundModels.observe(session,event)})
-  ctx.on('agent/disposed',({agent})=>foregroundModels.forget(agent.session.id))
+  ctx.on('session/event',(session,event)=>recentRequestTools.observe(session.id,event))
+  ctx.on('tools/execute', async (execution, next) => {
+    await recentRequestTools.used(execution.agent?.session?.id, execution.callId, execution.name)
+      .catch(error => console.warn('dsh-tavern: 工具调用记录未保存', error.message))
+    return next()
+  })
+  ctx.on('agent/disposed',({agent})=>{foregroundModels.forget(agent.session.id);recentRequestTools.release(agent.session.id)})
+  ctx.on('agent/created', async ({agent}) => {
+    if (!backgroundAgentRunner.owns(agent.session.id)) await foregroundModels.synchronize(agent, {prepare:true})
+  })
   ctx.on('system-prompt/assemble',async (_assembly,context,next)=>{
-    if(context?.agent&&!backgroundAgentRunner.owns(context.agent.session.id))await foregroundModels.synchronize(context.agent)
+    if(context?.agent&&!backgroundAgentRunner.owns(context.agent.session.id))await foregroundModels.synchronize(context.agent, {captured:context.modelSelection})
     return next()
   },{prepend:true})
 
@@ -5519,19 +5698,27 @@ export async function apply(ctx) {
         source: { kind: 'model', provider: str(options.provider), model: str(options.model) }
       }))
     }
-    const projectedRequest = (helperRequests.has(options) || fullTemplateRequests.has(options) || importContextPreparation.isPrepared(options)) ? null : foregroundStrategies.projectRequest(options, coordinates)
+    if (!options.purpose && sessionId && !helperModelRequests.has(options) && !helperRequests.has(options) && !fullTemplateRequests.has(options)) {
+      const filtered = toolRestrictions.projectRequest(agentRegistry.get(sessionId), options, backgroundAgentRunner.owns(sessionId))
+      if (filtered) {
+        if (styledBodyRequests.has(options)) styledBodyRequests.add(filtered)
+        return ctx.llm.stream(filtered)
+      }
+    }
+    const projectedRequest = (styledBodyRequests.has(options) || helperRequests.has(options) || fullTemplateRequests.has(options) || importContextPreparation.isPrepared(options)) ? null : foregroundStrategies.projectRequest(options, coordinates)
     if (projectedRequest !== null) {if(helperModelRequests.has(options))helperModelRequests.add(projectedRequest);return ctx.llm.stream(projectedRequest)}
     const backgroundContext = backgroundAgentRunner.requestContext(sessionId)
     const ownerSessionId = backgroundContext ? backgroundContext.parentSessionId : sessionId
     return (async function * () {
-      const prepared = (helperRequests.has(options)||fullTemplateRequests.has(options)) ? options : await importContextPreparation.prepare(options)
+      const prepared = (styledBodyRequests.has(options) || helperRequests.has(options)||fullTemplateRequests.has(options)) ? options : await importContextPreparation.prepare(options)
       if (prepared !== options) { if(helperModelRequests.has(options))helperModelRequests.add(prepared);yield * ctx.llm.stream(prepared); return }
       const systemHistoryRequest=projectHelperSystemHistory(options)
       if(systemHistoryRequest!==options){if(helperModelRequests.has(options))helperModelRequests.add(systemHistoryRequest);yield*ctx.llm.stream(systemHistoryRequest);return}
       const chat = ownerSessionId === '' ? undefined : await chatForSession(ownerSessionId)
       // Workbench prompts contain source being authored, including incomplete
       // templates. Only play requests execute card templates and prompt events.
-      if (chat && ['story', 'script'].includes(chat.mode || 'story') && !backgroundContext && !options.purpose && !fullTemplateRequests.has(options) && !helperRequests.has(options)) {
+      if (chat && ['story', 'script'].includes(chat.mode || 'story') && !backgroundContext && !options.purpose && !styledBodyRequests.has(options) && !fullTemplateRequests.has(options) && !helperRequests.has(options)) {
+        if(chat.tavernPluginMetadata?.extensions?.RubyAnalyzer?.agent?.mode==='agent')assertNativeGenerationAllowed(chat.tavernPluginMetadata,await effectiveHelperScripts(chat))
         const position=requestCoordinates.get(ownerSessionId),identity=position?.turn!==undefined?[chat.timeline?.branchId,position.turn,position.step]:undefined
         let request=options
         // Prompt-ready handlers consume the evaluated text. In particular,
@@ -5543,11 +5730,21 @@ export async function apply(ctx) {
           request=await fullTemplateRequests.prepare(ownerSessionId,request,identity)
         }
         if (hasTavernScriptRuntime(chat,await effectiveHelperScripts(chat))) request=await helperRequests.prepare(ownerSessionId,request,identity)
-        if(!helperModelRequests.has(options)&&extensionRuntime.usesOriginal(ownerSessionId)&&extensionRuntime.status().installed?.version==='1.2.9'){
+        if(!helperModelRequests.has(options)&&extensionRuntime.usesOriginal(ownerSessionId)&&ownedOriginalSpVersion(extensionRuntime.status().installed?.version)){
           request.signal?.throwIfAborted();const current=await chatForSession(ownerSessionId),input=templateInputView(current).input;
           if(input&&current.tavernHelperEventJournal?.some(row=>row.inputOperationId===input.operationId&&row.name==='USER_MESSAGE_RENDERED')){await updateChat(current.id,row=>helperEvents.stageInputPrepared(row,input.operationId),{source:'helper.input-request-prepared'});await helperEvents.flush(ownerSessionId);request.signal?.throwIfAborted()}
         }
         if (request!==options) { if(helperModelRequests.has(options))helperModelRequests.add(request);yield * ctx.llm.stream(request); return }
+      }
+      // Add the selected source as literal data after template and script processing.
+      if (chat?.cardStyleSelection && ['story', 'script'].includes(chat.mode || 'story') && !backgroundContext
+          && !options.purpose && !helperModelRequests.has(options) && !styledBodyRequests.has(options)) {
+        const styled = applyCardStyle(options, chat.cardStyleSelection)
+        if (styled !== options) {
+          styledBodyRequests.add(styled)
+          yield * ctx.llm.stream(styled)
+          return
+        }
       }
       let requestRecord = null
       if (options.purpose === undefined && chat !== undefined && (chat.mode === 'story' || chat.mode === 'script')) {
@@ -5567,6 +5764,14 @@ export async function apply(ctx) {
           }
         }
         if(wire){wire={...wire,outputLimit:configuredOutputLimit(options,{llm,settings:modelSettings},wire.config.apiUrl),onLimit:notice=>chat?recordModelOutputNotice(chat,notice):undefined}}
+        const position = requestCoordinates.get(sessionId)
+        if (chat && position && !options.purpose && !helperModelRequests.has(options) && !options.messages.some(row => row.source?.plugin === 'dsh-session-title-llm')) {
+          const recordTools = tools => recentRequestTools.offered({ chatId: chat.id, sessionId,
+            task: backgroundContext?.task || 'reply', turn: backgroundContext?.turn ?? position.turn,
+            agentTurn: position.turn, step: position.step, tools }).catch(error => console.warn('dsh-tavern: 工具请求记录未保存', error.message))
+          if (wire) wire.onTools = recordTools
+          else await recordTools(options.tools)
+        }
         const stream = wire ? streamIzumiConnection(options, wire, { attachments: ctx.get('attachments'), allowedModelOrigins: configuredModelOrigins }) : next()
         for await (const chunk of stream) {
           if (chunk?.type==='text-delta') responseText += str(chunk.text)
@@ -5674,7 +5879,7 @@ export async function apply(ctx) {
     try { workspaceProjection = await publishResourceWorkspace(agent.session.id, chat) }
     catch { console.error('dsh-tavern: 资源工作区投影刷新失败，继续使用现有资源文件') }
     // Fixed 0.2 assembles before pre-step; SP greenlights are chosen in prepareTurn.
-    const deferSpWorldbook=chat&&chat.requestMode!=='sillytavern'&&['story','script'].includes(chat.mode||'story')&&extensionRuntime.usesOriginal(chat.sessionId)&&extensionRuntime.status().installed?.version==='1.2.9'
+    const deferSpWorldbook=chat&&chat.requestMode!=='sillytavern'&&['story','script'].includes(chat.mode||'story')&&extensionRuntime.usesOriginal(chat.sessionId)&&ownedOriginalSpVersion(extensionRuntime.status().installed?.version)
     const assembled = await foregroundStrategies.assembleSystemPrompt(assembly, {
       sessionId: agent.session.id,
       chat,

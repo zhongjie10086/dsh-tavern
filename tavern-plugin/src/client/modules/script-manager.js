@@ -173,7 +173,14 @@ function TavernScriptManager(props) {
     h('fieldset', { className: 'dsh-migration-toolbar', disabled:busy || !!importPlan },
       h('label', { className: 'dsh-tavern-btn' }, '导入 JSON / JavaScript', h('input', { type: 'file', accept: '.json,.js,.mjs', 'aria-label': '导入脚本', disabled: busy, onChange: function (e) {
         const file = e.target.files[0]; e.target.value = ''; if (!file) return; if(draftDirty) {setError('请先应用数据和按钮编辑，或保存脚本库');return;}
-        run(async function () { const source = await file.text(), parsed = await props.api('planTavernScriptUpdate', { name: file.name, document: /\.json$/i.test(file.name) ? JSON.parse(source) : source,scope,existing:trees });
+        run(async function () { const source = await file.text();
+          let document=/\.json$/i.test(file.name)?JSON.parse(source):source;
+          if(document?.extension_settings){
+            const library=document.extension_settings.tavern_helper?.script;
+            if(!Array.isArray(library?.scripts))throw Error('此设置文件没有全局 Tavern Helper 脚本');
+            document={extension_settings:{tavern_helper:{script:{enabled:{global:library.enabled?.global},scripts:library.scripts}}}};
+          }
+          const parsed = await props.api('planTavernScriptUpdate', { name: file.name, document,scope,existing:trees });
           setImportPlan(parsed);
         });
       } })),
@@ -191,6 +198,16 @@ function TavernScriptManager(props) {
         setPermission(permission); liveTavernView.invalidate(sessionId); setDraftDirty(false);
         setNotice(scope==='chat'?'已保存并重载本局脚本':'已保存到'+scopeName+'脚本库；点击“将已保存脚本应用到本局”可立即使用。');
       }), !dirty),
+      (entry?.localExtension||entry?.github)?.generateInterceptor==='rubyAgentGenerationInterceptor' ? button('将本局 RUBY 配置写入库卡',()=>runApplication(async (isCurrent,sessionId)=>{
+        const input={sessionId,ownerId:entry.id,expectedLifecycleRevision:view.lifecycleRevision};
+        const preview=await props.api('publishTavernRubyCard',input);
+        if(!isCurrent())return;
+        if(!preview.changed){setNotice('库卡已经包含本局 RUBY 配置');return}
+        const accepted=await askConfirm('更新库卡 '+preview.path+' 中的 RUBY 配置？\n库卡：'+preview.before+'\n本局：'+preview.after+'\n其他游戏可以载入修改后的库卡。');
+        if(!accepted||!isCurrent())return;
+        await props.api('publishTavernRubyCard',{...input,revision:preview.revision});
+        if(isCurrent())setNotice('已将本局 RUBY 配置写入 '+preview.path);
+      }),dirty||!!importPlan):null,
       button('放弃编辑', function () { setTrees(view.library[scope] || []); setSelected(''); clearImportChoices(); setDraftDirty(false); }, !dirty),
       button('将已保存脚本应用到本局', () => runApplication(async (isCurrent, sessionId) => {
         const result = await applyTavernScriptLibrarySelection(props.api, sessionId, view, isCurrent);

@@ -70,6 +70,28 @@ export function projectTavernHelperMessageVariables(chat, messageId) {
   return clone(Array.isArray(message.variables) ? message.variables[selectedSwipe(message)] || {} : {})
 }
 
+function projectedRole(source) {
+  return source.tavernRoleOverride || (source.role === 'tavern-helper'
+    ? (['system', 'assistant', 'user'].includes(source.tavernRole) ? source.tavernRole : 'assistant')
+    : (source.role === 'user' ? 'user' : 'assistant'))
+}
+
+// MVU verifies only the text, selected swipe and role of its target. Keep
+// projected floor numbering even for legacy histories containing empty slots.
+export function projectTavernHelperMessageIdentity(chat, id) {
+  if (!Array.isArray(chat?.messages)) return undefined
+  let index = 0
+  for (const source of chat.messages) {
+    if (!source || typeof source !== 'object') continue
+    if (String(index++) !== String(id)) continue
+    const swipeId = selectedSwipe(source)
+    const swipes = source.swipes
+    const message = Array.isArray(swipes) && swipes.length
+      ? str(Object.hasOwn(swipes,swipeId) ? swipes[swipeId] : swipes[0]) : str(source.sourceText || source.text)
+    return {message, swipe_id:swipeId, role:projectedRole(source)}
+  }
+}
+
 /** Project authoritative Chat state into the synchronous Tavern Helper read API. */
 export function projectTavernHelperContext(chat,{readonly=false}={}) {
   const copy=readonly?immutableJsonSnapshot:clone
@@ -95,9 +117,7 @@ export function projectTavernHelperContext(chat,{readonly=false}={}) {
       ? source.swipes.map(str)
       : [str(source.sourceText || source.text)]
     const variables = Array.isArray(source.variables) ? copy(source.variables) : []
-    const tavernRole = source.tavernRoleOverride || (source.role === 'tavern-helper'
-      ? (['system', 'assistant', 'user'].includes(source.tavernRole) ? source.tavernRole : 'assistant')
-      : (source.role === 'user' ? 'user' : 'assistant'))
+    const tavernRole = projectedRole(source)
     const projected = {
       pluginData: copy(source.tavernPluginData || {}),
       ...(source.tavernLegacyId?{id:source.tavernLegacyId}:{}),

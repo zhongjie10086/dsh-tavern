@@ -35,6 +35,15 @@ function onlyDisplayCapturesChanged(before,current){
   const projection=chat=>({...Object.fromEntries(Object.entries(chat).filter(([key])=>!['_storageRevision','updatedAt','messages'].includes(key))),messages:chat.messages.map(({displayRuntime,...row})=>row)})
   return before.messages.some((row,index)=>own(row,'displayRuntime')!==own(current.messages[index],'displayRuntime')||!isDeepStrictEqual(row.displayRuntime,current.messages[index].displayRuntime))&&isDeepStrictEqual(projection(before),projection(current))
 }
+// Before any template runs, an append can use the latest variable snapshot
+// if all source floors, their order, and the rest of the game still match.
+function samePlayerAppendBase(before,current) {
+  const withoutInputs=chat=>{
+    const {_storageRevision,updatedAt,variables,messages,...rest}=chat
+    return {...rest,messages:messages.map(({displayRuntime,variables,...row})=>row)}
+  }
+  return isDeepStrictEqual(withoutInputs(before),withoutInputs(current))
+}
 function rebaseDisplayCaptures(before,after,current,invalidatedFrom){
   for(const [index,row]of before.messages.entries()){
     const latest=current.messages[index],desired=after.messages[index]
@@ -171,14 +180,14 @@ export function createTavernHistoryOperations({chats,sessions,activity=()=>({}),
     if(afterCommit)await afterCommit(sessionId)
     return saved
   }
-  async function mutate(initial,mutator,{template=true,preserveTimeline=false}={}) {
+  async function mutate(initial,mutator,{template=true,preserveTimeline=false,withPlayerAppendInputs}={}) {
     if(running.has(initial.sessionId))await running.get(initial.sessionId)
-    const task=exclusive(initial.id,async()=>{
+    const prepareAndCommit=async()=>{
       let current=await chats.forSession(initial.sessionId),agent=sessions.get(initial.sessionId)
       if(!agent?.session)throw new Error('无法访问原生会话')
       if(current.nativeHistoryEdit)current=await finish(current,agent)
       idle(current,agent)
-      if(current._storageRevision!==initial._storageRevision&&!onlyDisplayCapturesChanged(initial,current))throw historyConflict('admission',initial,current)
+      if(current._storageRevision!==initial._storageRevision && !(withPlayerAppendInputs ? samePlayerAppendBase(initial,current) : onlyDisplayCapturesChanged(initial,current)))throw historyConflict('admission',initial,current)
       await synchronizeBodyEdits(agent.session,current,sessions.flush);syncAuthoredAgentPhase(agent)
       const before=structuredClone(current)
       for(const row of before.messages)row.tavernHistoryKey ||= randomUUID()
@@ -206,10 +215,14 @@ export function createTavernHistoryOperations({chats,sessions,activity=()=>({}),
         if(!plan||!sessionEvents(agent.session).some(e=>isHistoryEditMarker(e)&&e.data.id==='tavern-history-marker:'+plan.id))await chats.update(current.id,latest=>{if(latest.nativeHistoryEdit?.id===pending.id)delete latest.nativeHistoryEdit;return latest},{source:'history.abort'})
         throw error
       }
-    })
-    running.set(initial.sessionId,task)
+    }
+    const task=exclusive(initial.id,()=>withPlayerAppendInputs ? withPlayerAppendInputs(prepareAndCommit) : prepareAndCommit())
+    // Readers arriving during a mutation need the committed Chat, the same
+    // shape recover() returns when resuming a durable pending record.
     let result
-    try{result=await task}finally{if(running.get(initial.sessionId)===task)running.delete(initial.sessionId)}
+    const committed=task.then(saved=>{result=saved;return saved.chat})
+    running.set(initial.sessionId,committed)
+    try{await committed}finally{if(running.get(initial.sessionId)===committed)running.delete(initial.sessionId)}
     if(afterCommit)await afterCommit(initial.sessionId)
     return result
   }

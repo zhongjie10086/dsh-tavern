@@ -35,3 +35,39 @@ function installTavernHelperUtilities({window:w,context,post,currentScript}) {
   w.addEventListener?.('pagehide',()=>{macros.length=0},{once:true});
   return {runMacros};
 }
+
+// A card can initiate async variable writes without awaiting each updater.
+// Capture the promise at invocation, before the updater's first await.
+function orderTavernMessageFloorWrites(host) {
+  const pending = new Set();
+  for (const name of ['replaceVariables','insertVariables','insertOrAssignVariables','updateVariablesWith']) {
+    const write = host[name];
+    host[name] = function (...args) {
+      const receipt = write.apply(this,args);
+      pending.add(receipt);
+      const settled = () => pending.delete(receipt);
+      receipt.then(settled,settled);
+      return receipt;
+    };
+  }
+  const create = host.createChatMessages;
+  host.createChatMessages = async function (...args) {
+    if (pending.size) await Promise.all(pending);
+    return create.apply(this,args);
+  };
+}
+
+// Keep only the last full receipt. Older calls cannot republish their native
+// floor if a document or transport redelivers the same request ID.
+function deliverTavernMessageFloor(owner, request, invoke) {
+  const id=request.requestId;
+  const previous=owner.playerFloorReceipt;
+  const payload=JSON.stringify([request.args?.messages,request.args?.option]);
+  if (previous && previous.id===id && previous.payload===payload) return previous.result;
+  const handled=owner.handledPlayerFloorRequests ||= new Set();
+  if (handled.has(id)) return Promise.reject(new Error('消息创建请求编号已被使用，请重新读取聊天'));
+  handled.add(id);
+  const result=Promise.resolve().then(invoke);
+  owner.playerFloorReceipt={id,payload,result};
+  return result;
+}

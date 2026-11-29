@@ -12,6 +12,12 @@ const sceneKey = value => JSON.stringify(value.map(key))
 const samePath = (a, b) => sceneKey(a) === sceneKey(b)
 const within = (path, parent) => path.length >= parent.length && samePath(path.slice(0, parent.length), parent)
 const copy = value => structuredClone(value)
+function itemLogEntry(name, kind, turn, from, to) {
+  const entry = { name, kind, turn }
+  if (from !== undefined) entry.from = from
+  if (to !== undefined) entry.to = to
+  return entry
+}
 function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value) }
 function text(value) {
   if (typeof value !== 'string' || value.length > 2000) throw new Error('台账文字须为不超过 2000 字符的文本')
@@ -97,7 +103,7 @@ export function applyLedgerDelta(current, delta, turn) {
         Object.assign(existing, patch, { updatedTurn: turn })
         if (quantity !== undefined) existing.qty = quantity
         if (kind === 'items') {
-          next.itemLog.push({ name: existing.name, kind: action, from: before, to: existing.qty, turn })
+          next.itemLog.push(itemLogEntry(existing.name, action, turn, before, existing.qty))
           if (existing.qty === 0) next.items = next.items.filter(r => r !== existing)
         }
       }
@@ -119,7 +125,7 @@ export function applyLedgerDelta(current, delta, turn) {
     for (const raw of array(ops.remove || [])) {
       const target = kind === 'scenes' ? path(raw) : text(raw)
       const removed = next[kind].filter(r => kind === 'scenes' ? within(r.path, target) : key(r.name) === key(target))
-      if (kind === 'items') for (const r of removed) next.itemLog.push({ name: r.name, kind: 'remove', from: r.qty, to: 0, turn })
+      if (kind === 'items') for (const r of removed) next.itemLog.push(itemLogEntry(r.name, 'remove', turn, r.qty, 0))
       next[kind] = next[kind].filter(r => !removed.includes(r))
       if (kind === 'scenes' && within(next.locationPath, target)) next.locationPath = []
     }

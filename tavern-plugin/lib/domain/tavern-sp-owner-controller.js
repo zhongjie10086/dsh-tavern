@@ -6,33 +6,56 @@ import {isDeepStrictEqual} from 'node:util'
 export function createTavernSpOwnerController({executor,dispatch,frontendDispatch,scope,retrySave,saveRecoveryState,now=Date.now,monotonicNow=()=>performance.now()}){
  const attachments=new Map(),retiredAttachments=new Map(),owners=new Map(),surfaces=new Map(),deliveries=new Map()
  const error=message=>new Error('SP 持久执行者：'+message)
- function pruneRetiredAttachments(){for(const[key,row]of retiredAttachments)if(now()>=row.expiresAt||owners.get(row.entry.sessionId)!==row.entry.owner)retiredAttachments.delete(key)}
- function retainDetach(key,entry){
-  pruneRetiredAttachments();retiredAttachments.set(key,{entry,expiresAt:now()+120000});
+ function pruneRetiredAttachments(){for(const[key,row]of retiredAttachments)if(now()>=row.expiresAt||!row.packageReplacement&&owners.get(row.entry.sessionId)!==row.entry.owner)retiredAttachments.delete(key)}
+ function retainDetach(key,entry,packageReplacement=false){
+  pruneRetiredAttachments();retiredAttachments.set(key,{entry,packageReplacement,expiresAt:now()+120000});
   while(retiredAttachments.size>128)retiredAttachments.delete(retiredAttachments.keys().next().value);
  }
  function caller(args,{retainedClose=false}={}){
   if(args?.scriptScope||args?.scriptId||!args?.runtimeId||!retainedClose&&!frontendDispatch.available(args.sessionId,args.runtimeId))throw error('游戏页面身份已失效')
  }
- async function current(args,{retainedClose=false}={}){
-  caller(args,{retainedClose});const identity=await scope(args.sessionId)
+ function pendingProjectionFor(cause,identity){
+  return cause?.code==='SP_OWNER_PROJECTION_PENDING'&&isDeepStrictEqual(cause.previousScope,identity)
+ }
+ function replacedPackage(previous,current){
+  return previous.chatId===current.chatId&&previous.branchId===current.branchId&&previous.lifecycleRevision===current.lifecycleRevision&&
+   previous.scriptId===current.scriptId&&previous.packageDigest!==current.packageDigest
+ }
+ async function current(args,{retainedClose=false,retiringIdentity,initialProjection=false}={}){
+  caller(args,{retainedClose});let identity
+  try{identity=await scope(args.sessionId,{initialProjection})}catch(cause){
+   caller(args,{retainedClose})
+   if(retiringIdentity&&pendingProjectionFor(cause,retiringIdentity))return null
+   throw cause
+  }
   caller(args,{retainedClose})
+  if(retiringIdentity&&replacedPackage(retiringIdentity,identity))return null
   if(identity.chatId!==args.chatId||identity.lifecycleRevision!==args.lifecycleRevision||identity.sourceDigest!==args.sourceDigest)throw error('卡片、脚本或剧情版本已变化')
   return identity
  }
- async function attachment(args,{starting=false,retainedClose=false,retainedDetach=false}={}){
-  const identity=await current(args,{retainedClose});if(retainedDetach)pruneRetiredAttachments();
-  const entry=attachments.get(args.capability)||(retainedDetach?retiredAttachments.get(args.capability)?.entry:undefined)
-  if(!entry||entry.runtimeId!==args.runtimeId||entry.sessionId!==args.sessionId||entry.ownerId!==args.ownerId||!isDeepStrictEqual(entry.identity,identity))throw error('界面连接已经失效')
-  if(!starting){await entry.owner.promise;await executor.owned.assertOwner(args.sessionId,entry.owner.runtimeId)}entry.seenAt=now();return entry
+ async function attachment(args,{starting=false,retainedClose=false,retainedDetach=false,surfacePoll=false}={}){
+  caller(args,{retainedClose});if(retainedDetach||surfacePoll)pruneRetiredAttachments()
+  const retained=retiredAttachments.get(args.capability)
+  const entry=attachments.get(args.capability)||((retainedDetach||surfacePoll&&retained?.packageReplacement)?retained?.entry:undefined)
+  if(!entry||entry.runtimeId!==args.runtimeId||entry.sessionId!==args.sessionId||entry.ownerId!==args.ownerId||
+     entry.identity.chatId!==args.chatId||entry.identity.lifecycleRevision!==args.lifecycleRevision||entry.identity.sourceDigest!==args.sourceDigest)throw error('界面连接已经失效')
+  const identity=await current(args,{retainedClose,retiringIdentity:retainedDetach||surfacePoll?entry.identity:undefined})
+  if(!identity)return {supersededEntry:entry}
+  if(!isDeepStrictEqual(entry.identity,identity)||surfacePoll&&attachments.get(args.capability)!==entry)throw error('界面连接已经失效')
+  if(!starting){await entry.owner.promise;await executor.owned.assertOwner(args.sessionId,entry.owner.runtimeId,identity)}entry.seenAt=now();return entry
  }
  async function prepare(args){
-  const identity=await current(args);let owner=owners.get(args.sessionId)
+  const before=executor.owned.pendingPackageChange?.(args.sessionId)
+  if(before)await before
+  const identity=await current(args,{initialProjection:true})
+  const during=executor.owned.pendingPackageChange?.(args.sessionId)
+  if(during){await during;return prepare(args)}
+  let owner=owners.get(args.sessionId)
   if(owner&&!isDeepStrictEqual(owner.identity,identity)){
    // Old viewers are already invalid under current(); they must not pin an
    // otherwise idle old realm. Only the executor may prove safe retirement.
    const previous=owner
-   for(const[key,row]of attachments)if(row.owner===previous)attachments.delete(key)
+   for(const[key,row]of attachments)if(row.owner===previous){if(replacedPackage(row.identity,identity))retainDetach(key,row,true);attachments.delete(key)}
    if(!previous.retiring)previous.retiring=(async()=>{
     if(typeof executor.owned.retire!=='function')throw error('旧原实例缺少安全退出入口')
     const result=await executor.owned.retire(args.sessionId)
@@ -46,9 +69,9 @@ export function createTavernSpOwnerController({executor,dispatch,frontendDispatc
    owner=owners.get(args.sessionId)
    if(owner&&!isDeepStrictEqual(owner.identity,identity))throw error('上一个剧情版本的原实例尚未安全退出')
   }
-  if(!owner){owner={id:randomUUID(),identity,runtimeId:null,initializing:true};owners.set(args.sessionId,owner);owner.promise=executor.owned.ensure(args.sessionId).then(ready=>{owner.runtimeId=ready.runtimeId;owner.initializing=false;return ready},cause=>{owner.initializing=false;owner.initializationError=cause;throw cause});owner.promise.catch(()=>{})}
+  if(!owner){owner={id:randomUUID(),identity,runtimeId:null,initializing:true};owners.set(args.sessionId,owner);owner.promise=executor.owned.ensure(args.sessionId,identity).then(ready=>{owner.runtimeId=ready.runtimeId;owner.initializing=false;return ready},cause=>{owner.initializing=false;owner.initializationError=cause;throw cause});owner.promise.catch(()=>{})}
   for(const [key,value]of attachments)if(value.sessionId===args.sessionId){retainDetach(key,value);attachments.delete(key)}
-  owner.composerEpoch=(owner.composerEpoch||0)+1;const composerEpoch=owner.composerEpoch;for(const[id,row]of surfaces)if(row.sessionId===args.sessionId&&row.composerEpoch!==undefined&&row.composerEpoch!==composerEpoch){surfaces.delete(id);clearTimeout(row.timer);row.reject(error('输入框界面已更换；旧操作不会自动重播'))}
+  owner.composerEpoch=(owner.composerEpoch||0)+1;const composerEpoch=owner.composerEpoch;for(const[id,row]of surfaces)if(row.sessionId===args.sessionId&&row.composerEpoch!==undefined&&row.composerEpoch!==composerEpoch&&!(row.delivered&&replacedPackage(row.identity,identity))){surfaces.delete(id);clearTimeout(row.timer);row.reject(error('输入框界面已更换；旧操作不会自动重播'))}
   const capability=randomUUID();attachments.set(capability,{sessionId:args.sessionId,runtimeId:args.runtimeId,ownerId:owner.id,owner,identity,composerEpoch,seenAt:now()})
   return {ownerId:owner.id,capability,composerEpoch,sourceDigest:identity.sourceDigest,lifecycleRevision:identity.lifecycleRevision}
  }
@@ -70,7 +93,7 @@ export function createTavernSpOwnerController({executor,dispatch,frontendDispatc
   if(!args.capability){const prepared=await bounded(()=>prepare(args));args={...args,...prepared}}
   const observed=await bounded(()=>attachment(args,{starting:true}));await observed.owner.promise;
   if(executor.owned.retainedNativeDialogPending?.(args.sessionId)===true)return {ready:false,dialogRecoveryRequired:true,ownerId:observed.ownerId,capability:args.capability,composerEpoch:observed.composerEpoch,executionOwner:observed.owner.runtimeId};
-  const recovery=await executor.withOwnedInstance(args.sessionId,context=>({quarantined:context.quarantined,error:context.drainError,runtimeId:context.runtimeId}));
+  const recovery=await executor.withOwnedInstance(args.sessionId,context=>({quarantined:context.quarantined,error:context.drainError,runtimeId:context.runtimeId}),{expectedScope:observed.identity});
   if(recovery.quarantined)return {ready:false,recoveryRequired:true,quarantined:true,error:recovery.error,ownerId:observed.ownerId,capability:args.capability,composerEpoch:observed.composerEpoch,executionOwner:recovery.runtimeId};
   const entry=await bounded(()=>attachment(args)),identity=entry.identity,runtimeId=entry.owner.runtimeId
   const pendingSave=typeof saveRecoveryState==='function'?await bounded(()=>saveRecoveryState(args.sessionId,runtimeId)):null;
@@ -96,7 +119,7 @@ export function createTavernSpOwnerController({executor,dispatch,frontendDispatc
    if(result.handled!==true)throw error(result.error||'原事件没有完成')
    return {completed:true,args:result.args,diagnostics:result.diagnostics||[]}
   })
-  const delivery={promise,fingerprint,eventId:args.eventId,ownerId:entry.ownerId,runtimeId:entry.owner.runtimeId,args:structuredClone(args.args)};deliveries.set(key,delivery)
+  const delivery={promise,fingerprint,sessionId:args.sessionId,eventId:args.eventId,ownerId:entry.ownerId,runtimeId:entry.owner.runtimeId,args:structuredClone(args.args)};deliveries.set(key,delivery)
   void promise.catch(cause=>{delivery.error=String(cause?.message||cause)})
   // Retain both success and failure receipts for this live realm; failures are
   // not silently replayed. Eviction is only for old completed entries.
@@ -138,6 +161,13 @@ export function createTavernSpOwnerController({executor,dispatch,frontendDispatc
   const recoveryUi=input.kind==='ui'&&['recover','dialog','files','close'].includes(input.command?.operation)
   const retainedClose=input.kind==='ui'&&input.command?.operation==='close';
   const authenticated=await attachment(args,{starting:recoveryUi||input.kind==='retry-save'||input.kind==='game-state'||input.kind==='composer-state'||coldRead,retainedClose,retainedDetach:detachViewer})
+  if(authenticated.supersededEntry){
+   const previous=authenticated.supersededEntry
+   if(input.viewerDetachEpoch!==previous.composerEpoch)throw error('退出界面epoch无效')
+   detachSurfaces(previous,input.surfaceReceipts)
+   if(attachments.get(args.capability)===previous){retainDetach(args.capability,previous,true);attachments.delete(args.capability)}
+   return {completed:true,result:{detached:false,superseded:true}}
+  }
   if(detachViewer){
    if(input.viewerDetachEpoch!==authenticated.composerEpoch)throw error('退出界面epoch无效');
    detachSurfaces(authenticated,input.surfaceReceipts);delete input.surfaceReceipts;
@@ -149,10 +179,10 @@ export function createTavernSpOwnerController({executor,dispatch,frontendDispatc
   // The real zero-layer channel can request its read model before original
   // initialization completes. A canonical starting attachment permits only
   // this existing read command, never a mutation or a fabricated ready state.
-  if(coldRead)return {completed:true,result:await executor.withOwnedInstance(args.sessionId,({page})=>page.evaluate(operation=>window.__dshBackgroundEngine.commandOwned(operation),input.operation))}
+  if(coldRead)return {completed:true,result:await executor.withOwnedInstance(args.sessionId,({page})=>page.evaluate(operation=>window.__dshBackgroundEngine.commandOwned(operation),input.operation),{expectedScope:authenticated.identity})}
   if(input.kind==='game-state'){
    if(authenticated.composerEpoch!==authenticated.owner.composerEpoch)throw error('游戏表面界面epoch已失效');
-   return {completed:true,result:await executor.withOwnedInstance(args.sessionId,({page})=>page.evaluate(value=>window.__dshBackgroundEngine.commandOwned({kind:'game-state',...value}),{ready:input.ready===true,composerEpoch:authenticated.composerEpoch}))};
+   return {completed:true,result:await executor.withOwnedInstance(args.sessionId,({page})=>page.evaluate(value=>window.__dshBackgroundEngine.commandOwned({kind:'game-state',...value}),{ready:input.ready===true,composerEpoch:authenticated.composerEpoch}),{expectedScope:authenticated.identity})};
   }
   if(input.kind==='retry-save'){if(typeof retrySave!=='function')throw error('仅保存恢复入口不可用');if(authenticated.composerEpoch!==authenticated.owner.composerEpoch)throw error('保存恢复界面连接已更换');return {completed:true,result:await retrySave(args.sessionId,authenticated.owner.runtimeId)}}
   const commandRuntimeId=authenticated.owner.runtimeId;
@@ -181,13 +211,23 @@ export function createTavernSpOwnerController({executor,dispatch,frontendDispatc
   const row={id,sessionId,operation,lifecycleRevision,resolve,reject,identity,...(composerEpoch===undefined?{}:{composerEpoch}),delivered:false,createdAt:now(),...(viewer?{viewerRuntimeId:viewer.runtimeId}:{})};
   const rejectRow=message=>{if(surfaces.get(id)!==row)return;surfaces.delete(id);clearTimeout(row.timer);reject(error(message))};
   if(interactive){
-   const check=async()=>{if(surfaces.get(id)!==row)return;try{if(!frontendDispatch.availableFrontend(sessionId)||row.viewerRuntimeId&&!frontendDispatch.available(sessionId,row.viewerRuntimeId)||!isDeepStrictEqual(await scope(sessionId),identity))return rejectRow('前台或剧情身份已失效；已执行操作不会自动重播');if(!row.delivered&&now()-row.createdAt>=30000)return rejectRow('前台尚未接收操作');if(surfaces.get(id)===row)row.timer=setTimeout(check,1000)}catch(cause){rejectRow(cause.message)}};
+   const check=async()=>{
+    if(surfaces.get(id)!==row)return
+    if(!frontendDispatch.availableFrontend(sessionId)||row.viewerRuntimeId&&!frontendDispatch.available(sessionId,row.viewerRuntimeId))return rejectRow('前台或剧情身份已失效；已执行操作不会自动重播')
+    try{
+     const current=await scope(sessionId)
+     if(!isDeepStrictEqual(current,identity)&&!(row.delivered&&replacedPackage(identity,current)))return rejectRow('前台或剧情身份已失效；已执行操作不会自动重播')
+    }catch(cause){if(!row.delivered||!pendingProjectionFor(cause,identity))return rejectRow(cause.message)}
+    if(!row.delivered&&now()-row.createdAt>=30000)return rejectRow('前台尚未接收操作')
+    if(surfaces.get(id)===row)row.timer=setTimeout(check,1000)
+   };
    row.timer=setTimeout(check,1000);
   }else row.timer=setTimeout(()=>rejectRow('实时页面未确认显示操作'),30000);
   surfaces.set(id,row);return promise
  }
  async function surfaceRequests(args){
-  const entry=await attachment(args,{starting:true})
+  const entry=await attachment(args,{starting:true,surfacePoll:true})
+  if(entry.supersededEntry)return {state:'waiting-replacement',requests:[]}
   const identity=entry.identity,requests=[];
   for(const row of surfaces.values())if(row.sessionId===args.sessionId&&isDeepStrictEqual(row.identity,identity)){
    if(row.viewerRuntimeId&&row.viewerRuntimeId!==args.runtimeId)continue;if(row.composerEpoch!==undefined&&row.composerEpoch!==attachments.get(args.capability)?.composerEpoch)continue;
@@ -196,28 +236,43 @@ export function createTavernSpOwnerController({executor,dispatch,frontendDispatc
   return {requests}
  }
  async function surfaceComplete(args){
-  const entry=await attachment(args,{starting:true});const row=surfaces.get(args.id)
+  const observed=await attachment(args,{starting:true,surfacePoll:true}),entry=observed.supersededEntry||observed
+  const row=surfaces.get(args.id)
+  if(observed.supersededEntry&&(!row?.delivered||row.deliveredTo!==entry.runtimeId))throw error('实时显示回执已失效')
   if(!row||row.sessionId!==args.sessionId||row.viewerRuntimeId&&row.viewerRuntimeId!==args.runtimeId||!isDeepStrictEqual(row.identity,entry.identity))throw error('实时显示回执已失效')
-  if(row.composerEpoch!==undefined&&(args.composerEpoch!==row.composerEpoch||row.composerEpoch!==owners.get(args.sessionId)?.composerEpoch))throw error('输入框回执epoch已失效')
+  const receiptEpoch=observed.supersededEntry?entry.composerEpoch:owners.get(args.sessionId)?.composerEpoch
+  if(row.composerEpoch!==undefined&&(args.composerEpoch!==row.composerEpoch||row.composerEpoch!==receiptEpoch))throw error('输入框回执epoch已失效')
   finishSurface(row,args)
   return {completed:true}
+ }
+ function hasPendingOperations(sessionId){
+  return [...surfaces.values()].some(row=>row.sessionId===sessionId)||[...deliveries.values()].some(row=>row.sessionId===sessionId&&!row.done)
  }
  function hasViewers(sessionId){return [...attachments.values()].some(row=>row.sessionId===sessionId&&frontendDispatch.available(sessionId,row.runtimeId)&&now()-row.seenAt<20000)}
  async function inspect(sessionId,{tables=true}={}){
   return executor.withOwnedInstance(sessionId,async({page,runtimeId,scope,hostAvailable,quarantined,drainError,errors})=>{
+   const owner=owners.get(sessionId),ownerId=owner&&owner.runtimeId===runtimeId&&isDeepStrictEqual(owner.identity,scope)?owner.id:undefined
    const rows=[];for(const frame of page.frames()){const row=await frame.evaluate(includeTables=>{
     if(window.__dshOriginalExtensionState?.id!=='sp-database')return null
     const status={state:window.__dshOriginalExtensionState.phase,originalError:window.__dshOriginalExtensionState.error,retired:window.__dshOriginalExtensionState.retired===true,originalApi:typeof window.AutoCardUpdaterAPI?.__dshExecuteOwnedTask==='function',connected:typeof window.__dshOriginalDatabaseCommand==='function',ready:window.__dshOriginalExtensionState.ready===true,exportAvailable:typeof window.AutoCardUpdaterAPI?.exportTableAsJson==='function',originalChatId:window.SillyTavern?.getContext?.().getCurrentChatId?.()}
     if(includeTables===false)return status
     return {...status,tables:window.AutoCardUpdaterAPI?.exportTableAsJson?.(),originalPersisted:window.__dshOriginalDatabaseIsPersisted?.()===true,originalDiagnostics:window.__dshOriginalDatabasePersistenceDiagnostics?.(),pendingWork:window.AutoCardUpdaterAPI?.__dshPendingWork?.()}
    },tables!==false);if(row)rows.push(row)}
-   if(rows.length===0)return {...scope,scope,scriptId:'extension-sp-database',ownerId:owners.get(sessionId)?.id,executionOwner:runtimeId,runtimeId,state:'waiting-original',ready:false,originalReady:false,originalFrameCount:0,hostAvailable,quarantined:quarantined===true,drainError:drainError||null,errors};
+   if(rows.length===0)return {...scope,scope,scriptId:'extension-sp-database',ownerId,executionOwner:runtimeId,runtimeId,state:'waiting-original',ready:false,originalReady:false,originalFrameCount:0,hostAvailable,quarantined:quarantined===true,drainError:drainError||null,errors};
    if(rows.length>1)throw error('原包读取来源不唯一（多个原窗口）')
    const engine=tables===false?undefined:await page.evaluate(()=>window.__dshBackgroundEngine.ownedState())
-   return {...scope,scope,scriptId:'extension-sp-database',ownerId:owners.get(sessionId)?.id,executionOwner:runtimeId,runtimeId,...rows[0],originalReady:rows[0].ready,hostAvailable,quarantined:quarantined===true,drainError:drainError||null,ready:hostAvailable===true&&quarantined!==true&&rows[0].ready===true,engine,errors,diagnostics:{originalPersisted:rows[0].originalPersisted,original:rows[0].originalDiagnostics,pendingWork:rows[0].pendingWork}}
+   return {...scope,scope,scriptId:'extension-sp-database',ownerId,executionOwner:runtimeId,runtimeId,...rows[0],originalReady:rows[0].ready,hostAvailable,quarantined:quarantined===true,drainError:drainError||null,ready:hostAvailable===true&&quarantined!==true&&rows[0].ready===true,engine,errors,diagnostics:{originalPersisted:rows[0].originalPersisted,original:rows[0].originalDiagnostics,pendingWork:rows[0].pendingWork}}
+  },{observe:true}).catch(cause=>{
+   if(cause?.code==='SP_OWNER_NOT_STARTED'){
+    const failure=owners.get(sessionId)?.initializationError
+    if(failure)throw failure
+    return {scriptId:'extension-sp-database',state:'waiting-owner',ready:false,originalReady:false,hostAvailable:false,errors:[]}
+   }
+   if(cause?.code!=='SP_OWNER_SCOPE_CHANGED'&&cause?.code!=='SP_OWNER_PROJECTION_PENDING')throw cause
+   return {scriptId:'extension-sp-database',state:'waiting-replacement',ready:false,originalReady:false,hostAvailable:false,errors:[]}
   })
  }
- function retired(sessionId,runtimeId){const owner=owners.get(sessionId);if(owner?.runtimeId!==runtimeId)return;owners.delete(sessionId);for(const[key,row]of attachments)if(row.owner===owner)attachments.delete(key);pruneRetiredAttachments()}
+ function retired(sessionId,runtimeId,{packageReplacement=false}={}){const owner=owners.get(sessionId);if(owner?.runtimeId!==runtimeId)return;owners.delete(sessionId);for(const[key,row]of attachments)if(row.owner===owner){if(packageReplacement)retainDetach(key,row,true);attachments.delete(key)}pruneRetiredAttachments()}
  function dispose(){for(const row of surfaces.values()){clearTimeout(row.timer);row.reject(error('宿主已停止'))}surfaces.clear();attachments.clear();retiredAttachments.clear();owners.clear();deliveries.clear()}
- return {prepare,attach,emit,command,ui,surfaceRequest,surfaceRequests,surfaceComplete,hasViewers,retired,inspect,confirmSaveFailureBoundary,savedTaskEvent,dispose}
+ return {prepare,attach,emit,command,ui,surfaceRequest,surfaceRequests,surfaceComplete,hasViewers,hasPendingOperations,retired,inspect,confirmSaveFailureBoundary,savedTaskEvent,dispose}
 }

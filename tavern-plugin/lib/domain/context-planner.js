@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { postureForContext } from './posture-context.js'
 import { projectAgentContent } from './runtime-content-projection.js'
 
@@ -14,6 +15,7 @@ function playProjector(input, warnings) {
   return function (text) {
     const result = projectAgentContent(text, {
       charName: str(input.card && input.card.name),
+      random: input.random,
       macroState
     })
     macroState = result.macroState
@@ -94,8 +96,7 @@ export function createContextPlanner(options = {}) {
       return resultOf(sections, warnings)
     }
     if (input.purpose === 'play-card-snapshot') {
-      const projectText = playProjector(input, warnings)
-      return resultOf(cardSections({
+      const sectionsFor = projectText => cardSections({
         card: input.card,
         chat: input.chat,
         worldBookContext: input.worldBookContext,
@@ -110,7 +111,33 @@ export function createContextPlanner(options = {}) {
         includeGuides: false,
         includePosture: false,
         stableFirst: true
-      }, projectText), warnings)
+      }, projectText)
+      const samples = []
+      const result = resultOf(sectionsFor(playProjector({ ...input, random: () => {
+        const draw = Math.random()
+        samples.push(draw)
+        return draw
+      } }, warnings)), warnings)
+      // Compare an otherwise identical rendering to locate only expanded names.
+      // Literal names, preferences and unrelated random choices keep their bytes.
+      const name = input.chat.macroState?.userName || '你'
+      const marker = 'dsh-player-' + randomUUID()
+      let sample = 0
+      const marked = resultOf(sectionsFor(playProjector({ ...input,
+        chat: { ...input.chat, macroState: { ...input.chat.macroState, userName: marker } },
+        random: () => samples[sample++] ?? 0
+      }, [])), []).text
+      if (marked.split(marker).join(name) === result.text) {
+        let offset = 0
+        const offsets = marked.split(marker).slice(0, -1).map(part => {
+          offset += part.length
+          const position = offset
+          offset += name.length
+          return position
+        })
+        result.playerBindings = { name, offsets }
+      }
+      return result
     }
     if (input.purpose === 'body') {
       const projectText = playProjector(input, warnings)

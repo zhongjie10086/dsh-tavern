@@ -5,13 +5,13 @@ function installTavernScriptLibraryBridge(options) {
   const writes = new Map(), origins = new WeakMap();
   const optimisticTrees = new Map();
   function enqueue(command) {
-    const owner = currentScript().id, lifecycle = Number(context().lifecycleRevision || 0);
+    const owner = currentScript().id, origin = writer?.(), lifecycle = origin?.lifecycleRevision ?? Number(context().lifecycleRevision || 0);
     const pending = tail.catch(() => {}).then(async () => {
-      const result = await call('editTavernRuntimeScripts', { command: { ...command, expectedRevision: Number(context().scriptTreeRevision || 0) } }, { scriptId: owner, lifecycleRevision: lifecycle });
+      const result = await call('editTavernRuntimeScripts', { command: { ...command, expectedRevision: Number(context().scriptTreeRevision || 0) } }, { scriptId: owner, lifecycleRevision: lifecycle, ...(origin?.verified ? { eventId: origin.eventId } : {}) });
       if (result.stale) throw new Error('脚本配置未保存：当前局已变化');
       return result;
     });
-    tail = pending; writes.set(owner, pending); if (writer) origins.set(pending, writer());
+    tail = pending; writes.set(owner, pending); if (origin) origins.set(pending, origin);
     pending.catch(error => { win.console.error('脚本设置保存失败', error); win.__dshTavernToast?.('error', String(error.message || error), '脚本配置未保存'); });
     return pending;
   }
@@ -65,7 +65,7 @@ function installTavernScriptLibraryBridge(options) {
   // A callback rethrows its script's last unsettled save even when another context
   // issued it (initialization, another event, a button). R8 Z59 first step: record
   // that the failure is charged here by guess; the rethrow itself is unchanged.
-  return { async flush(owner) { const task = writes.get(owner); if (!task) return; try { await task; } catch (error) {
+  return { async flush(owner) { const task = writes.get(owner); if (!task) return; const issued = origins.get(task); if (issued?.verified && issued.eventId !== writer?.()?.eventId) return; try { await task; } catch (error) {
     const origin = origins.get(task), now = writer ? writer() : null;
     if (origin && now && now.eventId && (origin.eventId !== now.eventId || !origin.verified) && recordUnverifiedWrite) recordUnverifiedWrite(now.eventId, owner, '本回调结束时冲刷的脚本配置保存发出于' + (origin.eventId ? (origin.eventId === now.eventId ? '本事件的 await 之后或按钮、定时器' : '另一事件 ' + origin.eventId) : '初始化或界面操作（当时没有事件）') + '，其失败按现有规则在此重抛：' + String(error && error.message || error).slice(0, 300));
     throw error; } finally { if (writes.get(owner) === task) writes.delete(owner); } } };

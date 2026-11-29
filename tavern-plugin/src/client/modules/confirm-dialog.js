@@ -26,11 +26,15 @@ function askTavernConfirm(message, options) {
         confirm.type = 'button'; confirm.className = 'dsh-tavern-btn primary'; confirm.textContent = opts.confirmText || '确认';
         actions.append(cancel, confirm); panel.append(title, description);
         let trust;
-        if(opts.resourceImport){
-            const label=document.createElement('label');trust=document.createElement('input');trust.type='checkbox';trust.checked=true;
-            label.append(trust,document.createTextNode('导入并永久信任此资源（包含同来源更新）'));
-            const detail=document.createElement('p');detail.textContent=tavernResourceTrustExplanation;
-            panel.append(label,detail);confirm.textContent='导入';
+        if(opts.resourceImport || opts.stageRun){
+            const label=document.createElement('label');trust=document.createElement('input');trust.type='checkbox';trust.checked=!!opts.resourceImport;
+            label.append(trust,document.createTextNode(opts.stageRun ? '永久信任这张人物卡（包含同来源更新）' : '导入并永久信任此资源（包含同来源更新）'));
+            const detail=document.createElement('p');detail.textContent=(opts.stageRun?'勾选永久信任后，整张卡获得以下权限。':'')+tavernResourceTrustExplanation;
+            panel.append(label,detail);
+            if(opts.stageRun){
+                confirm.textContent='仅此次运行';
+                trust.addEventListener('change',()=>{confirm.textContent=trust.checked?'信任此卡并运行':'仅此次运行';});
+            } else confirm.textContent='导入';
         }
         panel.append(actions); dialog.append(panel);
         let settled = false;
@@ -74,7 +78,7 @@ function askTavernConfirm(message, options) {
             if (activeTavernConfirmation === dialog) activeTavernConfirmation = null;
             if (restoreFocus) restoreOpenerFocus();
             const accepted=value === true && !opts.signal?.aborted;
-            resolve(accepted && opts.resourceImport ? {trustResource:trust.checked} : accepted);
+            resolve(accepted && (opts.resourceImport || opts.stageRun) ? {trustResource:trust.checked} : accepted);
         }
         function abort() { finish(false, false); }
         cancel.addEventListener('click', () => finish(false));

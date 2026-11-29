@@ -10,14 +10,18 @@ function installTavernGenerationBridge(win, call, events, identity = () => ({}),
       if (!(value instanceof win.Blob)) return value;
       return await new Promise((resolve, reject) => { const reader = new win.FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(value); });
     }
-    request.image = await image(request.image);
-    if (request.ordered_prompts) request.ordered_prompts = await Promise.all(request.ordered_prompts.map(async p => typeof p === 'object' && p.image ? { ...p, image: await image(p.image) } : p));
     const id = String(request.generation_id || win.crypto?.randomUUID?.() || ('helper-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)));
     if (active.has(id)) throw new Error('生成 ID 已存在');
     request.generation_id = id;
     const job = { stopped: false, started: false, invoke };
     active.set(id, job); let offset = 0, text = '';
     try {
+      await events.emit(names.GENERATION_REQUESTED || 'js_generation_requested', id, raw ? 'generateRaw' : 'generate', request);
+      // The cancellation/polling identity belongs to the job admitted below.
+      request.generation_id = id;
+      request.image = await image(request.image);
+      if (request.ordered_prompts) request.ordered_prompts = await Promise.all(request.ordered_prompts.map(async p => p && typeof p === 'object' && p.image ? { ...p, image: await image(p.image) } : p));
+      if (job.stopped) throw new Error('生成已停止');
       await beforeGenerate(owner);
       await invoke('startTavernHelperGeneration', { config: request, raw });
       job.started = true;
@@ -28,7 +32,7 @@ function installTavernGenerationBridge(win, call, events, identity = () => ({}),
         offset = state.offset;
         if (state.delta) {
           text += state.delta;
-          if (config.should_stream) {
+          if (request.should_stream) {
             await events.emit(names.STREAM_TOKEN_RECEIVED_INCREMENTALLY || 'js_stream_token_received_incrementally', state.delta, id);
             await events.emit(names.STREAM_TOKEN_RECEIVED_FULLY || 'js_stream_token_received_fully', text, id);
           }
@@ -109,14 +113,14 @@ function installTavernGenerationBridge(win, call, events, identity = () => ({}),
       observeStream(response.body);return response;
     }
     try {
-      await invoke(options.main?'startTavernFrontendMainGeneration':'startTavernFrontendGeneration',{body:{...body,generation_id:id}});started=true;job.started=true;
+      const admission=await invoke(options.main?'startTavernFrontendMainGeneration':'startTavernFrontendGeneration',{body:{...body,generation_id:id}});started=true;job.started=true;
       if(aborted||job.stopped){await invoke('stopTavernHelperGeneration',{id});check();}
       async function consume(onDelta) {
         let offset=0;
         while(true){check();const state=await invoke('pollTavernHelperGeneration',{id,offset});check();offset=state.offset;
           if(state.delta)onDelta(state.delta);
           if(state.status!=='running'){if(state.status!=='completed')throw Error(state.error||'生成未完成');const result=state.result;
-            if(typeof result!=='string'&&!(owner.scriptId==='extension-sp-database'&&result&&typeof result.content==='string'&&Array.isArray(result.tool_calls)&&result.tool_calls.length&&result.tool_calls.every(call=>call?.type==='function'&&typeof call.id==='string'&&typeof call.function?.name==='string'&&typeof call.function.arguments==='string')))throw Error('扩展生成返回格式无效');
+            if(typeof result!=='string'&&!((owner.scriptId==='extension-sp-database'||admission?.nativeTools===true)&&result&&typeof result.content==='string'&&Array.isArray(result.tool_calls)&&result.tool_calls.length&&result.tool_calls.every(call=>call?.type==='function'&&typeof call.id==='string'&&typeof call.function?.name==='string'&&typeof call.function.arguments==='string')))throw Error('扩展生成返回格式无效');
             await invoke('pollTavernHelperGeneration',{id,offset,received:true});return result;}
           await new Promise(resolve=>win.setTimeout(resolve,100));
         }

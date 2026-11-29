@@ -7,7 +7,7 @@ import { legacyChatDocument } from './tavern-chat-files.js'
 import {createScriptRecordBudget,scriptStorageLimits} from './script-storage-budget.js'
 const copy=v=>structuredClone(v)
 const reserved=new Set(['name','mes','is_user','is_system','swipes','swipe_id','swipe_info','variables','extra','id','send_date','chat_metadata'])
-const identityFields=['scriptStorageOwners','scriptFileAliases','worldbookState','openingWorldbookSnapshot','chatWorldbookBindings','resourceBindings','scriptVariableMigration','cardPath','cardName','cardContextSnapshot','cardSnapshot','runtimePresetSnapshot','runtimePreset','presetControls','macroState','mvu','tavernHelperScriptVariables','tavernScriptMetadata','tavernScriptTrees','tavernScriptTreeRevision','scriptState','requestMode','playConfigRevision','helperPresetRevision','variables']
+const identityFields=['scriptStorageOwners','scriptFileAliases','worldbookState','openingWorldbookSnapshot','chatWorldbookBindings','resourceBindings','scriptVariableMigration','cardPath','cardName','cardContextSnapshot','cardPlayerBindings','cardSnapshot','runtimePresetSnapshot','runtimePreset','presetControls','macroState','mvu','tavernHelperScriptVariables','tavernScriptMetadata','tavernScriptTrees','tavernScriptTreeRevision','scriptState','requestMode','playConfigRevision','helperPresetRevision','variables']
 export function prepareTransferredChat({chat,input,phase,parsed}) {
  const transfer=input.helperTransfer;if(!transfer)return
  if(phase==='before'){

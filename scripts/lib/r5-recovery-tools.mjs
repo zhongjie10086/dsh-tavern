@@ -6,6 +6,7 @@ import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {copyInventory,fileHash,homeInventory,inventory,jsonFile,newOutput,plainRoot,safeRelative,sha256,verifyExecutionIdentity} from './r5-candidate-tools.mjs'
 import {migrateResourceStorage} from '../../bin/migrate-resource-storage.mjs'
+import {withSettledHome} from '../../bin/stopped-home-writes.mjs'
 import {createChatRecordsStore,readChatRouteManifest} from '../../tavern-plugin/lib/domain/chat-records-store.js'
 import {createStorageFormat} from '../../tavern-plugin/lib/domain/storage-format.js'
 import {createChatResourceCodec} from '../../tavern-plugin/lib/domain/chat-resource-codec.js'
@@ -17,10 +18,18 @@ import {loadSpVectorIndex} from '../../tavern-plugin/lib/domain/sp-vector-index-
 // A Home without links keeps the original receipt shape and fingerprint.
 const homeFingerprint=(files,links)=>sha256(JSON.stringify(links.length?{files,links}:files))
 const linkCounts=links=>({internal:links.filter(row=>row.scope==='internal').length,external:links.filter(row=>row.scope==='external').length})
-export async function recoveryPreflight({homeCopy,output,sourceLabel,offlineCopy=false,externalLinkRoots=[]}){
+export async function recoveryPreflight({homeCopy,output,sourceLabel,offlineCopy=false,externalLinkRoots=[],settleWrites=false}){
  assert(offlineCopy===true,'Requires explicit offline-copy attestation; do not point at a running or production Home')
  assert(typeof sourceLabel==='string'&&sourceLabel.trim(),'Explicit source label required; do not reuse backups across sources')
  assert(Array.isArray(externalLinkRoots),'externalLinkRoots must be a list of directories')
+ const copy = checkpoint => copyOfflineHome({homeCopy,output,sourceLabel,externalLinkRoots},checkpoint)
+ if(settleWrites){
+  const root=await plainRoot(homeCopy)
+  return withSettledHome(root,({checkpoint})=>copy(checkpoint))
+ }
+ return copy()
+}
+async function copyOfflineHome({homeCopy,output,sourceLabel,externalLinkRoots},checkpoint){
  // Links/junctions (a Windows Home keeps hundreds under profiles/) are recorded
  // with their final targets and never followed. Internal targets are ordinary
  // Home files and are copied as such; a link escaping the Home is accepted only
@@ -39,6 +48,7 @@ export async function recoveryPreflight({homeCopy,output,sourceLabel,offlineCopy
    :'All regular files and empty directories in the supplied offline Home copy, without exclusions; no live-source or application-consistency guarantee',
   detected:{profiles:before.some(r=>r.path.startsWith('profiles/tavern/')),nativeSessions:before.some(r=>r.path.startsWith('profile-data/tavern/sessions/')),nativeStaging:before.some(r=>/sessions-v3-staging-/.test(r.path)),logs:before.some(r=>r.path.startsWith('logs/')),browserRuntime:before.some(r=>r.path.startsWith('browser-runtime/'))},
   verification:{sourceUnchanged:true,backupBytesEqual:true,restoredBytesEqual:'not-run',nativeUpgrade:'not-run',firstOpen:'not-run',pairedOldCodeRollback:'not-run'},productionModified:false}
+ if(checkpoint)await checkpoint()
  await jsonFile(path.join(destination,'backup-manifest.json'),receipt)
  return {output:destination,manifestSha256:await fileHash(path.join(destination,'backup-manifest.json')),sourceFingerprint:receipt.sourceFingerprint,files:before.filter(r=>r.type==='file').length,linkCounts:linkCounts(links),detected:receipt.detected,verification:receipt.verification}
 }

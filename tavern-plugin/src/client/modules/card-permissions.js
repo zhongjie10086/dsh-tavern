@@ -15,6 +15,7 @@ function projectTavernScriptContext(value, scriptIds, policy = {}, copy = true) 
   context.scriptVariables = own(context.scriptVariables);
   context.scriptStorage = own(context.scriptStorage);
   if (!grants.has('shared-resources')) {
+    if (context.installedFrontendExtensions) context.installedFrontendExtensions = own(context.installedFrontendExtensions);
     delete context.scriptTreesDigest; delete context.scriptTrees;
   }
   if (context.openingHost) context.openingHost = {...context.openingHost,extensionSettings:context.extensionSettings};

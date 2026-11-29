@@ -174,7 +174,7 @@ export function createConversationInitialization(options) {
       chat.scriptState = scriptContinuity.startAligned(script, greeting, card.script_start)
     }
     if (typeof sessionId === 'string') chat.sessionId = sessionId
-    if (greeting !== '') chat.messages.push(bindSceneWorldbook(Object.assign({
+    if (greeting !== '' || openingProjection.displayText?.trim()) chat.messages.push(bindSceneWorldbook(Object.assign({
       role: 'assistant',
       text: greeting,
       sourceText: openingSourceText,
@@ -338,13 +338,14 @@ export function createConversationInitialization(options) {
       if (chat.cardEditContext?.version === 1) await native.ensureCardWorkspace(target.session, chat)
       await native.flush(target.session)
     }
-    if (text !== '') {
+    const hasGreeting = text !== '' || chat.messages.some(message => message.greeting && message.displayText?.trim())
+    if (hasGreeting) {
       if (target.agent === undefined) logger.warn('dsh-tavern: Agent 尚未注册，直接使用已绑定 Session 写入开场白', { sessionId })
       appendOpeningEvents(target.session, chat, text, recovering)
       if (target.agent?.phase?.kind === 'idle') target.agent.phase.lastTurn = Math.max(Number(target.agent.phase.lastTurn) || 0, 1)
       await native.flush(target.session)
     }
-    if (text === '' && sessionEvents(target.session).some(event => event.type === 'turn/start') && !sessionEvents(target.session).some(event => event.type === 'turn/end')) {
+    if (!hasGreeting && sessionEvents(target.session).some(event => event.type === 'turn/start') && !sessionEvents(target.session).some(event => event.type === 'turn/end')) {
       const lastStep=sessionEvents(target.session).findLast(event=>event.type==='step/start'||event.type==='step/end')
       if(lastStep?.type==='step/start')target.session.append('step/end',{turn:lastStep.data.turn,step:lastStep.data.step})
       target.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })

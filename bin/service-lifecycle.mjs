@@ -4,6 +4,7 @@ import net from 'node:net'
 import { resolveDshCliEntry } from './plugin-dependencies.mjs'
 import path from 'node:path'
 import { newServiceControl, requestServiceStop } from './service-control.mjs'
+import { withSettledHome } from './stopped-home-writes.mjs'
 import { createDurableFilePromotion } from '../tavern-plugin/lib/durable-file-promotion.js'
 import { ensureSidebarDefaults } from './launcher-settings.mjs'
 import { startupTimeoutMs, waitForServiceStartup } from './service-startup.mjs'
@@ -277,9 +278,19 @@ export async function openService({ timing = () => {} } = {}) {
   timing('browser.open.accepted')
 }
 
-export async function stopService({ force = false } = {}) {
+export async function stopService({ force = false, forBackup = false } = {}) {
   verifyProfile()
-  return lifecycleLocks.withLock(path.join(LOG_DIR, 'tavern.start'), () => stopServiceLocked(force), { waitMs: 35_000 })
+  return lifecycleLocks.withLock(path.join(LOG_DIR, 'tavern.start'), async () => {
+    await stopServiceLocked(force)
+    if (forBackup) {
+      await withSettledHome(DSH_ROOT, async ({ checkpoint }) => {
+        const state = await serviceState()
+        if (state.record || state.occupiedPorts.length) throw new Error('服务仍在运行，无法确认停服备份状态')
+        await checkpoint()
+      })
+      console.log('配置与存档写入已静稳，可开始停服备份。')
+    }
+  }, { waitMs: 35_000 })
 }
 
 async function stopServiceLocked(force) {

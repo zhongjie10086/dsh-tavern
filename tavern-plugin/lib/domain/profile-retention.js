@@ -190,7 +190,7 @@ export function createProfileRetention({dataRoot,store,journal,backups,remoteCac
     // roots can still reference images and recovery receipts; there is no GC.
     const pageMode=(await createStorageFormat(dataRoot,{maximumVersion:5}).read())?.formatVersion>=4
     if(await isBusy(chat))throw Error('对话任务尚未停止，未清理附属文件')
-    const folders=[...pageMode?[]:['scene-images/'+digest(chat.id)],'model-requests/'+chat.id],rows=[]
+    const folders=[...pageMode?[]:['scene-images/'+digest(chat.id)],'model-requests/'+chat.id,'tool-workbench/'+chat.id],rows=[]
     for(const folder of folders)for(const relative of await retentionFiles(dataRoot,folder))rows.push(await retentionFile(dataRoot,relative,'deleted-chat'))
     for(const relative of await retentionFiles(dataRoot,'diagnostics')){
       if(['diagnostics/rolling.json','diagnostics/index.json'].includes(relative)||relative.startsWith('diagnostics/sessions/'))continue

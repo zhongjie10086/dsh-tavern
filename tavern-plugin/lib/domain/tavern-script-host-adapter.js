@@ -2,7 +2,7 @@ import {applyWorldSimulationProjection} from './sp-world-simulation-projection.j
 import { validateManualMvuEdit, stageManualMvuNotice } from './manual-mvu-edit.js'
 import {cardMvuContextIdentity} from './card-mvu-work-identity.js'
 import { resourceSaveSummary, observeResourceSave } from './resource-save-summary.js'
-import { templateInputView, persistTemplateInputView } from './full-prompt-template-input.js'
+import { templateInputView, persistTemplateInputView, isCommittedTemplateInput } from './full-prompt-template-input.js'
 import { projectFullPromptTemplateState, applyFullPromptTemplateState, validateFullPromptTemplateSave, fullPromptTemplateHistoryChanged, applyFullPromptTemplateHistoryState } from './full-prompt-template-state.js'
 import { mutateScriptPrompts } from './tavern-script-prompts.js'
 import { exportSillyTavernWorldBook, inspectWorldBookDocument, updateWorldBookDocument } from './worldbook-resource.js'
@@ -131,7 +131,7 @@ export function createTavernScriptHostAdapter(options = {}) {
   }
 
   async function updatePrompts(sessionId, operation, expectedLifecycleRevision, eventId) {
-    return serializeWorldbook('script-prompts:' + sessionId, async function () {
+    return serializeMutation('script-prompts:' + sessionId, async function () {
       // Timer/UI work belongs to the live chat, not the MVU event's draft.
       // Only writes carrying its authenticated root event join the transaction.
       const transactionalEvent = str(eventId).startsWith('mvu:')
@@ -176,8 +176,8 @@ export function createTavernScriptHostAdapter(options = {}) {
         return persistTemplateInputView(draft,input.input)
       }
       const saved = options.updateChat
-        ? await options.updateChat(chat.id,apply,{source:'tavern-helper.variables'})
-        : await serializeWorldbook('local-variables:'+sessionId,async()=>{const next=await apply(await resolveChat(sessionId));if(!stale)await options.writeChat(next,{source:'tavern-helper.variables'});return next})
+        ? await serializeMutation('helper-floors:'+sessionId,()=>options.updateChat(chat.id,apply,{source:'tavern-helper.variables'}))
+        : await serializeMutation('local-variables:'+sessionId,async()=>{const next=await apply(await resolveChat(sessionId));if(!stale)await options.writeChat(next,{source:'tavern-helper.variables'});return next})
       return stale ? staleMutation(stale) : {updated:true,target,variables:savedVariables,context:projectTavernHelperContext(templateInputView(saved).chat)}
     }
     if(option?.type==='preset'||option?.type==='extension') {
@@ -201,7 +201,7 @@ export function createTavernScriptHostAdapter(options = {}) {
       if (!options.characterVariables || typeof options.characterVariables.save !== 'function') throw new Error('人物卡变量存储未连接')
       const transaction = transactionalEvent && settlementTransactions.get(str(sessionId))
       if (transaction) throw new Error('MVU 结算事务不能修改跨对话的人物卡变量')
-      const saved = await serializeWorldbook('card-variables:' + str(chat.cardPath), function () {
+      const saved = await serializeMutation('card-variables:' + str(chat.cardPath), function () {
         return options.characterVariables.save(chat.cardPath, variables && typeof variables === 'object' && !Array.isArray(variables) ? variables : {}, str(sessionId))
       })
       return { updated: true, target: { type: 'character' }, characterVariables: structuredClone(saved) }
@@ -297,6 +297,25 @@ export function createTavernScriptHostAdapter(options = {}) {
     return { ...receipt, context: projectTavernHelperContext(current) }
   }
 
+  async function appendRubyAgentMessage(sessionId, entry, revision) {
+    // Agent instructions and replies are visible system rows, excluded from the
+    // roleplay model and roleplay MESSAGE_SENT/MESSAGE_RECEIVED listeners.
+    if (!entry || !['user','assistant'].includes(entry.role) || typeof entry.text !== 'string' || !entry.text.trim() || entry.text.length > 2000000 || !/^[a-z0-9-]{36}$/i.test(entry.id) || typeof entry.name !== 'string' || entry.name.length > 256 || !Number.isSafeInteger(entry.floor)) throw Error('RUBY 写卡消息无效')
+    const bound = await resolveChat(sessionId)
+    if (entry.chatId !== bound.id) throw Error('聊天已切换，写卡消息未保存')
+    const saved = await options.updateChat(bound.id, async chat => {
+      await assertScriptEnabled(chat)
+      if (!mutationIsCurrent(chat,revision) || chat.sessionId !== sessionId || chat.tavernPluginMetadata?.extensions?.RubyAnalyzer?.agent?.mode !== 'agent') throw Error('写卡会话已变化，请重新打开面板')
+      const previous = chat.messages[entry.floor]
+      if (previous?.rubyAgentReceipt === entry.id && previous.tavernExtra?.ruby_agent_source === entry.text && previous.tavernExtra?.ruby_agent_role === entry.role) return chat
+      if (chat.messages.length !== entry.floor) throw Error('聊天历史已变化，写卡消息未保存')
+      appendTavernHelperMessages(chat,[{role:'system',name:entry.name,is_hidden:true,message:entry.text,extra:{ruby_agent:true,ruby_agent_source:entry.text,ruby_agent_role:entry.role,ruby_agent_name:entry.name}}])
+      chat.messages[entry.floor].rubyAgentReceipt = entry.id
+      return chat
+    },{source:'ruby-agent.message'})
+    return {updated:true,context:projectTavernHelperContext(saved)}
+  }
+
   async function createMessages(sessionId, messages, option, expectedLifecycleRevision, eventId, localOfficialCore = false) {
     const transaction = settlementTransactions.get(str(sessionId))
     assertTransactionEvent(transaction, eventId)
@@ -305,7 +324,12 @@ export function createTavernScriptHostAdapter(options = {}) {
     await assertScriptEnabled(chat)
     if (!mutationIsCurrent(chat, expectedLifecycleRevision)) return staleMutation(chat)
     if(options.history) {
-      const saved=await options.history.mutate(chat,draft=>appendTavernHelperMessages(draft,messages,option))
+      const tail=(option?.insert_before ?? option?.insert_at ?? 'end')==='end'
+      const appendPlayerFloor=tail && Array.isArray(messages) && messages.length>0 && messages.every(row=>row?.role==='user')
+      // Acquire after history's native lock and release before official MVU
+      // handles MESSAGE_SENT, which can itself write a player snapshot.
+      const withPlayerAppendInputs=appendPlayerFloor ? work=>serializeMutation('helper-floors:'+sessionId,work) : undefined
+      const saved=await options.history.mutate(chat,draft=>appendTavernHelperMessages(draft,messages,option),{withPlayerAppendInputs})
       return createdMessageReceipt(sessionId, saved.chat, saved.targets, localOfficialCore)
     }
     const created = appendTavernHelperMessages(chat, messages, option)
@@ -350,8 +374,8 @@ export function createTavernScriptHostAdapter(options = {}) {
     return { chat, record }
   }
 
-  async function serializeWorldbook(cardPath, work) {
-    const key = str(cardPath)
+  async function serializeMutation(scope, work) {
+    const key = str(scope)
     const previous = mutationTails.get(key) || Promise.resolve()
     const current = previous.catch(function () {}).then(work)
     mutationTails.set(key, current)
@@ -368,7 +392,7 @@ export function createTavernScriptHostAdapter(options = {}) {
     if (str(eventId).startsWith('mvu:')) { assertTransactionEvent(settlementTransactions.get(str(sessionId)), eventId); throw new Error('MVU 结算事务不能修改跨存储的世界书') }
     if (!patch || !['helper', 'native'].includes(patch.format)) throw new Error('世界书增量格式无效')
     const initial = await worldbookRecord(sessionId, name, template)
-    return serializeWorldbook(worldbookKey(initial.record), async () => {
+    return serializeMutation(worldbookKey(initial.record), async () => {
       const resolved = await worldbookRecord(sessionId, name, template)
       if (worldbookIdentity(initial.record) !== worldbookIdentity(resolved.record)) throw new Error('世界书绑定已变化，请重新读取后重试')
       const native = patch.format === 'native'
@@ -388,7 +412,7 @@ export function createTavernScriptHostAdapter(options = {}) {
   async function replaceWorldbook(sessionId, name, entries, expectedEntries, eventId) {
     if(str(eventId).startsWith('mvu:')){assertTransactionEvent(settlementTransactions.get(str(sessionId)),eventId);throw new Error('MVU 结算事务不能修改跨存储的世界书')}
     const initial = await worldbookRecord(sessionId, name)
-    return await serializeWorldbook(worldbookKey(initial.record), async function () {
+    return await serializeMutation(worldbookKey(initial.record), async function () {
       const resolved = await worldbookRecord(sessionId, name)
       if (worldbookIdentity(resolved.record) !== worldbookIdentity(initial.record)) throw new Error('世界书绑定已变化，请重新读取后重试')
       const currentEntries = projectTavernHelperWorldbook(resolved.record.view).entries
@@ -471,7 +495,7 @@ export function createTavernScriptHostAdapter(options = {}) {
     if(str(eventId).startsWith('mvu:')){assertTransactionEvent(settlementTransactions.get(str(sessionId)),eventId);throw new Error('MVU 结算事务不能修改跨存储的世界书')}
     if (!expectedWorldInfo) throw new Error('保存前请先读取世界书')
     const initial = await worldbookRecord(sessionId, name, template)
-    return await serializeWorldbook(worldbookKey(initial.record), async function () {
+    return await serializeMutation(worldbookKey(initial.record), async function () {
       const resolved = await worldbookRecord(sessionId, name, template)
       if (worldbookIdentity(resolved.record) !== worldbookIdentity(initial.record)) throw new Error('世界书绑定已变化，请重新读取后重试')
       const current = await exportBoundWorldbook(resolved.record)
@@ -506,10 +530,11 @@ export function createTavernScriptHostAdapter(options = {}) {
       const currentView = templateInputView(latest)
       const projectedBaselines = new Map([...baselines].map(([revision, baseline]) => {
         const view = templateInputView(baseline)
-        if (view.input && request.messages.some(row => row.stateRevision === revision && row.message_id === view.input.floor)
-          && (!currentView.input || currentView.input.operationId !== view.input.operationId
-            || currentView.input.branchId !== view.input.branchId || currentView.input.lifecycleRevision !== view.input.lifecycleRevision)) {
-          throw new Error('正在发送的输入身份已变化，插件数据未保存')
+        if (view.input && request.messages.some(row => row.stateRevision === revision && row.message_id === view.input.floor)) {
+          const pending=currentView.input
+          const sameInput=pending ? pending.operationId===view.input.operationId && pending.branchId===view.input.branchId && pending.lifecycleRevision===view.input.lifecycleRevision
+            : isCommittedTemplateInput(baseline,view.input,latest)
+          if(!sameInput)throw new Error('正在发送的输入身份已变化，插件数据未保存')
         }
         return [revision, view.chat]
       }))
@@ -846,7 +871,9 @@ export function createTavernScriptHostAdapter(options = {}) {
         messageId,
         swipeId,
         effect,
-        context: projectTavernHelperContext(transaction.draft)
+        ...(input.receipt === 'target-variables'
+          ? {targetVariables:projectTavernHelperMessageVariables(transaction.draft, messageId)}
+          : {context:projectTavernHelperContext(transaction.draft)})
       }
     } catch (error) {
       await record('runtime-or-persistence-failed', { error: str(error && error.message || error) })
@@ -891,6 +918,7 @@ export function createTavernScriptHostAdapter(options = {}) {
     updateVariables,
     updateMessages, mutateHistory,
     createMessages,
+    appendRubyAgentMessage,
     getWorldbook,
     patchWorldbook,
     replaceWorldbook,

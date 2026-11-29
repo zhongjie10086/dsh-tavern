@@ -39,7 +39,7 @@ function backgroundPrompt(messages, turnContext, task, taskProtocol, input = {})
       : (message && message.role === 'assistant' ? '正文' : '用户')
     return '[' + role + ']\n' + messageText(message)
   }).filter(function (text) { return text.trim() !== '' }).join('\n\n')
-  const taskName = task === 'image' ? '场景生图' : task === 'settlement' ? '状态结算' : task === 'phone' ? '手机私聊' : task === 'character-design' ? '人物设计' : '候选生成'
+  const taskName = task === 'creative' ? '创作预览' : task === 'image' ? '场景生图' : task === 'settlement' ? '状态结算' : task === 'phone' ? '手机私聊' : task === 'character-design' ? '人物设计' : '候选生成'
   sections.push('【最近剧情与本次任务】\n任务类型：' + taskName + '\n' + recent)
   const protocol = str(taskProtocol).trim()
   if (protocol !== '') sections.push('【DSH 后台任务协议（最终指令）】\n' + protocol)
@@ -176,7 +176,7 @@ export function createBackgroundAgentTask(options) {
         text: context => {
           const fixed = sessionStablePrefixSections(context?.agent?.session)
           const sections = state.currentWorldbook === undefined ? fixed : withCurrentWorldbook(fixed, state.currentWorldbook)
-          const persona = state.input.task === 'image' ? readSceneImageSystemInstruction() : state.input.task === 'phone' ? phonePersona : backgroundPersona
+          const persona = state.input.task === 'image' ? readSceneImageSystemInstruction() : state.input.task === 'creative' ? '你是本局创作助手，按指定格式生成供玩家审阅的建议。' : state.input.task === 'phone' ? phonePersona : backgroundPersona
           const assembly = { sections: [{ name: 'deployment:persona', text: persona }, ...sections] }
           return prependSystemInstruction(assembly, options.systemAppend?.()).sections.map(section => section.text).join('\n\n')
         }
@@ -194,7 +194,7 @@ export function createBackgroundAgentTask(options) {
       }
       let releaseRestriction, restrictionKey, restrictionScope
       function refreshRestriction() {
-        const allow = state.input.task === 'image' || state.input.task === 'phone' ? [] : ['skill', ...(state.input.webSearchEnabled === true ? ['web_search'] : [])]
+        const allow = state.input.task === 'image' || ['phone','creative'].includes(state.input.task) ? [] : ['skill', ...(state.input.webSearchEnabled === true ? ['web_search'] : [])]
         const key = allow.join(',')
         const scope = typeof childCtx.tools.view === 'function' || typeof childCtx.tools.schemas === 'function' ? state.agentScope : undefined
         if (key === restrictionKey && scope === restrictionScope) return
@@ -209,21 +209,26 @@ export function createBackgroundAgentTask(options) {
       childCtx.on('system-prompt/assemble', async function (_assembly, _context, next) {
         const assembly = await next()
         prependSystemInstruction(assembly, options.systemAppend?.())
-        if (state.input.task === 'phone') {
+        if (['phone','creative'].includes(state.input.task)) {
           assembly.sections = (assembly.sections || []).filter(function (section) {
             return !section || typeof section.name !== 'string' || !section.name.startsWith('tool:')
           })
           assembly.tools = []
           return assembly
         }
-        if (state.input.task !== 'image' && state.input.webSearchEnabled === true) return assembly
-        assembly.sections = (assembly.sections || []).filter(function (section) { return section && section.name !== 'tool:web_search' })
-        assembly.tools = (assembly.tools || []).filter(function (tool) { return tool && tool.name !== 'web_search' })
+        const available = name => {
+          if (name === 'web_search') return state.input.task !== 'image' && state.input.webSearchEnabled === true
+          if (state.input.task === 'image' || !stableNames.has(name)) return true
+          return state.activeToolTask?.allows(name) === true
+        }
+        assembly.tools = (assembly.tools || []).filter(tool => tool && available(tool.name))
+        assembly.sections = (assembly.sections || []).filter(section =>
+          section && (!section.name?.startsWith('tool:') || available(section.name.slice(5))))
         return assembly
       })
       state.refreshConfiguredTools = function () {
         refreshRestriction()
-        if (state.input.task === 'image') return
+        if (['image','creative'].includes(state.input.task)) return
         const key = JSON.stringify([state.input.task, state.input.backgroundTasksSnapshot || null])
         if (state.configuredToolsKey === key) return
         for (const dispose of state.stableToolDisposers || []) dispose()
@@ -254,7 +259,7 @@ export function createBackgroundAgentTask(options) {
               }
               return active.execute(tool, args, execution)
             }
-          })
+          }, { when: () => state.input.task !== 'phone' && state.activeToolTask?.allows(tool.name) === true })
         }).filter(function (dispose) { return typeof dispose === 'function' })
       }
       state.refreshConfiguredTools()
@@ -300,11 +305,13 @@ export function createBackgroundAgentTask(options) {
     const allowed = new Map(tools.map(function (tool) { return [tool.name, tool] }))
     if (stableBackgroundTools.length > 0 && input.task !== 'image') {
       state.activeToolTask = {
+        allows(name) {
+          const shared = sharedByName.get(name)
+          return shared ? sharedAllowed(shared, input) : allowed.has(name)
+        },
         async execute(tool, args, execution) {
           const shared = sharedByName.get(tool.name)
-          const permittedShared = sharedAllowed(shared, input)
-          const current = shared ? (permittedShared ? shared.tool : undefined) : allowed.get(tool.name)
-          if (current === undefined) {
+          if (!this.allows(tool.name)) {
             return JSON.stringify({
               ok: false,
               retryable: true,

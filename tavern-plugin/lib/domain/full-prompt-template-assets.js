@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 
 export const FULL_PROMPT_TEMPLATE_ASSET_PREFIX = '/api/dsh-tavern/vendor/st-prompt-template/'
 const root = new URL('../vendor/st-prompt-template/host-build/artifact/', import.meta.url)
-const commit = 'd6f520d149aba146305b0b781ddd691d449c28d2'
+const commit = '49bc7edb87fa41f2283d5eec31c91a73ce9338dd'
 
 export function createFullPromptTemplateAssetReader({ directory = root, read = readFile,
   stat = read === readFile ? statFile : undefined, maxBytes = 32 * 1024 * 1024, maxEntries = 32 } = {}) {

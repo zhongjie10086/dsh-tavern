@@ -7,13 +7,14 @@ const clone = value => value === undefined ? undefined : structuredClone(value)
 const str = value => typeof value === 'string' ? value : ''
 
 export function gameRegexScripts(snapshot) {
+  const bound=rules=>snapshot?.stBindings?.presetRegex===false?rules.map(rule=>({...rule,enabled:false})):rules
   const document = snapshot?.compatibilityPresetDocument
   if (!document) {
     const rules=snapshot?.regexScripts || [],legacy=(snapshot?.migration?.globalRegexScripts || []).filter(rule=>rule.enabled)
-    return legacy.length && isDeepStrictEqual(rules.slice(0,legacy.length),legacy) ? rules.slice(legacy.length) : rules
+    return bound(legacy.length && isDeepStrictEqual(rules.slice(0,legacy.length),legacy) ? rules.slice(legacy.length) : rules)
   }
   const native = nativeRegexScriptsOf(document)
-  return native.length ? native : regexScriptsOf(document)
+  return bound(native.length ? native : regexScriptsOf(document))
 }
 
 
@@ -172,9 +173,18 @@ export function createMigrationSettings(store, { originalTemplates = () => false
       : document?.type === 'script' ? [document] : document?.scripts || document?.extension_settings?.tavern_helper?.script?.scripts
     if (!rawRegex && !Array.isArray(scripts)) throw new Error('请选择正则 JSON 或配套脚本 JSON；数据库表格请在表格页面导入。')
     const imported = { regexCount: 0, companions: [], unsupported: [] }
+    const original=document?.extension_settings,bindings={}
+    const stringLists={regexCharacters:original?.character_allowed_regex,regexPresets:original?.preset_allowed_regex?.openai,
+      helperCharacters:original?.tavern_helper?.script?.enabled?.characters,helperPresets:original?.tavern_helper?.script?.enabled?.presets}
+    for(const [key,items] of Object.entries(stringLists)){
+      if(items===undefined)continue
+      if(!Array.isArray(items)||items.some(name=>typeof name!=='string'))throw Error('原酒馆绑定名单无效：'+key)
+      bindings[key]=clone(items)
+    }
     if(rawRegex)await store.updateJson(settingsFile,current=>({...current,regex:clone(rawRegex)}))
     await store.updateJson(file, current => {
       const next = clone(current || { version: 1, regexScripts: [], companions: [], templates: [] })
+      if(Object.keys(bindings).length)next.stScopeBindings={...next.stScopeBindings,...bindings}
       if (rawRegex) {
         const normalized = nativeRegexScriptsOf({ extensions: { regex_scripts: rawRegex } })
         next.regexScripts = []; next.globalRegexAuthority=settingsFile
@@ -185,10 +195,11 @@ export function createMigrationSettings(store, { originalTemplates = () => false
         const adapter = source.includes('AutoCardUpdaterAPI') && /可视化前端/.test(script.name) ? 'database-workbench'
           : source.includes('AutoCardUpdaterAPI') && /灵感状态栏/.test(script.name) ? 'inspiration-panel' : ''
         if (!adapter) { imported.unsupported.push(str(script.name) || '未知脚本'); continue }
-        next.companions = (next.companions || []).filter(item => item.adapter !== adapter).concat([{ adapter, name: str(script.name), enabled: script.enabled !== false }])
+        next.companions = (next.companions || []).filter(item => item.adapter !== adapter).concat([{ adapter, name: str(script.name), enabled: script.enabled !== false && document?.extension_settings?.tavern_helper?.script?.enabled?.global!==false }])
         imported.companions.push(str(script.name))
       }
-      next.sources = (next.sources || []).filter(item => item.name !== str(name)).concat([{ name: str(name), document: clone(document), importedAt: Date.now() }])
+      const retained=document?.extension_settings?{regexScripts:clone(rawRegex),scripts:clone(scripts),globalEnabled:document.extension_settings.tavern_helper?.script?.enabled?.global}:clone(document)
+      next.sources = (next.sources || []).filter(item => item.name !== str(name)).concat([{ name: str(name), document: retained, importedAt: Date.now() }])
       next.updatedAt = Date.now()
       next.sourceName = str(name)
       return next
@@ -198,6 +209,11 @@ export function createMigrationSettings(store, { originalTemplates = () => false
   async function snapshot(preset) {
     const state = await read()
     if (originalTemplates()) state.templates = []
+    const {regexPresets,helperPresets}=state.stScopeBindings||{}
+    if(preset?.presetPath&&(regexPresets||helperPresets)){
+      const name=preset.presetPath.split('/').at(-1).replace(/\.json$/i,'')
+      preset={...preset,stBindings:{...(regexPresets?{presetRegex:regexPresets.includes(name)}:{}),...(helperPresets?{presetHelper:helperPresets.includes(name)}:{})}}
+    }
     if (!state.companions?.length && !state.templates?.length && !state.databaseConfig && !state.companionConfig) return preset
     const next = clone(preset || { presetPath: '', presetName: '内置设置', front: { entries: [], text: '' }, middle: { entries: [], text: '' }, back: { entries: [], text: '' }, sources: [], regexSources: [], regexScripts: [] })
     next.migration = { version: 2, companions: clone(state.companions || []), templates: clone(state.templates || []), databaseConfig: clone(state.databaseConfig || {}), companionConfig: clone(state.companionConfig || null) }

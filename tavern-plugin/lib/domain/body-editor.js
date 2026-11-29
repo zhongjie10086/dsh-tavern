@@ -1,6 +1,6 @@
 import { appendAssistantEvent, pendingAssistantEdit, recoverAssistantEdits, syncAuthoredAgentPhase } from './session-surface-edit.js'
 import { createHash, randomUUID } from 'node:crypto'
-import { editableReplyParts } from './reply-presentation.js'
+import { editableReplyParts, polishArtifacts } from './reply-presentation.js'
 import { locateRegenerationSurface } from './rollback-surface.js'
 import { sessionEvents, appendSessionEvent } from './session-events.js'
 
@@ -10,6 +10,14 @@ function latest(chat) {
   return message
 }
 function source(message) { return message.projectionText ?? message.sourceText ?? message.text ?? '' }
+const polishFields=['text','sourceText','projectionText','sessionText','displayText','displayMode','swipes','displayRuntime','tavernTemplateDisplay','polishScene']
+function polishSnapshot(message) {
+  return Object.fromEntries(polishFields.filter(key=>Object.hasOwn(message,key)).map(key=>[key,structuredClone(message[key])]))
+}
+function polishSignature(message) {
+  const {displayRuntime,tavernTemplateDisplay,...content}=polishSnapshot(message)
+  return createHash('sha256').update(JSON.stringify([content,message.swipeId])).digest('hex')
+}
 function token(chat, message) {
   const { displayRuntime: _capture, tavernHistoryKey: _historyKey, tavernNativeMessageId: _nativeId, ...body } = message
   return createHash('sha256').update(JSON.stringify([chat.id, chat.timeline?.branchId, chat.timeline?.revision, chat.messages.length, body])).digest('hex')
@@ -36,7 +44,7 @@ export async function synchronizeBodyEdits(session, chat, flush) {
 export function createBodyEditor({ chats, sessions, timeline, activity, project, present, history }) {
   const pending = new Set()
   function idle(chat, agent) {
-    if (agent?.phase?.kind === 'running' || chat.regenInProgress || ['pending', 'running'].includes(chat.settleStatus) || activity(chat)?.busy) throw new Error('请等待当前生成或后台处理完成后再编辑')
+    if (agent?.phase?.kind === 'running' || chat.regenInProgress || ['pending', 'running','waiting-runtime'].includes(chat.settleStatus) || activity(chat)?.busy) throw new Error('请等待当前生成或后台处理完成后再编辑')
   }
   async function context(sessionId) {
     const chat = await chats.forSession(sessionId)
@@ -55,9 +63,10 @@ export function createBodyEditor({ chats, sessions, timeline, activity, project,
   }
   async function read(sessionId) {
     const { chat, message, parts } = await context(sessionId)
-    return { token: token(chat, message), turn: message.turn, parts: parts.map(part => part.kind === 'text' ? part : { kind: part.kind }) }
+    return { token: token(chat, message), turn: message.turn, canUndo: Boolean(message.prosePolish && message.prosePolish.after===polishSignature(message)), parts: parts.map(part => part.kind === 'text' ? part : { kind: part.kind }) }
   }
   async function save(sessionId, input) {
+    if(input?.polish && !history)throw Error('当前宿主缺少可恢复的正文精修入口')
     if (pending.has(sessionId)) throw new Error('正在保存正文，请稍候')
     pending.add(sessionId)
     try {
@@ -73,19 +82,51 @@ export function createBodyEditor({ chats, sessions, timeline, activity, project,
       const keepEdges = (original, edited) => (/^\s/.test(edited) ? '' : original.match(/^\s*/)[0]) + edited + (/\s$/.test(edited) ? '' : original.match(/\s*$/)[0])
       const text = parts.map(part => part.kind === 'text' ? keepEdges(part.text, texts[index++]) : part.text).join('')
       if (text === source(message)) return present(chat)
+      if(input.polish && JSON.stringify(polishArtifacts(source(message)))!==JSON.stringify(polishArtifacts(text)))throw Error('精修不能修改图片、代码、模板或变量指令，请保留原稿中的这些内容')
+      function replaceRaw(raw) {
+        if(typeof raw!=='string'||raw===source(message))return text
+        const rawParts=editableReplyParts(raw)
+        if(rawParts.length!==parts.length || rawParts.some((part,i)=>part.kind!==parts[i].kind))throw Error('原始正文与显示稿的结构不同，无法安全采用精修')
+        let index=0
+        return rawParts.map((part,i)=>{
+          if(part.kind!=='text')return part.text
+          const revised=keepEdges(parts[i].text,texts[index++])
+          if(revised===parts[i].text)return part.text
+          if(part.text!==parts[i].text)throw Error('本段原始文本含已展开的宏，请保留这一段或在原始正文中修改')
+          return revised
+        }).join('')
+      }
       const reply = await project(text, chat)
       const patch = {
-        sourceText: text, projectionText: text, text: reply.sessionText,
+        sourceText: input.polish?replaceRaw(message.sourceText):text, projectionText: text, text: reply.sessionText,
         displayText: reply.displayText, displayMode: reply.displayMode,
         bodyEdit: { id: 'tavern-body-edit:' + randomUUID(), seq: target.assistantSeq, turn: target.turn }
       }
       if (Array.isArray(message.swipes)) {
         patch.swipes = structuredClone(message.swipes)
         const swipe = Number(message.swipeId) || 0
-        if (typeof patch.swipes[swipe] === 'string') patch.swipes[swipe] = text
+        if (typeof patch.swipes[swipe] === 'string') patch.swipes[swipe] = input.polish?replaceRaw(message.swipes[swipe]):text
       }
       if(history) {
         const {bodyEdit:_legacy,...authored}=patch
+        if(input.polish===true) {
+          const saved=await history.mutate(chat,current=>{
+            const row=latest(current)
+            if(token(current,row)!==input.token) throw Error('正文已变化，请重新预览')
+            const before=polishSnapshot(row)
+            const imageSource = row=>String(row.swipes?.[Number(row.swipeId)||0] ?? row.sourceText ?? row.text ?? '')
+            const hash = value=>createHash('sha256').update(value).digest('hex')
+            const previousDigest=hash(imageSource(row))
+            const originalDigest=row.polishScene?.after===previousDigest && row.polishScene.swipe===(Number(row.swipeId)||0) ? row.polishScene.original : previousDigest
+            Object.assign(row,authored,{sessionText:authored.text})
+            row.polishScene={original:originalDigest,after:hash(imageSource(row)),swipe:Number(row.swipeId)||0}
+            delete row.displayRuntime
+            delete row.tavernTemplateDisplay
+            row.prosePolish={before,after:polishSignature(row)}
+            return [{messageId:current.messages.length-1}]
+          },{template:false,preserveTimeline:true})
+          return present(saved.chat)
+        }
         const saved=await history.mutate(chat,current=>{
           if(token(current,latest(current))!==input.token)throw new Error('正文或会话已变化，请重新打开编辑')
           Object.assign(current.messages.at(-1),authored,{sessionText:authored.text})
@@ -118,5 +159,19 @@ export function createBodyEditor({ chats, sessions, timeline, activity, project,
       return present(saved)
     } finally { pending.delete(sessionId) }
   }
-  return Object.freeze({ read, save })
+  async function undo(sessionId, expected) {
+    const {chat}=await context(sessionId)
+    const saved=await history.mutate(chat,current=>{
+      const row=latest(current), record=row.prosePolish
+      if(token(current,row)!==expected||!record||record.after!==polishSignature(row))throw Error('本轮精修依据已变化，请重新查看')
+      for(const key of polishFields) {
+        if(Object.hasOwn(record.before,key))row[key]=record.before[key]
+        else delete row[key]
+      }
+      delete row.prosePolish
+      return [{messageId:current.messages.length-1}]
+    },{template:false,preserveTimeline:true})
+    return present(saved.chat)
+  }
+  return Object.freeze({ read, save, undo })
 }

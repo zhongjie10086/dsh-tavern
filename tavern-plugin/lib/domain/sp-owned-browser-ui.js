@@ -29,10 +29,32 @@ export function createSpOwnedBrowserUi({page,sessionId,runtimeId}) {
   for(const button of [...pressedButtons]){await page.mouse.up({button});pressedButtons.delete(button)}
   for(const key of [...pressedKeys]){await page.keyboard.up(key);pressedKeys.delete(key)}
  }
- async function surface(){
-  const frame=await original(),element=await frame.frameElement(),box=await element.boundingBox()
-  if(!box||box.width<1||box.height<1)throw reject('原插件界面尚未打开')
-  return {frame,element,box}
+ async function surface(forCapture=false){
+  const frame=await original(),element=await frame.frameElement()
+  try{
+   if(forCapture&&!await element.evaluate(el=>el.matches(':popover-open')&&
+    [...el.ownerDocument.querySelectorAll(':modal, :popover-open, :fullscreen')].every(node=>node===el)))
+    throw reject('原插件画面已被其他窗口遮挡')
+   const box=await element.boundingBox()
+   if(!box||box.width<1||box.height<1)throw reject('原插件界面尚未打开')
+   const x=Math.ceil(box.x),y=Math.ceil(box.y),width=Math.floor(box.x+box.width)-x,height=Math.floor(box.y+box.height)-y
+   const view=page.viewportSize()
+   if(!view||x<0||y<0||width<1||height<1||x+width>view.width||y+height>view.height)throw reject('原插件界面超出显示区域')
+   return {frame,box:{x,y,width,height}}
+  }finally{await element.dispose()}
+ }
+ async function fitSurface(){
+  const element=await (await original()).frameElement()
+  try{
+   await element.evaluate(el=>{
+    el.style.cssText='position:fixed;inset:0;display:block;width:100vw;height:100vh;box-sizing:border-box;margin:0;padding:0;border:0;z-index:2147483647'
+    for(let p=el.parentElement;p&&p!==document.body;p=p.parentElement){p.hidden=false;p.style.display='block';p.style.visibility='visible'}
+    // Isolate the existing iframe in the owner's top layer without detaching
+    // its live document. Host chrome must not appear in an SP-only capture.
+    el.popover='manual'
+    if(!el.matches(':popover-open'))el.showPopover()
+   })
+  }finally{await element.dispose()}
  }
  async function offerNativeSelect(clickedPoint){
   if([...notices.values()].some(item=>item.kind==='dialog'||item.kind==='file'))return
@@ -53,7 +75,17 @@ export function createSpOwnedBrowserUi({page,sessionId,runtimeId}) {
   // Native dialogs suspend the browser renderer. Return the last real picture
   // with the pending dialog instead of hanging a screenshot behind that dialog.
   const modal=[...notices.values()].some(n=>n.kind==='dialog')
-  if(!modal){const {element,box}=await surface();lastImage={image:{data:(await element.screenshot({type:'jpeg',quality:85,timeout:5000})).toString('base64'),mimeType:'image/jpeg'},viewport:{width:Math.round(box.width),height:Math.round(box.height)}}}
+  if(!modal){
+   const generation=revision,{frame,box}=await surface(true)
+   // The persistent owner can be backgrounded. Element screenshots wait for
+   // animation frames to scroll the element; the owned viewport is already fitted.
+   const data=await page.screenshot({clip:box,type:'jpeg',quality:85,scale:'css',timeout:5000})
+   if(revision!==generation)return recover()
+   const current=await surface(true)
+   if(revision!==generation)return recover()
+   if(current.frame!==frame||Object.keys(box).some(key=>box[key]!==current.box[key]))throw reject('原插件画面尺寸已变化，请刷新')
+   lastImage={image:{data:data.toString('base64'),mimeType:'image/jpeg'},viewport:{width:box.width,height:box.height}}
+  }
   return recover()
  }
  async function input(packet,epoch,validate){
@@ -62,9 +94,16 @@ export function createSpOwnedBrowserUi({page,sessionId,runtimeId}) {
   await check()
   if(packet.revision!==revision)throw reject('画面尺寸已变化，请按当前画面重新操作')
   if(!Array.isArray(packet.events)||packet.events.length>64)throw reject('输入事件无效')
-  const {box}=await surface();await check()
+  const {frame,box}=await surface();await check()
+  if(lastImage&&(lastImage.viewport.width!==box.width||lastImage.viewport.height!==box.height))throw reject('画面尺寸已变化，请按当前画面重新操作')
   for(const event of packet.events){
-   const point=()=>{if(!Number.isFinite(event.x)||!Number.isFinite(event.y)||event.x<0||event.y<0||event.x>box.width||event.y>box.height)throw reject('输入位置超出原界面');return [box.x+event.x,box.y+event.y]}
+   const point=()=>{if(!Number.isFinite(event.x)||!Number.isFinite(event.y)||event.x<0||event.y<0||event.x>box.width||event.y>box.height)throw reject('输入位置超出原界面');return [box.x+Math.min(event.x,box.width-0.5),box.y+Math.min(event.y,box.height-0.5)]}
+   if(['move','down','up','wheel'].includes(event.type)){
+    const [x,y]=point(),element=await frame.frameElement()
+    try{
+     if(!await element.evaluate((el,p)=>el.ownerDocument.elementFromPoint(p.x,p.y)===el,{x,y})){await releaseInput();throw reject('输入位置已被遮挡，请刷新原界面')}
+    }finally{await element.dispose()}
+   }
    if(event.type==='move')await deliver(()=>page.mouse.move(...point()))
    else if(event.type==='down'||event.type==='up'){
     await deliver(()=>page.mouse.move(...point()));const button=event.button??'left';if(!['left','right','middle'].includes(button))throw reject('鼠标按钮无效')
@@ -119,11 +158,12 @@ export function createSpOwnedBrowserUi({page,sessionId,runtimeId}) {
    if(operation==='open'){
     inputAttached=true
     await page.evaluate(()=>window.__dshBackgroundEngine.openOwnedUi())
+    await fitSurface()
     return capture()
    }
    if(operation==='resize'){
     const width=Math.round(Number(packet.width)),height=Math.round(Number(packet.height));if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<240||height<160||width>4096||height>4096)throw reject('界面尺寸无效')
-    await page.setViewportSize({width,height});const {element}=await surface();await element.evaluate(el=>{el.style.cssText='position:fixed;inset:0;display:block;width:100vw;height:100vh;border:0;z-index:2147483647';for(let p=el.parentElement;p&&p!==document.body;p=p.parentElement){p.hidden=false;p.style.display='block';p.style.visibility='visible'}});revision++;return capture()
+    revision++;lastImage=null;await page.setViewportSize({width,height});await fitSurface();return capture()
    }
    if(operation==='input')return input(packet,admittedInputEpoch,validate)
    if(operation==='select'){

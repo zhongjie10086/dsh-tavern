@@ -40,12 +40,33 @@ export async function readForegroundModelSelection({ sessionId, session, persist
 }
 
 /** Install global story choices before the host captures its assembly model. */
-export function createForegroundModelSelection({ chats, settings, resolve, select, flush, serialize = (_agent, operation) => operation(), report = () => {} }) {
+export function createForegroundModelSelection({ chats, settings, resolve, select, flush, hasRecordedSelection = () => true, serialize = (_agent, operation) => operation(), report = () => {} }) {
   const ownSelections = new WeakSet(), pending = new Map(), failures = new Map(), latestSelections = new Map()
+  const staged = new WeakMap(), startedRevision = new WeakMap()
+  function selectOwned(agent, model) {
+    ownSelections.add(agent.session)
+    try { select(agent, model) } finally { ownSelections.delete(agent.session) }
+  }
   const playable = chat => chat && ['story','script'].includes(chat.mode || 'story')
 
   function observe(session, event) {
+    if (event?.type === 'turn/start') startedRevision.set(session, foregroundModelRevision(settings()))
+    if (event?.type === 'turn/end') {
+      const next = staged.get(session)
+      if (next) {
+        // Session observers cannot append recursively. This microtask runs before
+        // the native driver resumes its awaited turn and admits any queued turn.
+        queueMicrotask(() => {
+          if (staged.get(session) !== next) return
+          staged.delete(session)
+          if (next.revision !== foregroundModelRevision(settings()) || !next.model) return
+          try { selectOwned(next.agent, next.model) }
+          catch (error) { report({sessionId:session.id,stage:'切换后续正文模型',error}) }
+        })
+      }
+    }
     if (event?.type !== 'model/selection' || ownSelections.has(session)) return
+    staged.delete(session)
     // Capture immediately: a later global edit cannot relabel an earlier pick.
     const revision = foregroundModelRevision(settings())
     const selected = normalizeBackgroundModel(event.data)
@@ -94,8 +115,9 @@ export function createForegroundModelSelection({ chats, settings, resolve, selec
     return normalizeBackgroundModel(await readNative()) || (local?.revision === revision ? local.selected : null)
   }
 
-  async function synchronize(agent) {
-    if (agent?.phase?.kind !== 'running' || agent.phase.step !== 0) return
+  async function synchronize(agent, {prepare = false, captured} = {}) {
+    if (!prepare && (agent?.phase?.kind !== 'running' || agent.phase.step !== 0)) return
+    if (!foregroundModelRevision(settings())) return
     return serialize(agent, async () => {
       const session = agent.session, id = session.id
       await settleLocalSelection(id)
@@ -103,15 +125,25 @@ export function createForegroundModelSelection({ chats, settings, resolve, selec
       // Capture after taking the host queue, so an earlier queued local pick or
       // settings save cannot be overwritten by a stale pre-queue revision.
       const config = settings(), revision = foregroundModelRevision(config)
-      if (!playable(chat) || !revision || chat.foregroundModelRevision === revision) return
+      if (!playable(chat) || !revision) return
+      if (chat.foregroundModelRevision === revision && (!config.defaultForegroundModel || hasRecordedSelection(session))) return
+      if (!prepare && startedRevision.has(session) && startedRevision.get(session) !== revision) return
       const model = normalizeBackgroundModel(config?.defaultForegroundModel)
-      if (model) {
-        const resolved = normalizeBackgroundModel(await resolve(model))
-        if (!resolved) throw new Error('正文模型配置无效')
-        ownSelections.add(session)
-        try { select(agent, resolved) } finally { ownSelections.delete(session) }
+      const resolved = model && normalizeBackgroundModel(await resolve(model))
+      if (model && !resolved) throw new Error('正文模型配置无效')
+      if (prepare && agent.phase.kind === 'running') {
+        staged.set(session, {agent, revision, model:resolved})
+        return
+      }
+      if (resolved) {
+        selectOwned(agent, resolved)
         // Do not mark the game current before the native selection is durable.
         await flush(session)
+        // A newly associated/imported chat can miss agent creation. Never send
+        // its text on a stale route already captured by this host step.
+        if (captured && ['provider','model','reasoningEffort'].some(key => captured[key] !== resolved[key])) {
+          throw new Error('正文模型已切换，本轮在模型请求前停止。请使用对话中的重试操作')
+        }
       }
       await chats.update(chat.id, current => {
         if (!playable(current) || current.sessionId !== id) return current

@@ -1,3 +1,4 @@
+import {orderAdmittedEntries} from './worldbook-order.js'
 import {createHash} from 'node:crypto'
 import {regexFromString} from './tavern-regex-display.js'
 
@@ -27,7 +28,7 @@ export function compatibilityKeywordMatch(entry,source,settings={}) {
 
 /** Pure request selection. Timed effects use only traces belonging to committed
  * messages, so aborted requests and rolled-back branches cannot consume them. */
-export function selectCompatibilityWorldInfo({chat,entries,input,settings={},book={},countTokens=value=>Array.from(value).length}) {
+export function selectCompatibilityWorldInfo({chat,entries,input,worldBook,settings={},book={},countTokens=value=>Array.from(value).length}) {
   const diagnostics=[],active=[],chosen=new Set(),failedProbability=new Set(),occupiedGroups=new Set()
   const available=(entries||[]).filter(entry=>entry?.enabled!==false&&text(entry.content).trim()&&!text(entry.comment).startsWith('[InitialVariables]')&&!/^(?:@@[^\r\n]*\r?\n)*@@initial_variables(?:\s|$)/m.test(text(entry.content))).filter(entry=>{
     if (['before','before_char','after','after_char'].includes(entry.position)||[0,1,2,3,4,5,6].includes(entry.position)) return true
@@ -94,7 +95,9 @@ export function selectCompatibilityWorldInfo({chat,entries,input,settings={},boo
     recursiveText+='\n'+additions.join('\n')
   }
   const before=[],after=[],atDepth=[],examplesBefore=[],examplesAfter=[],noteTop=[],noteBottom=[]
-  for(const entry of active.sort(order)) {
+  const residents = orderAdmittedEntries(active.sort(order),worldBook,chat.worldBookResidentOrder)
+  const delivery = orderAdmittedEntries(residents,worldBook,chat.worldBookDynamicOrder,'dynamic')
+  for(const entry of delivery) {
     const content=text(entry.content).trim(),position=entry.position
     if(position===0||['before','before_char'].includes(position))before.push(content)
     else if(position===1||['after','after_char'].includes(position))after.push(content)
@@ -107,5 +110,5 @@ export function selectCompatibilityWorldInfo({chat,entries,input,settings={},boo
   }
   const note=[...noteTop,text(chat.tavernChatMetadata?.note_prompt||settings.author_note),...noteBottom].filter(Boolean).join('\n\n')
   if(note)atDepth.push({content:note,depth:integer(chat.tavernChatMetadata?.note_depth,integer(settings.author_note_depth,4)),role:'system',ref:'author-note'})
-  return {before:before.join('\n\n'),after:after.join('\n\n'),depth:atDepth,examplesBefore,examplesAfter,refs:active.map(entry=>entry.ref),activations,diagnostics,tokens:used,budget}
+  return {before:before.join('\n\n'),after:after.join('\n\n'),depth:atDepth,examplesBefore,examplesAfter,refs:delivery.map(entry=>entry.ref),activations,diagnostics,tokens:used,budget}
 }

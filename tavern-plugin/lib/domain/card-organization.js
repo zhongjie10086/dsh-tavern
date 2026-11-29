@@ -58,5 +58,5 @@ export function createCardOrganization(store) {
     return cards.map(card => ({ ...card, ...(state.cards[card.path] || { starred: false, group: '' }) }))
       .sort((a, b) => Number(b.starred) - Number(a.starred))
   }
-  return { read, update, movePath, project }
+  return { read, update, movePath, project, version:() => store.version(FILE) }
 }

@@ -65,6 +65,22 @@ function hitExcerpts(text, terms) {
     + (omitted ? '（更多命中请按轮读取原文）' : '')
 }
 
+function aliasTerms(chat, terms) {
+  const expanded = new Set(terms)
+  const characters = chat.characterDesignDocument?.characters
+  if (!Array.isArray(characters) || !characters.length) return terms
+  const owners = new Map()
+  for (const character of characters) {
+    const names = new Set([character?.name, ...(Array.isArray(character?.aliases) ? character.aliases : [])]
+      .filter(name => typeof name === 'string' && name.trim()).map(name => name.trim().toLocaleLowerCase()))
+    for (const name of names) owners.set(name, owners.has(name) ? null : names)
+  }
+  for (const term of terms) {
+    for (const name of owners.get(term) || []) if (owners.get(name)) expanded.add(name)
+  }
+  return [...expanded]
+}
+
 function termTurns(rounds, terms) {
   const texts = rounds.map(round => ({ turn: round.turn, text: searchable(round.messages.map(message => message.text).join('\n')) }))
   return terms.map(term => ({ term, turns: [...new Set(texts.filter(item => item.text.includes(searchable(term))).map(item => item.turn))] }))
@@ -116,8 +132,10 @@ export const HISTORY_RECALL_TOOL = Object.freeze({
     type: 'object',
     additionalProperties: false,
     properties: {
+      expectedRevision: { type: 'integer', minimum: 0, description: '续读历史检索结果时可传上次返回的 revision，防止回退或改写后串读。' },
       query: { type: 'string', minLength: 1, description: '要回忆的人物、地点、物品、承诺或事件关键词；多个关键词用空格分隔。' },
       turn: { type: 'integer', minimum: 1, description: '读取指定剧情轮次及其附近原文。' },
+      order: { type: 'string', enum: ['relevance', 'earliest'], description: '检索第一次发生的旧事件时用 earliest，默认 relevance。' },
       radius: { type: 'integer', minimum: 0, maximum: 3, description: '按轮读取时包含前后多少轮，默认 1。' },
       limit: { type: 'integer', minimum: 1, maximum: 8, description: '关键词检索最多返回多少条命中，默认 5。' },
       offset: { type: 'integer', description: '按轮读取正文的 1 起始字符偏移；续读使用上页 to + 1。' },
@@ -166,6 +184,9 @@ export function createHistoryRecall() {
     const hasQuery = query !== ''
     const hasTurn = input.turn !== undefined && input.turn !== null
     if (Number(hasQuery) + Number(hasTurn) !== 1) throw new Error('历史正文检索必须且只能提供 query 或 turn')
+    if (input.expectedRevision !== undefined && input.expectedRevision !== (Number(chat._storageRevision) || 0)) {
+      throw new Error('历史版本已变化，请重新检索当前游戏')
+    }
     const rounds = committedRounds(chat)
     const base = {
       found: false,
@@ -179,7 +200,7 @@ export function createHistoryRecall() {
       ...readToolPage('')
     }
     if (hasQuery) {
-      const terms = termsOf(query)
+      const terms = aliasTerms(chat, termsOf(query))
       if (terms.length === 0) throw new Error('历史正文检索关键词不能为空')
       const limit = clampInteger(input.limit, 5, 1, 8)
       const matches = rounds.map(function (round) {
@@ -187,7 +208,7 @@ export function createHistoryRecall() {
         if (scored === null) return null
         return { turn: round.turn, score: scored.score, excerpt: hitExcerpts(scored.text, terms) }
       }).filter(Boolean).sort(function (left, right) {
-        return right.score - left.score || right.turn - left.turn
+        return input.order === 'earliest' ? left.turn - right.turn || right.score - left.score : right.score - left.score || right.turn - left.turn
       }).slice(0, limit).map(function (match) {
         return { turn: match.turn, excerpt: match.excerpt }
       })
@@ -212,7 +233,7 @@ export function renderHistoryRecall(value) {
       const turns = item.turns.length > 40 ? item.turns.slice(0, 20).join('、') + '……' + item.turns.slice(-20).join('、') : item.turns.join('、')
       return '「' + item.term + '」' + (item.turns.length ? '出现在第 ' + turns + ' 轮（共 ' + item.turns.length + ' 轮）' : '没有出现')
     }).join('\n')
-    return warning + (spread ? '\n\n关键词分布：\n' + spread : '') + '\n\n命中最多的轮次：\n\n' + value.matches.map(function (match) {
+    return warning + '\n历史版本：' + value.revision + (spread ? '\n\n关键词分布：\n' + spread : '') + '\n\n命中最多的轮次：\n\n' + value.matches.map(function (match) {
       return '[第 ' + match.turn + ' 轮]\n' + match.excerpt
     }).join('\n\n') + '\n\n只列出部分命中；关键词分布里的其他轮次可用 turn 读取原文。需要完整上下文时，请用 turn 读取对应轮次。'
   }

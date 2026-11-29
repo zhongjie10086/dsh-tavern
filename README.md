@@ -38,7 +38,7 @@ dsh-tavern restart
 
 本版本首次安装或首次启动空数据目录时使用 format5。已有 format3/4 数据不会自动切换。format5 保留当前版本、额外最近 3 个非保护普通版本，以及剧情 checkpoint、rollback、regen、recovery、借用读与其他受保护根；无法确认用途或引用闭包的内容继续保留。到期版本的旧游标会明确报告过期。普通 SP 配置和局部世界书保存属于普通版本；剧情恢复点仍受保护。
 
-升级前停止使用该 Home 的所有服务，保留配套代码与完整 Home 备份，以下命令只针对该备份另行恢复出的离线数据副本。不要把原运行目录当作副本。`<data-copy>` 指副本里的 `profile-data/tavern/data`，marker SHA-256 是其中 `storage-format.json` 的文件摘要。
+在 CLI 安装上，运行 `dsh-tavern stop --for-backup` 会正常停服并等候配置与存档写入静稳。升级前停止使用该 Home 的所有服务，保留配套代码与完整 Home 备份，以下命令只针对该备份另行恢复出的离线数据副本。不要把原运行目录当作副本。`<data-copy>` 指副本里的 `profile-data/tavern/data`，marker SHA-256 是其中 `storage-format.json` 的文件摘要。
 
 ```sh
 # 从零准备一个空的新数据目录；正常首次安装会自动执行等价初始化
@@ -64,6 +64,16 @@ node bin/migrate-page-storage.mjs --recover-data <data-copy> --migration-id <uui
 本项目**不附带私人下载的 Izumi 等游玩预设、人物卡、聊天记录、API 配置或测试数据**。请自行从作者处取得所需内容；第三方脚本是否可用取决于其依赖和使用的接口。
 
 `presets/tavern` 和 `presets/tavern-background` 是启动正文 Agent、后台结算和内置技能的程序配置，属于项目运行依赖，与用户导入的游玩预设不同。请保留这些目录。
+
+## 找到新玩法和扩展入口
+
+- 在游玩侧栏的「剧情玩法」中预览路线和人物设计，或给本局设置导演与行动检定。精修可先对比句子，再选择采用和撤销。随卡文风也可按局选择。
+- 打开「连续朗读正文」选择本机中文声音。首次使用互动舞台可以只运行一次，也可以信任该卡。发行目录 `examples/lighthouse-stage` 的《灯塔值班》提供可导入的示例及一个更新版本。
+- 在「脚本管理」中选择导入作用域。使用已适配的原版前端扩展时，可用以下命令把本机安装目录打包为 JSON，随后从「导入 JSON / JavaScript」打开，查看预览后保存。原版数据库 1.4.2 生成的是数据库包，请在数据库扩展管理中导入。酒馆助手的宿主接口与完整提示词模板随程序提供。LittleWhiteBox 的离线变量和任务工具使用同一命令并附加 `--whitebox-offline-tools`。原版全局 Helper 脚本和全局正则分别从脚本管理和迁移设置导入。
+
+```sh
+node bin/pack-st-extension.mjs "/path/to/installed-extension" "/path/to/extension.json"
+```
 
 ## 数据与更新
 

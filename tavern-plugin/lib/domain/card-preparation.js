@@ -390,7 +390,8 @@ export function createCardPreparation(options = {}) {
       const raw = importedObject(request.payload)
       const importWarnings = regexImportWarnings(inspectCardExtensions(raw).regexScripts)
       if (isStandaloneWorldBook(raw)) throw new Error('检测到世界书，请从右侧“世界书库”导入。')
-      return makeWorkspace(raw, { id: nextId(), importedAt: now(), revisionHistory: [], importWarnings })
+      const sourceAvatar=request.payload?.kind==='png'&&typeof request.payload.name==='string'?request.payload.name.split(/[\\/]/).at(-1):''
+      return makeWorkspace(raw, { id: nextId(), importedAt: now(), revisionHistory: [], importWarnings,...(sourceAvatar?{stSourceAvatar:sourceAvatar}:{}) })
     }
     if (request.kind === 'draft') {
       const draft = request.draft !== null && typeof request.draft === 'object' ? request.draft : {}

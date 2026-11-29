@@ -10,6 +10,7 @@ import { finishJsonDraft } from './json-draft.js'
 import { OFFICIAL_MVU_VERSION } from './official-mvu-assets.js'
 import { selectMvuRuntime } from './mvu-runtime-selection.js'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { cardOpeningChoices } from './card-openings.js'
 import { inspectWorldBookDocument, updateWorldBookDocument, exportSillyTavernWorldBook } from './worldbook-resource.js'
 import { projectTavernHelperWorldbook, replaceTavernHelperWorldbookOperations, mergeNativeWorldbookDocument, mergeTavernHelperWorldbookEntries, worldbookContentVersion, applyWorldbookEntryPatch, worldbookEntryDelta } from './tavern-helper-worldbook.js'
@@ -149,7 +150,7 @@ export function createOpeningPreparation({ readCard, worldBooks, templateRuntime
       // The host names the opening whose preview frame is calling: the player is looking at
       // it, so "the message" means that opening's slot, as after a script-driven swipe (Z92).
       const viewed = openingId ? draft.openings.findIndex(opening => opening.id === openingId) : -1
-      if (viewed >= 0) {
+      if (viewed >= 0 && !draft.inUse) {
         draft.openingId = openingId
         const greeting = draft.chat.messages.find(message => message.greeting)
         if (greeting && greeting.swipeId !== viewed) { greeting.swipeId = viewed; draft.chat._storageRevision++ }
@@ -218,7 +219,19 @@ export function createOpeningPreparation({ readCard, worldBooks, templateRuntime
         const result = await this.replaceWorldbook(id, args.entries, args.expectedEntries)
         return { updated: true, worldbook: result.worldbook }
       }
-      if (draft.inUse) throw new Error('当前准备页正在开局，请等待完成')
+      if (draft.inUse) {
+        // The retained preview's MVU can finish booting after confirmation. Its chat
+        // cleanup is a no-op only if both the observed and resulting data still match.
+        if (method === 'updateTavernHelperVariables' && args.option?.type === 'chat' && args.mutationMode === 'patch' &&
+            isDeepStrictEqual(args.expectedVariables, draft.chat.variables) && isDeepStrictEqual(args.variables, draft.chat.variables)) {
+          return { updated: false, variables: copy(draft.chat.variables), context: runtimeContext(draft) }
+        }
+        // These values belong only to the preview. resolve() does not transfer
+        // its button registrations, activity flag, or private extension settings.
+        if (!['editTavernRuntimeScripts', 'setTavernMvuActivity', 'saveTavernExtensionSettings'].includes(method)) {
+          throw new Error('当前准备页正在开局，请等待完成')
+        }
+      }
       if (method === 'editTavernRuntimeScripts') {
         const scriptId = args.scriptId, command = args.command || {}
         if (!(scriptId === '__dsh_official_mvu__' && draft.chat.mvu.enabled) && !draft.helperScripts.some(script => script.id === scriptId)) throw new Error('脚本不存在或已经停用')

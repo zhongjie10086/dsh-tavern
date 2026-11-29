@@ -33,6 +33,9 @@ export function nativeScriptAdapter(script) {
   const source = str(script?.content)
   // Match a capability signature, not a preset filename or a translated title.
   if (source.includes('izumi_advice') && source.includes('prompt_order') && source.includes('<advice>')) return 'izumi-controls'
+  // The installed v2 bootstrap injects its remote editor into ST's parent page.
+  // The prompt/display paths already consume SPreset.RegexBinding declaratively.
+  if(source.length<1024&&source.includes('regexBinding_scriptId')&&createHash('sha256').update(source.replace(/\r\n/g,'\n')).digest('hex')==='8298258224ebc3edaae17072b3bd93004f5cef05c479fa6012603dc049e3c632')return 'preset-regex-binding'
   return ''
 }
 

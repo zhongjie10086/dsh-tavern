@@ -27,6 +27,10 @@ export function describeSp129ReadbackConflict(chat,expectedChatId,identities,fie
 export function adaptSp129Recovery(ctx){
  const fn=name=>ctx.function(name),text=n=>ctx.text(n);
  const persist=fn('persistTableMutationLogV2Core_ACU');
+ if(ctx.version==='1.4.2'){
+  // The original now reports the conflicting floor/field itself.
+  only(matches(persist,n=>n.type==='VariableDeclarator'&&n.id.name==='findReadbackConflict'),'original mutation readback guard')
+ }else{
  const intact=only(matches(persist,n=>n.type==='VariableDeclarator'&&n.id.name==='fieldsIntact'),'save readback guard');
  const arrayCheck=only(matches(intact.init,n=>n.type==='BinaryExpression'&&n.operator==='==='&&n.left.type==='CallExpression'&&n.left.callee.name==='getChatArray_ACU'),'save chat reference');
  const idCheck=only(matches(intact.init,n=>n.type==='BinaryExpression'&&n.operator==='==='&&n.left.type==='CallExpression'&&n.left.callee.name==='getActiveChatStorageIdentity_ACU'),'save chat identity');
@@ -36,6 +40,7 @@ export function adaptSp129Recovery(ctx){
  const conflict=only(matches(persist,n=>n.type==='Literal'&&n.value==='table mutation save readback conflict: chat, floor identity or private fields changed.'),'readback error');
  ctx.replace(conflict,text(conflict)+"+' ['+__dshDescribeSp129ReadbackConflict("+[text(arrayCheck.right),text(idCheck.right),text(floorCheck.callee.object),text(privateCheck.callee.object),text(arrayCheck.left),text(idCheck.left)].join(',')+")+']'");
  ctx.insert(ctx.root.start+1,describeSp129ReadbackConflict.toString().replace('function describeSp129ReadbackConflict','function __dshDescribeSp129ReadbackConflict'));
+ }
  const boundary=fn('ensureV2BoundaryCheckpointForRetainedBufferCore_ACU');
  const nativeBoundary=only(matches(boundary,n=>n.type==='FunctionExpression'&&n.id?.name==='writeV2BoundaryCheckpointBeforePurge_ACU'),'native boundary writer');
  const existing=only(matches(nativeBoundary,n=>n.type==='CallExpression'&&n.callee.name==='hasV2CompactionCheckpointAtIndex_ACU'),'boundary existence check');
@@ -50,6 +55,13 @@ export function adaptSp129Recovery(ctx){
  for(const name of ['migrateLegacyStorageToV2OnLoad_ACU','commitMixedStorageDecision_ACU']){
   const migration=fn(name);const splices=matches(migration,n=>n.type==='CallExpression'&&n.callee.type==='MemberExpression'&&n.callee.property.name==='splice'&&n.arguments.length===3&&n.arguments[0].value===0&&n.arguments[2].type==='SpreadElement');
   if(splices.length!==4&&name==='migrateLegacyStorageToV2OnLoad_ACU'||splices.length!==2&&name==='commitMixedStorageDecision_ACU')throw Error('SP 1.2.9 migration commit/restore contract changed: '+name);
+  if(ctx.version==='1.4.2'&&name==='migrateLegacyStorageToV2OnLoad_ACU'){
+   // Our commit swaps owned fields in place. The original rollback snapshots must
+   // capture previous fields before their rows are reused by the host.
+   const snapshots=matches(migration,n=>n.type==='VariableDeclarator'&&n.init?.callee?.property?.name==='slice'&&n.init.arguments.length===0&&splices.some(call=>call.callee.object.name===n.init.callee.object.name&&call.arguments[2].argument.name===n.id.name));
+   if(snapshots.length!==2)throw Error('SP migration rollback snapshots changed');
+   for(const {init} of snapshots)ctx.replace(init,text(init.callee.object)+'.map(row=>({...row}))');
+  }
   for(const call of splices){const target=call.callee.object;if(target.type!=='Identifier'||call.arguments[1].type!=='MemberExpression'||call.arguments[1].object.name!==target.name||call.arguments[1].property.name!=='length')throw Error('SP 1.2.9 migration splice shape changed');ctx.replace(call,'__dshCommitSpMigrationInPlace('+target.name+','+text(call.arguments[2].argument)+')')}
  }
  const recovery=fn('recoverLostCheckpointsAfterMessageDeletion_ACU');

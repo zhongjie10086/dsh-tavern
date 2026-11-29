@@ -28,7 +28,7 @@ async function tavernPromptTemplatePanelBootstrap(config) {
     window.SillyTavern={getContext:()=>plugin.context};
     const labels={pt_enabled:'启用模板',pt_generate_enabled:'处理生成提示词',pt_generate_loader_enabled:'启用 [GENERATE] 世界书',pt_render_enabled:'处理聊天显示',pt_render_loader_enabled:'启用 [RENDER] 世界书',pt_with_context_disabled:'禁用 with 上下文',pt_debug_enabled:'调试模式',pt_autosave_enabled:'自动保存变量',pt_preload_worldinfo:'预加载世界书',pt_code_blocks:'处理代码块',pt_permanent_evaluation:'将计算结果保存到消息正文',pt_filter_chat_message:'过滤未执行的模板代码',pt_cache_enabled:'模板缓存',pt_cache_size:'缓存条数',pt_cache_hasher:'缓存校验算法',pt_inject_loader_enabled:'启用 @INJECT',pt_invert_enabled:'启用反转表达式',pt_chat_depth:'消息处理深度',pt_compile_workers:'使用 Worker 编译',pt_sandbox:'模板沙箱',pt_code_editor:'启用代码编辑器',pt_worldinfo_preload_only:'仅处理预加载世界书'};
     for(const [id,label] of Object.entries(labels)){const input=document.getElementById(id),span=input?.closest('label')?.querySelector('span');if(span)span.textContent=label;}
-    document.querySelector('#prompt_template_settings .inline-drawer-header b span').textContent='ST-Prompt-Template 1.17.9';
+    document.querySelector('#prompt_template_settings .inline-drawer-header b span').textContent='ST-Prompt-Template 1.17.10.1';
     async function loadBook(requestedName){const names=plugin.context.world_names||[],books=document.getElementById('template-world-book');
       const old=requestedName||bookName||plugin.context.characters?.[plugin.context.this_chid]?.data?.extensions?.world;
       books.replaceChildren();for(const name of names){const option=document.createElement('option');option.value=name;option.textContent=name;books.append(option);}

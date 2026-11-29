@@ -24,7 +24,7 @@ export function createOriginalSpCatalog({store,legacy,status,fault=async()=>{}})
  async function migrate() {
   if(!owns())return null
   const version=status().installed.version
-  if(!['9.2.4','9.2.5','1.2.9'].includes(version))throw Error('原版 SP '+version+' 模板存储尚未验证，已保留旧库并停止迁移')
+  if(!['9.2.4','9.2.5','1.2.9','1.4.2'].includes(version))throw Error('原版 SP '+version+' 模板存储尚未验证，已保留旧库并停止迁移')
   let manifest=await store.readJson(manifestFile)
   if(manifest?.status==='completed')return manifest
   if(!manifest){

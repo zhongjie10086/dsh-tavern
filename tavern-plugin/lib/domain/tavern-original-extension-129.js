@@ -5,6 +5,7 @@ import {adaptSp129NativeInput} from './sp129-native-input.js'
 import {adaptSp129TemplateCheckpoint} from './sp129-template-checkpoint.js'
 import {adaptSp129StorageNotification,adaptSp129VectorNotification} from './sp129-storage-notification.js'
 import {adaptSp129BridgeSource} from './sp129-bridge-source.js'
+import {adaptSp142Worldbook} from './sp142-worldbook.js'
 import {createHash} from 'node:crypto'
 import {parse} from 'acorn'
 import {projectParsedTavernHostScript} from './tavern-host-script-projection.js'
@@ -18,6 +19,9 @@ import {adaptSp129OwnedTask} from './sp129-owned-task.js'
 
 export const SP129_COMMIT='85eaa78ab6908adc84a2ef5c5278f25e8d296317'
 export const SP129_SOURCE_SHA256='afc83e77a113ec4a37c422c0dc4dfd1c7b7f52bdc8237f5e8f7c6ea5d408ee48'
+export const SP142_COMMIT='f6bc28755bc59dea023feccbbd628a89cd1a4ec9'
+export const SP142_SOURCE_SHA256='934d75d3d55882d918a9dbe8de05ece0cb13d0a48e02d477634d7da18c9170e8'
+export const ownedOriginalSpVersion=version=>version==='1.2.9'||version==='1.4.2'
 let prepared
 
 export function projectOriginalSp129(original) {
@@ -30,10 +34,15 @@ export function projectOriginalSp129HostScript(original) {
 }
 function projectSp129(original,consumeParsed) {
  const file=original?.files?.[original?.manifest?.js],source=file?.text
- if(original?.manifest?.version!=='1.2.9'||original.commit!==SP129_COMMIT||typeof source!=='string')throw Error('数据库 1.2.9 原包身份与已验证版本不符')
- if(prepared?.source===source&&file.sha256===SP129_SOURCE_SHA256)return consumeParsed?consumeParsed({source:prepared.projected}):prepared.projected
- if(file.sha256!==SP129_SOURCE_SHA256||createHash('sha256').update(source).digest('hex')!==SP129_SOURCE_SHA256)throw Error('数据库 1.2.9 原包内容与已验证版本不符')
- const context=createSp129Context(source)
+ const version=original?.manifest?.version
+ const commit=version==='1.4.2'?SP142_COMMIT:SP129_COMMIT
+ const digest=version==='1.4.2'?SP142_SOURCE_SHA256:SP129_SOURCE_SHA256
+ if(!ownedOriginalSpVersion(version)||original.commit!==commit||typeof source!=='string')throw Error('数据库 '+version+' 原包身份与已验证版本不符')
+ if(version==='1.4.2'&&(original.manifest.js!=='index.js'||original.manifest.css||original.manifest.requires?.length||original.manifest.generate_interceptor))throw Error('SP 1.4.2 原包入口清单与已验证版本不符')
+ if(prepared?.source===source&&file.sha256===digest)return consumeParsed?consumeParsed({source:prepared.projected}):prepared.projected
+ if(file.sha256!==digest||createHash('sha256').update(source).digest('hex')!==digest)throw Error('数据库 '+version+' 原包内容与已验证版本不符')
+ const context=createSp129Context(source,version)
+ adaptSp142Worldbook(context)
  adaptSp129Data(context)
  adaptSp129Work(context)
  adaptSp129Recovery(context)

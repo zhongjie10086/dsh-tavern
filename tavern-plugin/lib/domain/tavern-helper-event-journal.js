@@ -18,6 +18,7 @@ export function helperHistoryEvents(before,after){
  if([...previous.keys()].some(id=>!nextKeys.has(id)))events.push({name:'MESSAGE_DELETED',args:[after.messages.length]})
  for(const [index,row]of (after.messages||[]).entries()){
   const prior=previous.get(key(row,index));let name
+  if(!prior && row.rubyAgentReceipt && row.tavernHidden && role(row)==='system')continue
   if(!prior)name=role(row)==='user'?(row.tavernHelperInputDelivered?null:'MESSAGE_SENT'):'MESSAGE_RECEIVED'
   else if((row.swipeId||0)!==(prior.row.swipeId||0))name='MESSAGE_SWIPED'
   else if(body(row)!==body(prior.row)||role(row)!==role(prior.row)||prior.index!==index||Boolean(row.tavernHidden)!==Boolean(prior.row.tavernHidden))name='MESSAGE_UPDATED'

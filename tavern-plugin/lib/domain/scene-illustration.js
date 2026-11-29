@@ -63,7 +63,9 @@ export function sceneTarget(chat, turn) {
   // A prefix digest distinguishes rolled-back/replaced story branches, while
   // appending later rounds or changing variable metadata does not invalidate art.
   const prefix = chat.messages.slice(0, index).map(item => [item.role, item.turn, item.sourceText ?? item.text])
-  const key = hash(JSON.stringify([chat.id, prefix, index, turn, swipeId, sourceDigest]))
+  // An explicitly adopted prose polish keeps this scene's versions and player references.
+  const familyDigest = message.polishScene?.after===sourceDigest && message.polishScene.swipe===swipeId ? message.polishScene.original : sourceDigest
+  const key = hash(JSON.stringify([chat.id, prefix, index, turn, swipeId, familyDigest]))
   return { key, turn: Number(turn), swipeId, sourceDigest, source }
 }
 
@@ -543,7 +545,8 @@ export function createSceneIllustrations(deps) {
               try {
                 controller.signal.throwIfAborted()
                 const current = await deps.chatForSession(input.sessionId)
-                if (!current || sceneTarget(current, target.turn).key !== target.key) throw new Error('目标正文已变化，不能提交旧方案')
+                const currentTarget=current && sceneTarget(current,target.turn)
+                if (!currentTarget || currentTarget.key !== target.key || currentTarget.sourceDigest!==target.sourceDigest) throw new Error('目标正文已变化，不能提交旧方案')
                 const args = readImageToolArguments(call)
                 if (input.adjustment) {
                   if (call.name !== SCENE_ADJUSTMENT_TOOL.name) throw new Error('参数内容错误：请调用 submit_image_adjustment')

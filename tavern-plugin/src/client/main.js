@@ -11,6 +11,8 @@ window.__ModuleLoader__.load({
         // @include modules/assistant-visibility.js
         installTavernAssistantVisibilityPatch(require);
 
+		// @include modules/reading-controls.js
+		// @include modules/story-speech.js
 		// @include stylesheet.js
 		if (typeof document !== "undefined") installTavernStylesheet(document, __TAVERN_BUNDLED_CSS__);
 
@@ -46,6 +48,7 @@ window.__ModuleLoader__.load({
 			return btoa(binary);
 		}
 
+		// @include modules/card-archive-stage.js
 		// @include modules/card-archive-ui.js
 		// @include interaction-diagnostics.js
 		const tavernInteractionDiagnostics = createInteractionDiagnostics(window);
@@ -131,6 +134,7 @@ window.__ModuleLoader__.load({
         // @include modules/database-provider-router.js
         // @include modules/sp-authority-bridge.js
         // @include modules/extension-host.js
+        // @include modules/cocktail-chat.js
         // @include modules/github-extension-host.js
         // @include modules/script-database-bridge.js
         // @include modules/sql-code-loader.js
@@ -323,7 +327,7 @@ window.__ModuleLoader__.load({
 			loadTimeoutMs: 10000,
 			timeoutRetryDelayMs: 5000,
 			load: function (sessionId, request) { return rpc("getSession", {ifVersion:request?.ifVersion,viewProtocol:request?.viewProtocol}, sessionId, request); },
-			shouldPoll: function (view) { return !!(view && view.activity && view.activity.busy); },
+			shouldPoll: function (view) { return !!(view?.activity?.busy || view?.playTools?.review?.status === 'running'); },
 			pollWhileBusy: false,
 			isTerminalError: isMissingTavernCardError
 		});
@@ -1895,8 +1899,8 @@ window.__ModuleLoader__.load({
 			// (tavernMvuOpeningReady), as a card's opening start reads and merges them; rejecting would
 			// make the card skip its writes. The message says why while it holds; a trusted card waiting
 			// through the host facade announces it on this frame too (Z96).
-			const helperShim = input && input.helperContext ? '<script data-dsh-tavern-helper>(function(){var token=' + token + ',state=' + helperContext + ',turn=' + helperTurn + ',nextId=1,pending=Object.create(null),listeners=Object.create(null),mvuWaiters=[],mvuNotices=0;var mvuOpeningData=' + tavernMvuOpeningReady.toString() + ';var applyContextUpdate=' + applyTavernHelperContextUpdate.toString() + ';window.__dshTavernArtifactOwner=token;if(window.Vue)Object.assign(window,window.Vue);window.errorCatched=function(factory){return function(){try{return factory.apply(this,arguments);}catch(error){console.error(error);return {};}};};function copy(value){try{return structuredClone(value);}catch(e){return JSON.parse(JSON.stringify(value));}}function lastId(){return Math.max(-1,(state.messages||[]).length-1);}function normalizeId(value){var id=Number(value);if(!Number.isFinite(id))id=lastId();if(id<0)id=(state.messages||[]).length+id;return Math.max(0,Math.min(lastId(),id));}function currentId(){var mapped=state.turnMessageIds&&state.turnMessageIds[String(turn)];return mapped===undefined?lastId():normalizeId(mapped);}function syncFrameName(){var id=currentId();window.name=id>=0?"TH-message--"+id+"--"+token:"";}function selectedVariables(id){var messages=state.messages||[],message=messages[(' + tavernHelperVariablesFloor.toString() + ')(messages,id)];return copy(message&&message.variables&&typeof message.variables==="object"?message.variables:{});}function messagesFor(target,options){var all=state.messages||[],items=[];if(target===undefined||target===null)items=[all[currentId()]];else if(typeof target==="string"&&target.indexOf("-")>=0){var value=target.replace(/{{\\s*lastMessageId\\s*}}/gi,String(lastId())),parts=value.split("-"),from=normalizeId(parts[0]),to=normalizeId(parts[1]);for(var i=Math.min(from,to);i<=Math.max(from,to);i+=1)items.push(all[i]);}else items=[all[normalizeId(target)]];items=items.filter(Boolean);if(options&&options.role&&options.role!=="all")items=items.filter(function(item){return item.role===options.role;});return copy(items);}function call(method,args){addEventListener("message",receiveHelper);return new Promise(function(resolve,reject){var requestId=String(nextId++);pending[requestId]={resolve:resolve,reject:reject};parent.postMessage({type:"dsh-tavern-helper-call",token:token,requestId:requestId,method:method,args:copy(args||{})},"*");});}window.__dshMessageCall=call;function optionOf(option){var value=option&&typeof option==="object"?copy(option):{type:"message"};if(!value.type)value.type="message";if(value.type==="message"){if(value.message_id===undefined||value.message_id===null)value.message_id=currentId();else if(value.message_id==="latest")value.message_id=lastId();}return value;}function localReplace(variables,option){option=optionOf(option);if(option.type==="chat")state.chatVariables=copy(variables);else if(option.type==="character")state.characterVariables=copy(variables);else if(option.type==="global")state.globalVariables=copy(variables);else{var message=state.messages[normalizeId(option.message_id)];if(message){message.variables=copy(variables);if(Array.isArray(message.swipes_data))message.swipes_data[message.swipe_id||0]=copy(variables);}}}function localSetMessages(patches){(patches||[]).forEach(function(patch){var message=state.messages[normalizeId(patch.message_id)];if(!message)return;if(patch.swipe_id!==undefined){message.swipe_id=Math.max(0,Math.min((message.swipes||[]).length-1,Number(patch.swipe_id)||0));message.message=(message.swipes||[])[message.swipe_id]||message.message;}if(patch.message!==undefined){message.message=String(patch.message);if(Array.isArray(message.swipes))message.swipes[message.swipe_id||0]=message.message;}if(patch.data!==undefined){message.variables=copy(patch.data||{});if(Array.isArray(message.swipes_data))message.swipes_data[message.swipe_id||0]=copy(patch.data||{});}});}function helperContextIsCurrent(incoming){return !incoming||((!incoming.chatId||!state.chatId||incoming.chatId===state.chatId)&&Number(incoming.lifecycleRevision||0)>=Number(state.lifecycleRevision||0)&&(incoming.stateRevision===undefined||state.stateRevision===undefined||Number(incoming.stateRevision)>=Number(state.stateRevision)));}function receiveHelper(event){var data=event&&event.data;if(event.source!==parent||!data||data.token!==token)return;if(data.type==="dsh-tavern-helper-context-update"){var previous=copy(state),applied;try{applied=applyContextUpdate(state,data.update);}catch(error){parent.postMessage({type:"dsh-tavern-helper-context-request",token:token},"*");return;}state=applied.context;if(Number.isFinite(Number(applied.turn)))turn=Math.max(0,Number(applied.turn));syncFrameName();releaseMvuWaiters();Promise.resolve().then(async function(){var names=Array.isArray(applied.events)?applied.events:[];for(var index=0;index<names.length;index+=1){var name=names[index];if(window.Mvu&&name===window.Mvu.events.VARIABLE_UPDATE_ENDED)await window.eventEmit(name,selectedVariables(currentId()),previous);else await window.eventEmit(name,currentId());}}).catch(function(error){console.error(error);});return;}if(data.type!=="dsh-tavern-helper-response")return;var task=pending[data.requestId];if(!task)return;delete pending[data.requestId];if(data.ok){if(data.result&&data.result.context&&helperContextIsCurrent(data.result.context))state=data.result.context;syncFrameName();releaseMvuWaiters();task.resolve(data.result);}else task.reject(new Error(String(data.error||"Helper 调用失败")));}addEventListener("message",receiveHelper);syncFrameName();window.getCurrentMessageId=currentId;window.getLastMessageId=lastId;window.getChatMessages=messagesFor;window.getCurrentCharacterName=function(){return String(state.characterName||state.character&&state.character.name||"");};window.getVariables=function(option){option=optionOf(option);if(option.type==="chat")return copy(state.chatVariables||{});if(option.type==="character")return copy(state.characterVariables||{});if(option.type==="global")return copy(state.globalVariables||{});return selectedVariables(normalizeId(option.message_id));};function saveVariableChange(plain,option,before,mode){var row=option.type==="message"&&state.messages[normalizeId(option.message_id)],expected=row?copy(row.variables||{}):before,swipes=row&&Array.isArray(row.swipes_data)&&row.swipes_data[row.swipe_id||0]===undefined?row.swipes_data.slice():null;plain=copy(plain);localReplace(plain,option);var task=call("updateTavernHelperVariables",{option:option,variables:plain,expectedVariables:copy(expected),mutationMode:mode}).then(function(result){if(result&&result.stale)throw new Error("聊天已变化，变量未保存");var saved=result&&result.variables!==undefined?result.variables:plain;if(helperContextIsCurrent(result&&result.context))localReplace(saved,option);return copy(saved);}).catch(function(error){if((!row||state.messages[normalizeId(option.message_id)]===row)&&JSON.stringify(window.getVariables(option))===JSON.stringify(plain)){localReplace(expected,option);if(swipes)row.swipes_data=swipes;}throw error;});task.catch(function(error){console.error(error);});return task;}window.replaceVariables=function(variables,option){option=optionOf(option);return saveVariableChange(variables||{},option,window.getVariables(option),"replace");};window.insertOrAssignVariables=function(variables,option){option=optionOf(option);var before=window.getVariables(option);return saveVariableChange(window._.mergeWith({},before,copy(variables||{}),function(left,right){return Array.isArray(right)?right:undefined;}),option,before,"patch");};window.insertVariables=function(variables,option){option=optionOf(option);var before=window.getVariables(option);return saveVariableChange(window._.mergeWith({},copy(variables||{}),before,function(left,right){return Array.isArray(right)?right:undefined;}),option,before,"patch");};window.updateVariablesWith=async function(updater,option){if(typeof updater!=="function")throw new TypeError("变量更新器必须是函数");option=optionOf(option);var before=window.getVariables(option),draft=copy(before),next=await updater(draft);return await saveVariableChange(next===undefined?draft:next,option,before,"patch");};window.setChatMessages=async function(patches){var plain=copy(patches||[]);localSetMessages(plain);var result=await call("updateTavernHelperMessages",{messages:plain});return result;};window.retrieveDisplayedMessage=function(messageId){var nodes=[];if(' + JSON.stringify(input.trustedCardMode === true) + '&&typeof parent.__dshTavernRetrieveDisplayedMessage==="function")nodes=Array.from(parent.__dshTavernRetrieveDisplayedMessage(window,Number(messageId)));return nodes.length?window.jQuery(nodes):normalizeId(messageId)===currentId()?window.jQuery(document.body):window.jQuery();};window.toastr={success:function(message){console.info(String(message));},info:function(message){console.info(String(message));},warning:function(message){console.warn(String(message));},error:function(message){console.error(String(message));}};window.eventOn=function(name,handler){(listeners[name]||(listeners[name]=new Set())).add(handler);return handler;};window.eventOff=function(name,handler){if(listeners[name])listeners[name].delete(handler);};window.eventEmit=async function(name){var args=Array.prototype.slice.call(arguments,1),items=listeners[name]?Array.from(listeners[name]):[];for(var i=0;i<items.length;i+=1)await items[i].apply(null,args);};window.tavern_events={MESSAGE_SENT:"MESSAGE_SENT",MESSAGE_RECEIVED:"MESSAGE_RECEIVED",MESSAGE_UPDATED:"MESSAGE_UPDATED",MESSAGE_SWIPED:"MESSAGE_SWIPED",MESSAGE_DELETED:"MESSAGE_DELETED",MESSAGE_EDITED:"MESSAGE_EDITED"};if(state.mvuEnabled!==false)window.Mvu={events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update"},getMvuData:function(option){return window.getVariables(option);},replaceMvuData:async function(value,option){await window.updateVariablesWith(function(){return value;},option);return copy(value);},parseMessage:async function(){throw new Error("当前兼容层尚未开放 iframe 内手动 MVU 重算");}};function mvuOpeningReady(){return mvuOpeningData(state);}function announceMvuWait(delta){var before=mvuNotices;mvuNotices=Math.max(0,mvuNotices+delta);if((before>0)!==(mvuNotices>0))parent.postMessage({type:"dsh-tavern-mvu-opening-wait",token:token,waiting:mvuNotices>0},"*");}window.__dshTavernAnnounceMvuWait=function(waiting){announceMvuWait(waiting===true?1:-1);};function releaseMvuWaiters(){if(!mvuWaiters.length||!mvuOpeningReady())return;var waiting=mvuWaiters;mvuWaiters=[];waiting.forEach(function(resolve){resolve();});}window.waitGlobalInitialized=async function(name){if(name!=="Mvu")return window[name];if(!mvuOpeningReady()){announceMvuWait(1);try{await new Promise(function(resolve){mvuWaiters.push(resolve);});}finally{announceMvuWait(-1);}}return window.Mvu;};var ready=Promise.all([import("/api/dsh-tavern/vendor/runtime-assets/zod/index.mjs"),import("/api/dsh-tavern/vendor/runtime-assets/yaml/index.mjs")]).then(function(modules){window.z=modules[0];window.YAML=modules[1];return true;});window.__dshTavernHelperReady=ready;if(window.jQuery&&window.jQuery.fn&&window.jQuery.fn.load&&!window.jQuery.fn.__dshDeferred){var original=window.jQuery.fn.load;var deferred=function(){var self=this,args=arguments;ready.then(function(){original.apply(self,args);});return self;};deferred.__dshDeferred=true;window.jQuery.fn.load=deferred;}})();<\/script>' : '';
-			const interactiveHelperShim = input && input.helperContext ? '<script data-dsh-tavern-interactive-helper>(function(){var token=' + token + ',nextId=1,pending=Object.create(null);function copy(value){try{return structuredClone(value);}catch(e){return JSON.parse(JSON.stringify(value));}}function call(method,args){return window.__dshMessageCall(method,args);}var books=(' + createTavernWorldbookTransfer.toString() + ')({call:call});function payload(entries){if(!Array.isArray(entries))throw new TypeError("世界书条目必须是数组");return copy(entries).map(function(entry){delete entry.uid;return entry;});}async function fresh(name){var result=await books.read(String(name||""));return copy(result&&result.worldbook&&result.worldbook.entries||[]);}async function replace(name,entries,expectedEntries,receipt){var result=await books.writeEntries(String(name||""),copy(entries),copy(expectedEntries));return receipt?result:copy(result&&result.worldbook&&result.worldbook.entries||[]);}window.getWorldbook=async function(name){return await fresh(name);};window.updateWorldbookWith=async function(name,updater){if(typeof updater!=="function")throw new TypeError("世界书更新器必须是函数");var current=await fresh(name),draft=copy(current),next=await updater(draft);return await replace(name,next===undefined?draft:next,current);};window.createWorldbookEntries=async function(name,entries){var additions=payload(entries),current=await fresh(name),result=await replace(name,current.concat(additions),current,true),worldbook=copy(result.worldbook.entries||[]),created=new Set(result.createdUids||[]);return{worldbook:worldbook,new_entries:worldbook.filter(function(entry){return created.has(entry.uid);})};};window.deleteWorldbookEntries=async function(name,predicate){if(typeof predicate!=="function")throw new TypeError("世界书删除条件必须是函数");var deleted=[];var worldbook=await window.updateWorldbookWith(name,function(current){return current.filter(function(entry){if(!predicate(copy(entry)))return true;deleted.push(copy(entry));return false;});});return{worldbook:worldbook,deleted_entries:deleted};};window.generateRaw=function(config){return call("generateTavernHelperRaw",{config:copy(config)}).then(function(result){return result.text;});};window.createChatMessages=async function(messages,option){var result=await call("createTavernHelperMessages",{messages:copy(Array.isArray(messages)?messages:[]),option:copy(option&&typeof option==="object"?option:{})});if(result&&result.stale)throw new Error("聊天已变化，消息未创建");};(' + installTavernSlash.toString() + ')({window:window,call:call,syntax:(' + createTavernSlashSyntax.toString() + ')(),assertSlash:' + assertTavernFrameSlash.toString() + ',trusted:' + JSON.stringify(input.trustedCardMode === true) + '});var worldbook=' + JSON.stringify(input.helperContext.worldbook ? {name:input.helperContext.worldbook.name} : null).replace(/</g, '\\u003c') + ';window.getCharWorldbookNames=function(){return {primary:worldbook&&worldbook.name||null,additional:[]};};window.getWorldbookNames=function(){return worldbook&&worldbook.name?[worldbook.name]:[];};window.TavernHelper=window.TavernHelper||{};["getCurrentCharacterName","getVariables","replaceVariables","insertOrAssignVariables","insertVariables","updateVariablesWith","generateRaw","createChatMessages","getWorldbook","getCharWorldbookNames","getWorldbookNames","updateWorldbookWith","createWorldbookEntries","deleteWorldbookEntries"].forEach(function(name){Object.defineProperty(window.TavernHelper,name,{enumerable:true,configurable:true,get:function(){return window[name];},set:function(value){window[name]=value;}});});})();<\/script>' : '';
+			const helperShim = input && input.helperContext ? '<script data-dsh-tavern-helper>(function(){var token=' + token + ',state=' + helperContext + ',turn=' + helperTurn + ',nextId=1,pending=Object.create(null),listeners=Object.create(null),mvuWaiters=[],mvuNotices=0;var mvuOpeningData=' + tavernMvuOpeningReady.toString() + ';var applyContextUpdate=' + applyTavernHelperContextUpdate.toString() + ';window.__dshTavernArtifactOwner=token;if(window.Vue)Object.assign(window,window.Vue);window.errorCatched=function(factory){return function(){try{return factory.apply(this,arguments);}catch(error){console.error(error);return {};}};};function copy(value){try{return structuredClone(value);}catch(e){return JSON.parse(JSON.stringify(value));}}function lastId(){return Math.max(-1,(state.messages||[]).length-1);}function normalizeId(value){var id=Number(value);if(!Number.isFinite(id))id=lastId();if(id<0)id=(state.messages||[]).length+id;return Math.max(0,Math.min(lastId(),id));}function currentId(){var mapped=state.turnMessageIds&&state.turnMessageIds[String(turn)];return mapped===undefined?lastId():normalizeId(mapped);}function syncFrameName(){var id=currentId();window.name=id>=0?"TH-message--"+id+"--"+token:"";}function selectedVariables(id){var messages=state.messages||[],message=messages[(' + tavernHelperVariablesFloor.toString() + ')(messages,id)];return copy(message&&message.variables&&typeof message.variables==="object"?message.variables:{});}function messagesFor(target,options){var all=state.messages||[],items=[];if(target===undefined||target===null)items=[all[currentId()]];else if(typeof target==="string"&&target.indexOf("-")>=0){var value=target.replace(/{{\\s*lastMessageId\\s*}}/gi,String(lastId())),parts=value.split("-"),from=normalizeId(parts[0]),to=normalizeId(parts[1]);for(var i=Math.min(from,to);i<=Math.max(from,to);i+=1)items.push(all[i]);}else items=[all[normalizeId(target)]];items=items.filter(Boolean);if(options&&options.role&&options.role!=="all")items=items.filter(function(item){return item.role===options.role;});return copy(items);}function call(method,args){addEventListener("message",receiveHelper);return new Promise(function(resolve,reject){var requestId=String(nextId++);pending[requestId]={resolve:resolve,reject:reject};parent.postMessage({type:"dsh-tavern-helper-call",token:token,requestId:requestId,method:method,args:copy(args||{})},"*");});}window.__dshMessageCall=call;function optionOf(option){var value=option&&typeof option==="object"?copy(option):{type:"message"};if(!value.type)value.type="message";if(value.type==="message"){if(value.message_id===undefined||value.message_id===null)value.message_id=currentId();else if(value.message_id==="latest")value.message_id=lastId();else if(Number.isInteger(Number(value.message_id))&&Number(value.message_id)<0){var absolute=(state.messages||[]).length+Number(value.message_id);if(absolute>=0)value.message_id=absolute;}}return value;}function localReplace(variables,option){option=optionOf(option);if(option.type==="chat")state.chatVariables=copy(variables);else if(option.type==="character")state.characterVariables=copy(variables);else if(option.type==="global")state.globalVariables=copy(variables);else{var message=state.messages[normalizeId(option.message_id)];if(message){message.variables=copy(variables);if(Array.isArray(message.swipes_data))message.swipes_data[message.swipe_id||0]=copy(variables);}}}function localSetMessages(patches){(patches||[]).forEach(function(patch){var message=state.messages[normalizeId(patch.message_id)];if(!message)return;if(patch.swipe_id!==undefined){message.swipe_id=Math.max(0,Math.min((message.swipes||[]).length-1,Number(patch.swipe_id)||0));message.message=(message.swipes||[])[message.swipe_id]||message.message;}if(patch.message!==undefined){message.message=String(patch.message);if(Array.isArray(message.swipes))message.swipes[message.swipe_id||0]=message.message;}if(patch.data!==undefined){message.variables=copy(patch.data||{});if(Array.isArray(message.swipes_data))message.swipes_data[message.swipe_id||0]=copy(patch.data||{});}});}function helperContextIsCurrent(incoming){return !incoming||((!incoming.chatId||!state.chatId||incoming.chatId===state.chatId)&&Number(incoming.lifecycleRevision||0)>=Number(state.lifecycleRevision||0)&&(incoming.stateRevision===undefined||state.stateRevision===undefined||Number(incoming.stateRevision)>=Number(state.stateRevision)));}function receiveHelper(event){var data=event&&event.data;if(event.source!==parent||!data||data.token!==token)return;if(data.type==="dsh-tavern-helper-context-update"){var previous=copy(state),applied;try{applied=applyContextUpdate(state,data.update);}catch(error){parent.postMessage({type:"dsh-tavern-helper-context-request",token:token},"*");return;}state=applied.context;if(Number.isFinite(Number(applied.turn)))turn=Math.max(0,Number(applied.turn));syncFrameName();releaseMvuWaiters();Promise.resolve().then(async function(){var names=Array.isArray(applied.events)?applied.events:[];for(var index=0;index<names.length;index+=1){var name=names[index];if(window.Mvu&&name===window.Mvu.events.VARIABLE_UPDATE_ENDED)await window.eventEmit(name,selectedVariables(currentId()),previous);else await window.eventEmit(name,currentId());}}).catch(function(error){console.error(error);});return;}if(data.type!=="dsh-tavern-helper-response")return;var task=pending[data.requestId];if(!task)return;delete pending[data.requestId];if(data.ok){if(data.result&&data.result.context&&helperContextIsCurrent(data.result.context))state=data.result.context;syncFrameName();releaseMvuWaiters();task.resolve(data.result);}else task.reject(new Error(String(data.error||"Helper 调用失败")));}addEventListener("message",receiveHelper);syncFrameName();window.getCurrentMessageId=currentId;window.getLastMessageId=lastId;window.getChatMessages=messagesFor;window.getCurrentCharacterName=function(){return String(state.characterName||state.character&&state.character.name||"");};window.getVariables=function(option){option=optionOf(option);if(option.type==="chat")return copy(state.chatVariables||{});if(option.type==="character")return copy(state.characterVariables||{});if(option.type==="global")return copy(state.globalVariables||{});return selectedVariables(normalizeId(option.message_id));};function saveVariableChange(plain,option,before,mode){var row=option.type==="message"&&state.messages[normalizeId(option.message_id)],expected=row?copy(row.variables||{}):before,swipes=row&&Array.isArray(row.swipes_data)&&row.swipes_data[row.swipe_id||0]===undefined?row.swipes_data.slice():null;plain=copy(plain);localReplace(plain,option);var task=call("updateTavernHelperVariables",{option:option,variables:plain,expectedVariables:copy(expected),mutationMode:mode}).then(function(result){if(result&&result.stale)throw new Error("聊天已变化，变量未保存");var saved=result&&result.variables!==undefined?result.variables:plain;if(helperContextIsCurrent(result&&result.context))localReplace(saved,option);return copy(saved);}).catch(function(error){if((!row||state.messages[normalizeId(option.message_id)]===row)&&JSON.stringify(window.getVariables(option))===JSON.stringify(plain)){localReplace(expected,option);if(swipes)row.swipes_data=swipes;}throw error;});task.catch(function(error){console.error(error);});return task;}window.replaceVariables=function(variables,option){option=optionOf(option);return saveVariableChange(variables||{},option,window.getVariables(option),"replace");};window.insertOrAssignVariables=function(variables,option){option=optionOf(option);var before=window.getVariables(option);return saveVariableChange(window._.mergeWith({},before,copy(variables||{}),function(left,right){return Array.isArray(right)?right:undefined;}),option,before,"patch");};window.insertVariables=function(variables,option){option=optionOf(option);var before=window.getVariables(option);return saveVariableChange(window._.mergeWith({},copy(variables||{}),before,function(left,right){return Array.isArray(right)?right:undefined;}),option,before,"patch");};window.updateVariablesWith=async function(updater,option){if(typeof updater!=="function")throw new TypeError("变量更新器必须是函数");option=optionOf(option);var before=window.getVariables(option),draft=copy(before),next=await updater(draft);return await saveVariableChange(next===undefined?draft:next,option,before,"patch");};window.setChatMessages=async function(patches){var plain=copy(patches||[]);localSetMessages(plain);var result=await call("updateTavernHelperMessages",{messages:plain});return result;};window.retrieveDisplayedMessage=function(messageId){var nodes=[];if(' + JSON.stringify(input.trustedCardMode === true) + '&&typeof parent.__dshTavernRetrieveDisplayedMessage==="function")nodes=Array.from(parent.__dshTavernRetrieveDisplayedMessage(window,Number(messageId)));return nodes.length?window.jQuery(nodes):normalizeId(messageId)===currentId()?window.jQuery(document.body):window.jQuery();};window.toastr={success:function(message){console.info(String(message));},info:function(message){console.info(String(message));},warning:function(message){console.warn(String(message));},error:function(message){console.error(String(message));}};window.eventOn=function(name,handler){(listeners[name]||(listeners[name]=new Set())).add(handler);return handler;};window.eventOff=function(name,handler){if(listeners[name])listeners[name].delete(handler);};window.eventEmit=async function(name){var args=Array.prototype.slice.call(arguments,1),items=listeners[name]?Array.from(listeners[name]):[];for(var i=0;i<items.length;i+=1)await items[i].apply(null,args);};window.tavern_events={MESSAGE_SENT:"MESSAGE_SENT",MESSAGE_RECEIVED:"MESSAGE_RECEIVED",MESSAGE_UPDATED:"MESSAGE_UPDATED",MESSAGE_SWIPED:"MESSAGE_SWIPED",MESSAGE_DELETED:"MESSAGE_DELETED",MESSAGE_EDITED:"MESSAGE_EDITED"};if(state.mvuEnabled!==false)window.Mvu={events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update"},getMvuData:function(option){return window.getVariables(option);},replaceMvuData:async function(value,option){await window.updateVariablesWith(function(){return value;},option);return copy(value);},parseMessage:async function(){throw new Error("当前兼容层尚未开放 iframe 内手动 MVU 重算");}};function mvuOpeningReady(){return mvuOpeningData(state);}function announceMvuWait(delta){var before=mvuNotices;mvuNotices=Math.max(0,mvuNotices+delta);if((before>0)!==(mvuNotices>0))parent.postMessage({type:"dsh-tavern-mvu-opening-wait",token:token,waiting:mvuNotices>0},"*");}window.__dshTavernAnnounceMvuWait=function(waiting){announceMvuWait(waiting===true?1:-1);};function releaseMvuWaiters(){if(!mvuWaiters.length||!mvuOpeningReady())return;var waiting=mvuWaiters;mvuWaiters=[];waiting.forEach(function(resolve){resolve();});}window.waitGlobalInitialized=async function(name){if(name!=="Mvu")return window[name];if(!mvuOpeningReady()){announceMvuWait(1);try{await new Promise(function(resolve){mvuWaiters.push(resolve);});}finally{announceMvuWait(-1);}}return window.Mvu;};var ready=Promise.all([import("/api/dsh-tavern/vendor/runtime-assets/zod/index.mjs"),import("/api/dsh-tavern/vendor/runtime-assets/yaml/index.mjs")]).then(function(modules){window.z=modules[0];window.YAML=modules[1];return true;});window.__dshTavernHelperReady=ready;if(window.jQuery&&window.jQuery.fn&&window.jQuery.fn.load&&!window.jQuery.fn.__dshDeferred){var original=window.jQuery.fn.load;var deferred=function(){var self=this,args=arguments;ready.then(function(){original.apply(self,args);});return self;};deferred.__dshDeferred=true;window.jQuery.fn.load=deferred;}})();<\/script>' : '';
+			const interactiveHelperShim = input && input.helperContext ? '<script data-dsh-tavern-interactive-helper>(function(){var token=' + token + ',nextId=1,pending=Object.create(null);function copy(value){try{return structuredClone(value);}catch(e){return JSON.parse(JSON.stringify(value));}}function call(method,args){return window.__dshMessageCall(method,args);}var books=(' + createTavernWorldbookTransfer.toString() + ')({call:call});function payload(entries){if(!Array.isArray(entries))throw new TypeError("世界书条目必须是数组");return copy(entries).map(function(entry){delete entry.uid;return entry;});}async function fresh(name){var result=await books.read(String(name||""));return copy(result&&result.worldbook&&result.worldbook.entries||[]);}async function replace(name,entries,expectedEntries,receipt){var result=await books.writeEntries(String(name||""),copy(entries),copy(expectedEntries));return receipt?result:copy(result&&result.worldbook&&result.worldbook.entries||[]);}window.getWorldbook=async function(name){return await fresh(name);};window.updateWorldbookWith=async function(name,updater){if(typeof updater!=="function")throw new TypeError("世界书更新器必须是函数");var current=await fresh(name),draft=copy(current),next=await updater(draft);return await replace(name,next===undefined?draft:next,current);};window.createWorldbookEntries=async function(name,entries){var additions=payload(entries),current=await fresh(name),result=await replace(name,current.concat(additions),current,true),worldbook=copy(result.worldbook.entries||[]),created=new Set(result.createdUids||[]);return{worldbook:worldbook,new_entries:worldbook.filter(function(entry){return created.has(entry.uid);})};};window.deleteWorldbookEntries=async function(name,predicate){if(typeof predicate!=="function")throw new TypeError("世界书删除条件必须是函数");var deleted=[];var worldbook=await window.updateWorldbookWith(name,function(current){return current.filter(function(entry){if(!predicate(copy(entry)))return true;deleted.push(copy(entry));return false;});});return{worldbook:worldbook,deleted_entries:deleted};};window.generateRaw=function(config){return call("generateTavernHelperRaw",{config:copy(config)}).then(function(result){return result.text;});};window.createChatMessages=async function(messages,option){var result=await call("createTavernHelperMessages",{messages:copy(Array.isArray(messages)?messages:[]),option:copy(option&&typeof option==="object"?option:{})});if(result&&result.stale)throw new Error("聊天已变化，消息未创建");};(' + orderTavernMessageFloorWrites.toString() + ')(window);(' + installTavernSlash.toString() + ')({window:window,call:call,syntax:(' + createTavernSlashSyntax.toString() + ')(),assertSlash:' + assertTavernFrameSlash.toString() + ',trusted:' + JSON.stringify(input.trustedCardMode === true) + '});var worldbook=' + JSON.stringify(input.helperContext.worldbook ? {name:input.helperContext.worldbook.name} : null).replace(/</g, '\\u003c') + ';window.getCharWorldbookNames=function(){return {primary:worldbook&&worldbook.name||null,additional:[]};};window.getWorldbookNames=function(){return worldbook&&worldbook.name?[worldbook.name]:[];};window.TavernHelper=window.TavernHelper||{};["getCurrentCharacterName","getVariables","replaceVariables","insertOrAssignVariables","insertVariables","updateVariablesWith","generateRaw","createChatMessages","getWorldbook","getCharWorldbookNames","getWorldbookNames","updateWorldbookWith","createWorldbookEntries","deleteWorldbookEntries"].forEach(function(name){Object.defineProperty(window.TavernHelper,name,{enumerable:true,configurable:true,get:function(){return window[name];},set:function(value){window[name]=value;}});});})();<\/script>' : '';
 			const mvuViewObservationShim = input && input.helperContext && input.observeMvuView !== false ? '<script data-dsh-tavern-mvu-view-observer>(function(){var token=' + token + ',reported=false;function report(){if(reported)return;reported=true;window.__dshTavernMvuViewUsed=true;parent.postMessage({type:"dsh-tavern-mvu-view-used",token:token,mvuViewUsed:true},"*");}var getMvuData=window.Mvu&&window.Mvu.getMvuData;if(typeof getMvuData==="function")window.Mvu.getMvuData=function(){report();return getMvuData.apply(window.Mvu,arguments);};var getVariables=window.getVariables;if(typeof getVariables==="function")window.getVariables=function(){report();return getVariables.apply(window,arguments);};})();<\/script>' : '';
 			const runtimeReporter = input && input.runtimeReporting === false ? '' : '<script data-dsh-tavern-frame>(function(){var token=' + token + ';var captureDom=' + JSON.stringify(!(input && input.persistent === true)) + ';var logs=[],network=[],errors=[],timer=0;function trim(list){if(list.length>100)list.splice(0,list.length-100);}function value(input,depth){if(depth>3)return "[深度已截断]";if(input===null||input===undefined||typeof input==="boolean"||typeof input==="number"||typeof input==="string")return typeof input==="string"&&input.length>4000?input.slice(0,4000)+"…[已截断]":input;try{if(input instanceof Error)return {name:String(input.name),message:String(input.message).slice(0,4000),stack:String(input.stack||"").slice(0,4000)};if(Array.isArray(input))return input.slice(0,30).map(function(item){return value(item,depth+1);});if(typeof input==="object"){var out={};Object.keys(input).slice(0,30).forEach(function(key){out[key]=value(input[key],depth+1);});return out;}}catch(e){}return String(input);}function cleanUrl(input){try{var parsed=new URL(String(input),location.href);return parsed.protocol+"//"+parsed.host+parsed.pathname;}catch(e){return String(input||"").split(/[?#]/)[0].slice(0,1000);}}function send(){timer=0;var dom="";try{if(captureDom&&document.body){var copy=document.body.cloneNode(true);Array.prototype.forEach.call(copy.querySelectorAll("script[data-dsh-tavern-frame],script[data-dsh-tavern-storage],script[data-dsh-tavern-layout]"),function(node){node.remove();});dom=copy.innerHTML;}}catch(e){}if(dom.length>100000)dom=dom.slice(0,100000)+"<!-- 已截断 -->";parent.postMessage({type:"dsh-tavern-frame-runtime",token:token,runtime:{capturedAt:Date.now(),dom:dom,console:logs.slice(),network:network.slice(),errors:errors.slice()}} ,"*");}function schedule(){if(timer)return;timer=setTimeout(send,350);}["log","info","warn","error"].forEach(function(level){var original=console[level];console[level]=function(){logs.push({at:Date.now(),level:level,args:Array.prototype.map.call(arguments,function(item){return value(item,0);})});trim(logs);schedule();return original&&original.apply(console,arguments);};});addEventListener("error",function(event){var target=event.target;if(target&&target!==window){errors.push({at:Date.now(),kind:"resource",tag:String(target.tagName||""),url:cleanUrl(target.src||target.href||"")});}else errors.push({at:Date.now(),kind:"error",message:String(event.message||""),source:cleanUrl(event.filename||""),line:Number(event.lineno)||0,column:Number(event.colno)||0});trim(errors);schedule();},true);addEventListener("unhandledrejection",function(event){errors.push({at:Date.now(),kind:"unhandledrejection",message:String(event.reason&&event.reason.message||event.reason||"")});trim(errors);schedule();});if(typeof window.fetch==="function"){var nativeFetch=window.fetch;window.fetch=function(input,init){var started=Date.now(),method=String(init&&init.method||"GET").toUpperCase(),url=cleanUrl(input&&input.url||input);return nativeFetch.apply(this,arguments).then(function(response){network.push({at:started,kind:"fetch",method:method,url:url,status:Number(response.status)||0,durationMs:Date.now()-started});trim(network);if(!response.ok)schedule();return response;},function(error){network.push({at:started,kind:"fetch",method:method,url:url,failed:true,durationMs:Date.now()-started,error:String(error&&error.message||error)});trim(network);schedule();throw error;});};}if(typeof XMLHttpRequest==="function"){var nativeOpen=XMLHttpRequest.prototype.open,nativeSend=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(method,url){this.__dshRequest={started:0,method:String(method||"GET").toUpperCase(),url:cleanUrl(url)};return nativeOpen.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){var request=this.__dshRequest||{method:"GET",url:""};request.started=Date.now();this.addEventListener("loadend",function(){network.push({at:request.started,kind:"xhr",method:request.method,url:request.url,status:Number(this.status)||0,durationMs:Date.now()-request.started});trim(network);if(Number(this.status)>=400)schedule();});return nativeSend.apply(this,arguments);};}addEventListener("load",schedule);schedule();})();<\/script>';
 			const reporter = '<script data-dsh-tavern-frame>(' + installTavernFrameMeasurement.toString() + ')(' + token + ',' + tavernFrameOverlayOpen.toString() + ');<\/script>';
@@ -1949,114 +1953,8 @@ window.__ModuleLoader__.load({
 			return result;
 		}
 
-		function createTavernHelperTransport(options) {
-			const { parent, token, copy, identity, onContext, onEvent } = options;
-			let nextId = 1;
-			let contextSequence = 0, awaitingContext = false, unloading = false;
-			const contextEvents = [];
-			const pending = Object.create(null);
-            const eventReceipts = new Map();
-			function post(message) { parent.postMessage(Object.assign({}, message, { token: token }), "*"); }
-			function request(method, args, identityOverride, trackReceipt = true) {
-				// A card may replace its document; DOM listeners must be restored before RPC.
-				options.listen(receive);
-				const owner = Object.assign({}, identity(), identityOverride || {});
-                if(unloading&&options.allowUnloadDrain?.()!==true)return Promise.reject(new Error("脚本窗口正在关闭，未接纳新的工作"));
-                const promise = new Promise(function (resolve, reject) {
-					const requestId = String(nextId++);
-					pending[requestId] = { resolve: resolve, reject: reject, method: method, owner: owner };
-					post(Object.assign({ type: "dsh-tavern-helper-call", requestId: requestId, method: method, args: copy(args || {}) }, owner));
-				});
-                if (owner.eventId && trackReceipt) {
-                    let receipts = eventReceipts.get(owner.eventId);
-                    if (!receipts) eventReceipts.set(owner.eventId, receipts = new Set());
-                    // Observe rejections immediately even when a legacy callback omits await.
-                    // A call a background runtime skipped as page-only wrote nothing (R8 Z61).
-                    // An explicit owner (identityOverride.eventId) is a binding, not a guess.
-                    const origin = options.writer && !(identityOverride && identityOverride.eventId) ? options.writer() : null;
-                    const receipt = promise.then(() => null, error => {
-                        if (error && error.dshForegroundOnly === true) return null;
-                        if (origin && !origin.verified && options.recordUnverifiedWrite) options.recordUnverifiedWrite(owner.eventId, owner.scriptId, "「" + method + "」不是在本事件回调的同步段内发出的（可能在 await 之后，或来自按钮、定时器），其失败按现有规则仍计入本事件：" + String(error && error.message || error).slice(0, 300));
-                        return error;
-                    });
-                    receipts.add(receipt);
-                }
-                return promise;
-			}
-            function trackTask(promise, owner) {
-                if (owner?.eventId) {
-                    let receipts=eventReceipts.get(owner.eventId);
-                    if(!receipts)eventReceipts.set(owner.eventId,receipts=new Set());
-                    receipts.add(promise.then(()=>null,error=>error));
-                }
-                return promise;
-            }
-            async function drainEvent(eventId) {
-                const receipts = eventReceipts.get(eventId);
-                if (!receipts) return;
-                let failure;
-                try {
-                    while (true) {
-                        const batch = [...receipts];
-                        for (const item of batch) receipts.delete(item);
-                        const errors = await Promise.all(batch);
-                        failure ||= errors.find(Boolean);
-                        // A completed body reader queues its caller's Promise
-                        // continuation. Let that microtask checkpoint finish so
-                        // its Helper writes can join this same event ledger.
-                        // This is a task boundary, not a millisecond grace period.
-                        await new Promise(resolve => {
-                            const channel = new MessageChannel();
-                            channel.port1.onmessage = () => { channel.port1.close();channel.port2.close();resolve(); };
-                            channel.port2.postMessage(null);
-                        });
-                        if (!receipts.size) break;
-                    }
-                    if (failure) throw failure;
-                } finally { eventReceipts.delete(eventId); }
-            }
-			function receive(event) {
-				const data = event && event.data;
-				if (event.source !== parent || !data || data.token !== token) return;
-				if (data.type === "dsh-tavern-helper-context") {
-					const update = data.contextUpdate;
-					if (!update) { onContext({ context: data.context || {} }); return; }
-					if (update.version !== 1 || !Number.isSafeInteger(update.sequence) || update.sequence < 1) {
-						if (!awaitingContext) post({ type: "dsh-tavern-helper-context-resync" });
-						awaitingContext = true; return;
-					}
-					if (update.sequence <= contextSequence) return;
-					if (update.kind !== "snapshot" && (awaitingContext || update.baseSequence !== contextSequence)) {
-						if (!awaitingContext) post({ type: "dsh-tavern-helper-context-resync" });
-						awaitingContext = true; return;
-					}
-					onContext({ contextUpdate: update }); contextSequence = update.sequence; awaitingContext = false;
-					while (contextEvents.length) onEvent(contextEvents.shift());
-					return;
-				}
-				if (data.type === "dsh-tavern-helper-event") {
-					if (!awaitingContext) onEvent(data);
-					else if (contextEvents.length < 64) contextEvents.push(data);
-					else post({ type: "dsh-tavern-helper-event-complete", eventId: data.eventId, error: "脚本上下文同步积压，请重试", args: [] });
-					return;
-				}
-				if (data.type !== "dsh-tavern-helper-response") return;
-				const task = pending[data.requestId];
-				if (!task) return;
-				delete pending[data.requestId];
-				if (data.ok) { onContext(data.result || {}, task.method); task.resolve(data.result); }
-				else {
-					const error = new Error(String(data.error || "Helper 调用失败"));
-					error.dshTavernScriptId = task.owner.scriptId;
-					error.dshTavernEventId = task.owner.eventId;
-					error.dshTavernMethod = task.method;
-					if (data.foregroundOnly === true) error.dshForegroundOnly = true;
-					task.reject(error);
-				}
-			}
-			options.listen(receive);
-			return Object.freeze({ request: request, post: post, drainEvent: drainEvent, trackTask:trackTask, freezeForUnload:()=>{unloading=true;},isIdle:()=>!awaitingContext&&!contextEvents.length&&!Object.keys(pending).length&&!eventReceipts.size });
-		}
+		// @include modules/helper-writer-context.js
+		// @include modules/helper-frame-transport.js
 
 		function createTavernHelperEventBus(options) {
 			const { currentScript, withScript, reportSubscriptions, post } = options;
@@ -2090,19 +1988,22 @@ window.__ModuleLoader__.load({
                 Object.defineProperty(payload,"prompt",{configurable:true,enumerable:true,get(){return this.chat},set(value){this.chat=value}});
                 if(payload.dryRun===undefined)payload.dryRun=args[1]===true;
             }
-			async function invokeEventEntry(name, entry, args) {
+			async function invokeEventEntry(name, entry, args, hostEventId) {
 				if (!listeners[name] || !listeners[name].has(entry)) return;
 				// Remove before calling so recursive emits cannot invoke a once-listener twice.
 				if (entry.once) removeEventEntry(name, entry);
-				const pending = withScript(entry.scriptId, function () { return entry.handler.apply(null, args); });
+				const pending = withScript(entry.scriptId, function () { return entry.handler.apply(null, args); }, hostEventId);
                 return name === "mag_variable_initialized" && options.initializationTiming
                     ? await options.initializationTiming.wait("variable-initialized", pending, entry.scriptId) : await pending;
+			}
+			async function emitLocal(name, args) {
+				const items = Array.from(listeners[name] || []);
+				for (const entry of items) await invokeEventEntry(name, entry, args);
 			}
 			async function eventEmit(name) {
 				name = eventName(name);
 				const args = Array.prototype.slice.call(arguments, 1);
                 normalizeEventPayload(name,args);
-				const items = listeners[name] ? Array.from(listeners[name]) : [];
 				// mvu_zod gates validation details on the official panel's checkbox.
 				// Our executor has no visible panel: capture those errors for the receipt
 				// without changing stored settings, commands, or validation behavior.
@@ -2113,7 +2014,7 @@ window.__ModuleLoader__.load({
 						if (notification) { previous = notification.checked; notification.checked = true; }
 					} catch (_) { notification = null; }
 				}
-				try { for (const entry of items) await invokeEventEntry(name, entry, args); }
+				try { await emitLocal(name, args); }
 				finally { try { if (notification) notification.checked = previous; } catch (_) {} }
 				if (options.relay) {
 					const result = await options.relay(name, args);
@@ -2137,7 +2038,7 @@ window.__ModuleLoader__.load({
 				for (const entry of items) {
                     if(excludedScriptIds.includes(entry.scriptId)||(Array.isArray(onlyScriptIds)&&!onlyScriptIds.includes(entry.scriptId)))continue;
 					post({ type: "dsh-tavern-helper-event-progress", eventId: eventId, scriptId: entry.scriptId, phase: "started" });
-					try { await invokeEventEntry(name, entry, args); }
+					try { await invokeEventEntry(name, entry, args, eventId); }
 					catch (error) {
 						if (error && typeof error === "object") error.dshTavernScriptId = entry.scriptId;
 						post({ type: "dsh-tavern-helper-event-progress", eventId: eventId, scriptId: entry.scriptId, phase: "failed" });
@@ -2165,6 +2066,8 @@ window.__ModuleLoader__.load({
                 clearListener: handler => clear((_event,entry) => entry.handler === handler),
                 clearAll: () => clear(() => true),
                 listen: listen, off: off, emit: eventEmit, emitHost: emitHostEvent,
+                hasLocal: name => Boolean(listeners[eventName(name)]?.size),
+                emitLocal: name => emitLocal(eventName(name), []),
 				names: function () { return Object.keys(listeners).filter(function (name) { return listeners[name] && listeners[name].size > 0; }); },
 				subscriptionsFor: function (scriptId) { return Object.keys(listeners).filter(function (name) { return listeners[name] && Array.from(listeners[name]).some(function (entry) { return entry.scriptId === scriptId; }); }); }
 			});
@@ -2529,6 +2432,7 @@ window.__ModuleLoader__.load({
 					const character = context().character;
 					if (character && typeof character === "object") {
 						const avatar = character.avatar || String(character.path || "");
+						if(context().characterRegexesEnabled===false)return allowed.filter(name=>name!==avatar);
 						if (!allowed.includes(avatar)) allowed.push(avatar);
 					}
 					return allowed;
@@ -2583,6 +2487,31 @@ window.__ModuleLoader__.load({
 					} else Object.defineProperty(target, key, { value: copy(value), enumerable: true, configurable: true, writable: true });
 				}
 			}
+			let settingsNotice = null, settingsNoticeTimer = null;
+			function requestSettingsSave(debounced) {
+				// ST's DEFAULT_SAVE_EDIT_TIMEOUT is 1000 ms. Keep disk writes immediate
+				// for unload safety and coalesce only their debounced completion event.
+				settingsNotice = { due: Date.now() + (debounced ? 1000 : 0) };
+				if (settingsNoticeTimer !== null) window.clearTimeout(settingsNoticeTimer);
+				settingsNoticeTimer = null;
+				return saveExtensionSettings();
+			}
+			function notifySavedSettings() {
+				const notice = settingsNotice;
+				if (!notice || settingsPending || settingsFailed || settingsNoticeTimer !== null) return;
+				if (!options.localEvents.hasLocal('SETTINGS_UPDATED')) { settingsNotice = null; return; }
+				function dispatch() {
+					settingsNoticeTimer = null;
+					if (settingsNotice !== notice || settingsPending || settingsFailed || !settingsArePersisted()) return;
+					settingsNotice = null;
+					// This receipt covers only the settings in this frame. A different
+					// frame can still have an outstanding or rejected write to its own view.
+					options.localEvents.emitLocal('SETTINGS_UPDATED').catch(error => console.error(error));
+				}
+				const remaining = notice.due - Date.now();
+				if (remaining > 0) settingsNoticeTimer = window.setTimeout(dispatch, remaining);
+				else dispatch();
+			}
 			function saveExtensionSettings(retryCall = call) {
 				// Serialize calls without an unload-sensitive debounce timer. Capture at execution
 				// time so a burst of legacy fire-and-forget calls saves the newest edits.
@@ -2609,7 +2538,7 @@ window.__ModuleLoader__.load({
                     window.__dshOriginalDatabaseCatalogChanged?.();
 					return copy(remote);
 				});
-				const tracked=task.then(function(result){settingsPending--;settingsFailed=false;reportSaveState();return result;},function(error){settingsPending--;settingsFailed=true;reportSaveState();throw error;});
+				const tracked=task.then(function(result){settingsPending--;settingsFailed=false;reportSaveState();notifySavedSettings();return result;},function(error){settingsPending--;settingsFailed=true;reportSaveState();throw error;});
 				settingsTail = tracked;
 				tracked.catch(function (error) { console.error(error); });
 				return tracked;
@@ -2617,7 +2546,8 @@ window.__ModuleLoader__.load({
 			// Both entry points reference the same functions; plugin wrappers stay visible to each other.
 			const helper = {};
 			const helperNames = ["triggerSlash","getIframeName","getMessageId","reloadIframe","errorCatched","formatAsDisplayedMessage","formatAsTavernRegexedString","isCharacterTavernRegexesEnabled","registerMacroLike","unregisterMacroLike","isPresetSystemPrompt","isPresetPlaceholderPrompt","isPresetNormalPrompt","getGlobalWorldbookNames","rebindGlobalWorldbooks","rebindCharWorldbooks","getChatWorldbookName","rebindChatWorldbook","getOrCreateChatWorldbook","createWorldbook","createOrReplaceWorldbook","deleteWorldbook","deleteLorebook","createLorebook","setCurrentCharLorebooks","getChatLorebook","setChatLorebook","getOrCreateChatLorebook","replaceLorebookEntries","updateLorebookEntriesWith","generate", "stopGenerationById", "stopAllGeneration", "getModelList", "getProxyPresetNames", "getScriptTrees", "replaceScriptTrees", "updateScriptTreesWith", "getAllEnabledScriptButtons", "generateRaw", "injectPrompts", "uninjectPrompts", "getScriptId", "getScriptName", "getScriptInfo", "replaceScriptInfo", "getScriptButtons", "replaceScriptButtons", "updateScriptButtonsWith", "appendInexistentScriptButtons", "getButtonEvent", "getCharData", "getCurrentCharacterName", "getCurrentMessageId", "getLastMessageId", "getChatMessages", "setChatMessages", "createChatMessages", "deleteChatMessages", "rotateChatMessages", "getVariables", "getAllVariables", "replaceVariables", "insertOrAssignVariables", "insertVariables", "updateVariablesWith", "deleteVariable", "getTavernRegexes", "replaceTavernRegexes", "updateTavernRegexesWith", "importRawTavernRegex", "replaceWorldbook", "createWorldbookEntries", "deleteWorldbookEntries", "setLorebookEntries", "createLorebookEntries", "deleteLorebookEntries", "getLorebooks", "getWorldbookNames", "getCharWorldbookNames", "getWorldbook", "getLorebookEntries", "getCharLorebooks", "getCurrentCharPrimaryLorebook", "getLorebookSettings", "setLorebookSettings", "updateWorldbookWith", "getTavernHelperVersion", "substitudeMacros"];
-				helperNames.push('retrieveDisplayedMessage','getPreset','getPresetNames','getLoadedPresetName','replacePreset','updatePresetWith','createOrReplacePreset','loadPreset');
+				helperNames.push('getTavernVersion','placeholder_prompt_default_order','builtin_prompt_default_order','getCurrentCharacterId','getTavernFile','uploadTavernFile','deleteTavernFile');
+			helperNames.push('isInstalledExtension','retrieveDisplayedMessage','getPreset','getPresetNames','getLoadedPresetName','replacePreset','updatePresetWith','createOrReplacePreset','loadPreset');
 			helperNames.push('getAudioList','getAudioSettings','getCurrentAudio','playAudio','pauseAudio','replaceAudioList','appendAudioList','setAudioSettings');
 			for (const name of new Set(helperNames.concat(['iframe_events','tavern_events']))) Object.defineProperty(helper, name, { enumerable: true, configurable: true, get: function () { return window[name]; }, set: function (value) { window[name] = value; } });
 			window.TavernHelper = helper;
@@ -2728,8 +2658,8 @@ window.__ModuleLoader__.load({
 				saveMetadata: chatData.save,
 				saveMetadataDebounced: chatData.save,
 				updateChatMetadata: chatData.updateMetadata,
-				saveSettings: () => saveExtensionSettings(),
-                saveSettingsDebounced: () => saveExtensionSettings(),
+				saveSettings: () => requestSettingsSave(false),
+                saveSettingsDebounced: () => requestSettingsSave(true),
 				// ST answers from the device class; scripts use it to pick a layout. (upstream cce921e1)
 				isMobile: function () {
 					try { return /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || window.matchMedia("(pointer: coarse) and (max-width: 1000px)").matches; }
@@ -2867,7 +2797,7 @@ window.__ModuleLoader__.load({
 			let activeHostEventId = "", activeHostEventName = "", activeMvuMessage = null;
             let completedMvuWriter = null;
             const unloadFetch=metadata.spUnload&&typeof window.fetch==="function"?window.fetch.bind(window):null;
-			let synchronousScriptId = "";
+
 			let hostEventTail = Promise.resolve();
 			let facade, databaseBridge, scriptLibraryBridge, scriptStorageBridge, audioBridge,presetBridge,nativePresetBridge;
             function helperContextIsCurrent(incoming) {
@@ -2875,15 +2805,16 @@ window.__ModuleLoader__.load({
                     && Number(incoming.lifecycleRevision || 0) >= Number(state.lifecycleRevision || 0)
                     && (incoming.stateRevision === undefined || state.stateRevision === undefined || Number(incoming.stateRevision) >= Number(state.stateRevision)));
             }
-            // R8 Z59, first step (record only): a write is charged to whichever event is
-            // active when it is issued. Only one made inside an event callback's
-            // synchronous segment is verifiably that callback's; after an await, or from
-            // a button or timer, the charge is a guess. Such a failure is reported here
-            // and still fails the event exactly as before.
-            function writerOrigin() { return { eventId: activeHostEventId, verified: Boolean(activeHostEventId && synchronousScriptId) }; }
+            const liveWriterEvents = new Set();
+            const writers = modules.createWriterContext(window, () => Number(state.lifecycleRevision) || 0,
+                stack => { const id = errorScriptId({stack}); return scriptsById[id] ? id : ""; }, eventId => liveWriterEvents.has(eventId));
+            function writerOrigin() {
+                const owner = writers.current();
+                return owner ? { ...owner, verified: true } : { eventId: activeHostEventId, verified: false };
+            }
             function recordUnverifiedWrite(eventId, scriptId, message) { parent.postMessage({ type: "dsh-tavern-helper-diagnostic", token: token, level: "warn", eventId: eventId, scriptId: scriptId, message: "写入归属无法核验（R8 Z59，只记录）：" + message }, "*"); }
 			const transport = modules.createTransport({ allowUnloadDrain:()=>activeHostEventName==="DSH_SP_DRAIN",parent: parent, token: token, copy: copy, writer: writerOrigin, recordUnverifiedWrite: recordUnverifiedWrite,
-				identity: function () { return { eventId: activeHostEventId, scriptId: currentScript().id, lifecycleRevision: Number(state.lifecycleRevision) || 0 }; },
+				identity: function () { return writers.current() || { eventId: activeHostEventId, scriptId: currentScript().id, lifecycleRevision: Number(state.lifecycleRevision) || 0 }; },
 				listen: function (receive) { addEventListener("message", receive); },
 				onContext: function (result, method) {
 					if (result.contextUpdate) state = modules.applyContextUpdate(state, result.contextUpdate);
@@ -2916,7 +2847,7 @@ window.__ModuleLoader__.load({
                         // and other extensions retain their existing event synchronization.
                         const lockEventBody=window.__dshOriginalExtensionState?.id!=="sp-database"||metadata.background===true&&metadata.persistentOwner!==true||data.name==="CHAT_CHANGED"||data.name==="DSH_SP_DRAIN";
                         if(eventBody&&lockEventBody)eventBody.inert=true;
-						activeHostEventId = String(data.eventId || "");activeHostEventName=String(data.name||"");
+						activeHostEventId = String(data.eventId || "");liveWriterEvents.add(activeHostEventId);activeHostEventName=String(data.name||"");
                         activeMvuMessage=data.mvuMessage || null;
                         const mvuWriter = activeMvuMessage && activeHostEventId.startsWith("mvu:") && data.onlyScriptIds?.length === 1
                             ? { eventId: activeHostEventId, scriptId: data.onlyScriptIds[0], lifecycleRevision: Number(state.lifecycleRevision) || 0 } : null;
@@ -2979,7 +2910,7 @@ window.__ModuleLoader__.load({
                             }
                             catch(error) { if(!finishOriginalHydration||!originalHydrationError)throw error;console.error(error); }
                             finally { if (mvuWriter) completedMvuWriter = mvuWriter;
-                                activeHostEventId = previousEventId;activeHostEventName=previousEventName;activeMvuMessage=previousMvuMessage; if(eventBody&&lockEventBody)eventBody.inert=previousInert; }
+                                liveWriterEvents.delete(String(data.eventId || ""));activeHostEventId = previousEventId;activeHostEventName=previousEventName;activeMvuMessage=previousMvuMessage; if(eventBody&&lockEventBody)eventBody.inert=previousInert; }
                         }
 					};
 					// A listener may await a different event emitted by a companion. Only
@@ -3001,7 +2932,7 @@ window.__ModuleLoader__.load({
                 // because its handler returned or the committed opening context was refreshed.
                 const storyWrite = method === "updateTavernHelperMessages" || method === "updateTavernHelperVariables" &&
                     (!args?.option?.type || ["message", "chat"].includes(args.option.type));
-                const late = !owner && !activeHostEventId && storyWrite && completedMvuWriter?.scriptId === currentScript().id;
+                const late = !owner && !writerOrigin().eventId && storyWrite && completedMvuWriter?.scriptId === currentScript().id;
                 const pending = transport.request(method, args, late ? completedMvuWriter : owner, !late);
                 return stage ? initializationTiming.wait(stage, pending, currentScript().id) : pending;
             };
@@ -3064,18 +2995,18 @@ window.__ModuleLoader__.load({
 				try { return structuredClone(value); }
 				catch (_) { return value === undefined ? undefined : JSON.parse(JSON.stringify(value)); }
 			}
-			function currentScript() { const sourceOwner = synchronousScriptId || errorScriptId(new Error()); return scriptsById[sourceOwner] || scriptsById[currentScriptId] || scriptList[0] || { id: "", name: "", info: "", buttons: [] }; }
-			async function withScript(scriptId, factory) {
-				const previous = currentScriptId;
-				currentScriptId = String(scriptId || previous || "");
-				const ownerId = currentScript().id;
-				try {
-                    let pending;
-                    const previousSync = synchronousScriptId;
-                    synchronousScriptId = ownerId;
-                    try { pending = factory(); } finally { synchronousScriptId = previousSync; }
-                    const result = await initializationTiming.wait("script-callback", pending, ownerId); await initializationTiming.wait("prompt-drain", drainPromptWrites(ownerId), ownerId); if (scriptLibraryBridge) await scriptLibraryBridge.flush(ownerId); if (scriptStorageBridge) await scriptStorageBridge.flush(ownerId); if(audioBridge)await audioBridge.flush(ownerId); return result; }
-				finally { currentScriptId = previous; }
+			function currentScript() { const sourceOwner = writers.current()?.scriptId || errorScriptId(new Error()); return scriptsById[sourceOwner] || scriptsById[currentScriptId] || scriptList[0] || { id: "", name: "", info: "", buttons: [] }; }
+			async function withScript(scriptId, factory, hostEventId) {
+                const ownerId = String(scriptId || currentScript().id);
+                const eventId = hostEventId ?? writers.current()?.eventId ?? "";
+                const owner = { scriptId: ownerId, eventId, lifecycleRevision: Number(state.lifecycleRevision) || 0 };
+                const pending = writers.run(owner, factory);
+                const result = await initializationTiming.wait("script-callback", pending, ownerId);
+                await initializationTiming.wait("prompt-drain", drainPromptWrites(ownerId), ownerId);
+                if (scriptLibraryBridge) await writers.run(owner, () => scriptLibraryBridge.flush(ownerId));
+                if (scriptStorageBridge) await scriptStorageBridge.flush(ownerId);
+                if (audioBridge) await audioBridge.flush(ownerId);
+                return result;
 			}
 			function stringHash(value, seed) {
 				if (typeof value !== "string") return 0;
@@ -3228,7 +3159,13 @@ window.__ModuleLoader__.load({
 				};
 			}
 
-			window.getScriptId = function () { return currentScript().id; };
+			// ST-Prompt-Template is shipped with the product. Other extension identities
+            // are projected by the host according to this script's resource grants.
+            window.isInstalledExtension = function (id) {
+                return typeof id === 'string' && id !== '' && (id === 'ST-Prompt-Template' ||
+                    Object.values(state.installedFrontendExtensions || {}).includes(id));
+            };
+            window.getScriptId = function () { return currentScript().id; };
 			window.getScriptName = function () { return currentScript().name; };
 			window.getScriptInfo = function () { return currentScript().info; };
 			window.replaceScriptInfo = function (value) { currentScript().info = String(value || ""); };
@@ -3242,6 +3179,7 @@ window.__ModuleLoader__.load({
 				return copy(next);
 			};
 			window.getButtonEvent = buttonEvent;
+			window.getCurrentCharacterId = function () { const c=state.character;return c ? String(c.avatar || c.path || '').split(/[\\/]/).at(-1) || null : null; };
 			window.getCharData = function () { const character = copy(state.character || null); if (character && !character.avatar) character.avatar = String(character.path || ""); return character; };
 			window.getCurrentCharacterName = function () { return String(state.characterName || state.character && state.character.name || ""); };
 			window.getCurrentMessageId = function () { throw new Error('getCurrentMessageId 只能在聊天楼层 iframe 中使用'); };
@@ -3514,7 +3452,7 @@ window.__ModuleLoader__.load({
 				reportSubscriptions();
 			};
             window.tavern_events = events.types;
-            window.iframe_events = Object.freeze({MESSAGE_IFRAME_RENDER_STARTED:'message_iframe_render_started',MESSAGE_IFRAME_RENDER_ENDED:'message_iframe_render_ended',GENERATION_STARTED:'js_generation_started',STREAM_TOKEN_RECEIVED_FULLY:'js_stream_token_received_fully',STREAM_TOKEN_RECEIVED_INCREMENTALLY:'js_stream_token_received_incrementally',GENERATION_ENDED:'js_generation_ended'});
+            window.iframe_events = Object.freeze({MESSAGE_IFRAME_RENDER_STARTED:'message_iframe_render_started',MESSAGE_IFRAME_RENDER_ENDED:'message_iframe_render_ended',GENERATION_REQUESTED:'js_generation_requested',GENERATION_STARTED:'js_generation_started',STREAM_TOKEN_RECEIVED_FULLY:'js_stream_token_received_fully',STREAM_TOKEN_RECEIVED_INCREMENTALLY:'js_stream_token_received_incrementally',GENERATION_ENDED:'js_generation_ended'});
             window.__dshTavernStartCompanion = (factory,gate) => mvuDependency.start(factory,gate);
             const mvuDependency = modules.installMvuGlobalDependency({ window, parent, metadata, currentScript,
                 enabled: state.mvuEnabled !== false, validate: modules.validateMvuRuntime,
@@ -3525,14 +3463,18 @@ window.__ModuleLoader__.load({
                     parseMessage: async function () { throw new Error("当前兼容层尚未开放脚本内手动 MVU 重算"); }
                 }; }
             });
-			window.getTavernHelperVersion = function () { return "4.9.5"; };
+			// Emulated API family (see the partial compatibility contract in user-extensions.md).
+            window.getTavernHelperVersion = () => '4.12.2';
+            window.getTavernVersion = () => '1.19.0';
+            window.placeholder_prompt_default_order = Object.freeze(['world_info_before','persona_description','char_description','char_personality','scenario','world_info_after','dialogue_examples','chat_history','user_input']);
+            window.builtin_prompt_default_order = window.placeholder_prompt_default_order;
 			window.substitudeMacros = function (value) {
 				return String(value || "")
 					.replace(/{{\s*user\s*}}/gi, String(state.playerName || "你"))
 					.replace(/{{\s*char\s*}}/gi, String(state.characterName || "角色"));
 			};
-			facade = modules.installFacade({ createWorldbookTransfer:modules.createWorldbookTransfer, token:token,installSpHostGeneration:modules.installSpHostGeneration,installCompatibility: modules.installCompatibility, currentScript: currentScript, post: transport.post, createChatData: modules.createChatData, window: window, copy: copy, request: call, context: function () { return state; },
-                generationOwner:()=>({scriptId:currentScript().id,lifecycleRevision:Number(state.lifecycleRevision)||0,eventId:activeHostEventId}),trackGeneration:transport.trackTask,
+			facade = modules.installFacade({ localEvents:events, createWorldbookTransfer:modules.createWorldbookTransfer, token:token,installSpHostGeneration:modules.installSpHostGeneration,installCompatibility: modules.installCompatibility, currentScript: currentScript, post: transport.post, createChatData: modules.createChatData, window: window, copy: copy, request: call, context: function () { return state; },
+                generationOwner:()=>({scriptId:currentScript().id,lifecycleRevision:Number(state.lifecycleRevision)||0,eventId:writerOrigin().eventId}),trackGeneration:transport.trackTask,
 				retrieveDisplayed:metadata.trustedResource===true && metadata.background!==true ? id=>parent.__dshTavernRetrieveDisplayedMessage?.(window,id) || [] : null,
 				Popup: modules.createPopup({ document: window.document, parent: parent, token: token,hostDocument:metadata.trustedHostDocument===true }) });
 			let regexSaveTimer = null;
@@ -3592,7 +3534,7 @@ window.__ModuleLoader__.load({
 					try {
 						const message = Array.from(arguments).map(function (value) { return typeof value === "string" ? value : value && value.message || "[structured diagnostic omitted]"; }).join(" ").slice(0, 4000);
 						const failure = Array.from(arguments).find(value => value && value.dshTavernScriptId !== undefined);
-						parent.postMessage({ type: "dsh-tavern-helper-diagnostic", token: token, eventId: failure ? failure.dshTavernEventId : activeHostEventId, scriptId: failure ? failure.dshTavernScriptId : errorScriptId(Array.from(arguments).find(value => value && value.stack) || new Error()) || synchronousScriptId, level: level, message: message }, "*");
+						parent.postMessage({ type: "dsh-tavern-helper-diagnostic", token: token, eventId: failure ? failure.dshTavernEventId : activeHostEventId, scriptId: failure ? failure.dshTavernScriptId : errorScriptId(Array.from(arguments).find(value => value && value.stack) || new Error()) || writers.current()?.scriptId, level: level, message: message }, "*");
 					} catch (_) {}
 				};
 			}
@@ -3604,7 +3546,7 @@ window.__ModuleLoader__.load({
 			]).then(function (modules) { window.z = modules[0]; window.YAML = modules[1]; return true; });
 			modules.installWorldbookLibrary({window,call,context:()=>state,copy,legacyEntry:legacyWorldbookEntry,legacyPatch:legacyWorldbookPatch});
             modules.installUtilities({window,context:()=>state,post:transport.post,currentScript});
-            presetBridge = modules.installPresetBridge({window,call,context:()=>state,currentScript,post:transport.post,enabled:scriptList.some(s=>s.requiresPresetApi)});
+            presetBridge = modules.installPresetBridge({window,call,context:()=>state,currentScript,post:transport.post,enabled:scriptList.some(s=>s.requiresPresetApi),downloads:metadata.extensionDownloads || scriptList.some(s=>s.requiresPresetApi)});
             nativePresetBridge=modules.installNativePresetBridge({window,call,context:()=>state,currentScript,enabled:scriptList.some(s=>s.requiresNativePresetApi),loadPreset:async name=>{const result=await call('tavernHelperPresets',{command:{kind:'load',name,expectedRevision:Number(state.helperPresetRevision)||0}});return result}});
             modules.installFileBridge(window, call);
             // V3's coordinator already owns scope/feature epochs. Its deferred projections
@@ -3622,7 +3564,7 @@ window.__ModuleLoader__.load({
             modules.installMirror({window,token,post:transport.post});
             window.getProxyPresetNames = () => copy(state.proxyPresetNames || []);
             scriptStorageBridge = modules.installScriptStorage({ window, context: () => state, currentScript, call, post: transport.post, token });
-            modules.installGenerationBridge(window, call, events, () => ({ scriptId: currentScript().id, lifecycleRevision: Number(state.lifecycleRevision || 0), eventId: activeHostEventId }), owner => drainPromptWrites(owner.scriptId), transport.trackTask);
+            modules.installGenerationBridge(window, call, events, () => ({ scriptId: currentScript().id, lifecycleRevision: Number(state.lifecycleRevision || 0), eventId: writerOrigin().eventId }), owner => drainPromptWrites(owner.scriptId), transport.trackTask);
             scriptLibraryBridge = modules.installScriptLibraryBridge({ window, call, context: () => state, currentScript, scriptList, buttonEvent, writer: writerOrigin, recordUnverifiedWrite });
             modules.installSlash({window,call,assertSlash:modules.assertSlash,trusted:metadata.trustedResource,currentScript,publish:transport.post});
             // Ordinary background events drain their settled work in the epilogue.
@@ -3642,7 +3584,7 @@ window.__ModuleLoader__.load({
             }
             if(metadata.persistentOwner===true)window.addEventListener('message',event=>{const data=event.data;if(event.source===window.parent&&data?.token===token&&data.type==='dsh-tavern-sp-game-state'&&data.composerEpoch!==undefined&&window.__dshOwnedComposerEpoch>0&&data.composerEpoch!==window.__dshOwnedComposerEpoch)event.stopImmediatePropagation()});
             modules.installExtensionHost(window,{token:metadata.token,background:metadata.background===true,persistentOwner:metadata.persistentOwner===true,post:transport.post,call,captureOwner:()=>({eventId:activeHostEventId}),context:()=>state,flushSettings:retryCall=>facade.flushSettings(retryCall),connectSingleAuthority:modules.connectSpSingleAuthority,createAuthorityBridge:modules.createSpAuthorityBridge});
-            modules.installGithubExtensionHost(window,{call,context:()=>state});
+            modules.installGithubExtensionHost(window,{call,context:()=>state,createCocktailChatView:modules.createCocktailChatView});
             databaseBridge = modules.createDatabaseBridge({ window: window, context: function () { return state; }, call: call, loadSqlCode: function () { return call("getTavernSqlCode",{}).then(function(result){return result.sqlCode;}); }, openVisualizer: function () { transport.post({ type: "dsh-tavern-helper-open-database" }); } });
             addEventListener('message',async event=>{if(event.source===parent&&event.data?.token===token&&event.data.type==='dsh-tavern-izumi-open'){if(window.__dshIzumiWasShutdown===true){await window.__dshTavernFlushScriptStorage?.();transport.post({type:'dsh-tavern-helper-reload-request'});return}window.__dshOpenIzumi?.();if(event.data.quick)window.__dshOpenIzumiQuick?.()}});
             window.__dshTavernReadScriptSource = digest => call("getTavernScriptResource", { digest }).then(result => result.content);
@@ -3816,81 +3758,7 @@ window.__ModuleLoader__.load({
 			});
 		}
 
-		function createTavernPreviewWindow(host) {
-			// Give card-owned modules a local host without replacing the real RPC parent.
-			let scope;
-			const methods = new Map();
-			scope = new Proxy(host, { get(target, key) {
-				if (["parent", "top", "window", "self", "globalThis"].includes(key)) return scope;
-				const value = Reflect.get(target, key, target);
-				if (["addEventListener", "removeEventListener", "dispatchEvent", "postMessage", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "fetch"].includes(key) && typeof value === "function") {
-					if (!methods.has(key)) methods.set(key, value.bind(target));
-					return methods.get(key);
-				}
-				return value;
-			}, set(target, key, value) { return Reflect.set(target, key, value, target); } });
-			return scope;
-		}
-
-		function loadTavernHelperModule(source, scriptId, previewScope) {
-			// Card pages may declare a lexical `$` that shadows window.jQuery.
-			// Bind the managed MVU module to its runtime dependency, not page globals.
-			if (scriptId === "__dsh_official_mvu__") source = "const $ = window.jQuery;\n" + source;
-			if (previewScope && scriptId !== "__dsh_official_mvu__") source = "const window = (" + createTavernPreviewWindow.toString() + ")(globalThis); const parent = window, top = window, self = window;\n" + source;
-			const sourceUrl = "dsh-tavern-script:" + encodeURIComponent(String(scriptId || "module"));
-			const startedAt = window.performance && window.performance.now ? window.performance.now() : 0;
-			async function loadFailure(event) {
-				function safeUrl(value) {
-					try { let url = new URL(value, document.baseURI); for(let i=0;i<4&&/^\/api\/dsh-tavern\/(?:static-assets|frame-assets\/)/.test(url.pathname)&&url.searchParams.has('url');i++)url=new URL(url.searchParams.get('url'),url); if (!/^https?:$/.test(url.protocol)) return ""; return (url.origin + url.pathname).slice(0, 500); } catch (_) { return ""; }
-				}
-				function safeMessage(value) {
-					return String(value || "").replace(/https?:\/\/[^\s"'<>]+/gi, safeUrl).replace(/\b(?:Bearer|Basic)\s+[^\s"'<>]+/gi, "[REDACTED]").replace(/\bsk-[A-Za-z0-9_-]{8,}/g, "[REDACTED]").replace(/((?:api[-_]?key|access[-_]?token|password|secret|authorization)["']?\s*[=:]\s*["']?)[^\s,;"'<>]+/gi, "$1[REDACTED]").slice(0, 1000);
-				}
-				let references = Array.from(new Set(Array.from(String(source).matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?)(["'])([^"']+)\1/g),match=>safeUrl(match[2])).filter(Boolean))).slice(0, 8);
-				let resources = [];
-				try { resources = window.performance.getEntriesByType("resource").filter(function (entry) { return entry.startTime >= startedAt && entry.initiatorType === "script" && entry.responseStatus >= 400 && entry.responseStatus <= 599; }).slice(-8).map(function (entry) { return { url: safeUrl(entry.name), status: entry.responseStatus }; }).filter(function (entry) { return entry.url; }); } catch (_) {}
-				try { const failures=await window.__dshTavernReadAssetFailures?.();if(failures?.length){resources=failures.slice(-8).map(entry=>({url:safeUrl(entry.url),status:entry.status,code:entry.code})).filter(entry=>entry.url);references=resources.map(entry=>entry.url);} } catch (_) {}
-				const offline = window.navigator && window.navigator.onLine === false;
-				const httpFailure = resources.some(function (entry) { return references.includes(entry.url); });
-				const policyFailure=resources.find(entry=>["RESOURCE_FAKE_IP_DNS","RESOURCE_DNS_POLICY","TRUSTED_PROXY_CONNECTION_FAILED"].includes(entry.code));
-				const reason = offline ? "offline" : policyFailure ? "network-policy" : httpFailure ? "http" : "unknown";
-				const message = offline ? "浏览器当前离线，人物卡脚本依赖加载失败。请检查网络后刷新页面重试。" : policyFailure ? (policyFailure.code==="TRUSTED_PROXY_CONNECTION_FAILED"?"信任本机代理连接失败，请确认代理/TUN已启用且Fake-IP映射有效。":policyFailure.code==="RESOURCE_FAKE_IP_DNS"?"检测到旧版本的 Fake-IP 公共 DNS 解析错误，请刷新页面后重试。当前仅使用系统解析和本机代理。":"脚本依赖域名指向私网或保留地址，资源请求已被阻止。请检查代理或 DNS 配置。") : httpFailure ? "人物卡脚本依赖请求失败。请查看详情中的 HTTP 状态；资源恢复后刷新页面重试。" : "人物卡模块或依赖加载失败，暂不能确定原因。请查看详情；可检查网络，若持续失败请导出诊断包。";
-				const error = new Error(message + " 该脚本功能可能不可用，变量脚本失败会影响初始化或校验。");
-				error.dshTavernModuleFailure = { phase: "module-load", reason: reason, message: safeMessage(event && event.message), references: references, resources: resources };
-				return error;
-			}
-			return new Promise(function (resolve, reject) {
-				const element = document.createElement("script");
-				const completionKey = "__dshTavernModuleComplete_" + Math.random().toString(36).slice(2);
-				let settled = false;
-				function finish(error) {
-					if (settled) return;
-					settled = true;
-					window.removeEventListener("error", onError);
-					delete window[completionKey];
-					element.remove();
-					if (error) reject(error); else resolve();
-				}
-				function onError(event) {
-					if (String(event.filename || "").startsWith("dsh-tavern-script:") && event.filename !== sourceUrl) return;
-					const message = String(event.error && event.error.message || event.message || "");
-					if (/Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(message)) void loadFailure({ message: message }).then(finish);
-					else finish(event.error || new Error(event.message || "人物卡模块或依赖加载失败"));
-				}
-				window[completionKey] = function () { finish(); };
-				window.addEventListener("error", onError);
-				element.onerror = function (event) {
-					if (event && (event.error || event.message)) { onError(event); return; }
-					void loadFailure(event).then(finish);
-				};
-				element.type = "module";
-				// Inline modules inherit srcdoc's document base. Native imports retain
-				// bindings/re-exports and dynamic imports can resolve local cache URLs.
-				// A completion footer waits for top-level await (a load event does not).
-				element.textContent = String(source) + "\n;window[" + JSON.stringify(completionKey) + "]?.();\n//# sourceURL=" + sourceUrl + "\n";
-				try { document.body.appendChild(element); } catch (error) { finish(error); }
-			});
-		}
+		// @include modules/helper-frame-module-loader.js
 
 		// jQuery captures its owning document. Sharing the iframe's instance with
 		// the host would still send $('body') into the hidden script iframe.
@@ -4066,105 +3934,7 @@ window.__ModuleLoader__.load({
         }
 		// @include modules/mvu-version.js
         // @include modules/mvu-global-dependency.js
-		function buildTavernHelperScriptParts(input) {
-			if(input.assetAccess) input = Object.assign({},input,{scripts:(input.scripts || (input.script ? [input.script] : [])).map(script=>Object.assign({},script,{content:scopeTavernAssetText(rewriteTavernStaticMarkup(script.content || ''),input.assetAccess)}))});
-			const scripts = Array.isArray(input && input.scripts)
-				? input.scripts
-				: (input && input.script ? [input.script] : []);
-			const metadata = {
-				token: String(input && input.token || ""),
-				relayEvents: input.relayEvents === true,
-                background: input.background === true,
-                persistentOwner: input.persistentOwner === true,
-                ...(input.spUnload?{spUnload:input.spUnload}:{}),
-                trustedHostDocument: input.trustedCardMode===true&&!scripts.some(s=>s.uiKind||s.originalUi),
-                trustedResource:input.trustedCardMode === true,
-                requiresComposer: (input.background!==true||input.persistentOwner===true&&scripts.length===1&&scripts[0].id==='extension-sp-database') && !input.previewScope && scripts.some(s=>s.uiKind||s.originalUi||/\b(send_textarea|send_but)\b/.test(s.content||"")),
-				officialMvu: input.officialMvu === true || scripts.some(function (script) { return script && ["official-mvu", "card-mvu"].includes(script.system); }),
-                mvuCoreId: input.mvuCoreId || scripts.find(script => ["official-mvu", "card-mvu"].includes(script.system))?.id || "",
-                mvuReady: input.mvuReady && typeof input.mvuReady === "object" ? { events: Object.assign({}, input.mvuReady.events) } : null,
-                mvuVersionSelection: scripts.find(script => ["official-mvu", "card-mvu"].includes(script.system))?.mvuVersionSelection || null,
-				scripts: scripts.map(function (script) {
-					return {
-						id: String(script && script.id || ""),
-						name: String(script && script.name || ""),
-						info: String(script && script.info || ""),
-						buttons: Array.isArray(script && script.buttons) ? script.buttons : [],
-						system: String(script && script.system || ""),requiresNativePresetApi:script.requiresNativePresetApi===true||(!String(script.content||"").includes("tavernOriginalUi: extension-github")&&/\bgetPresetManager\b/.test(script.content||"")),requiresPresetApi:script.requiresPresetApi===true||script.uiKind==="preset"||/\b(getPreset|getPresetNames|replacePreset|createOrReplacePreset|updatePresetWith|getLoadedPresetName|loadPreset)\b/.test(script.content||"")
-					};
-				})
-			};
-			const context = input && input.context && typeof input.context === "object" ? input.context : {};
-			const safeMetadata = JSON.stringify(metadata).replace(/</g, "\\u003c");
-			const safeContext = JSON.stringify(context).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
-			const bootstrap = '(' + tavernHelperScriptBootstrap.toString() + ')(' + safeMetadata + ',' + safeContext + ',{'
-				+ 'createInitializationTiming:' + createTavernInitializationTiming.toString() + ','
-				+ 'installMvuGlobalDependency:' + installTavernMvuGlobalDependency.toString() + ','
-                + 'validateMvuRuntime:' + validateTavernMvuRuntime.toString() + ','
-				+ 'createTransport:' + createTavernHelperTransport.toString() + ','
-				+ 'applyContextUpdate:' + applyTavernScriptContextUpdate.toString() + ','
-				+ 'mvuOpeningReady:' + tavernMvuOpeningReady.toString() + ','
-				+ 'createEvents:' + createTavernHelperEventBus.toString() + ','
-				+ 'createPopup:' + createTavernHelperPopup.toString() + ','
-				+ 'installCompatibility:' + installTavernCompatibilityDiagnostics.toString() + ','
-				+ 'createChatData:' + createTavernChatDataFacade.toString() + ','
-                + 'installSlash:function(options){return (' + installTavernSlash.toString() + ')(Object.assign({},options,{syntax:(' + createTavernSlashSyntax.toString() + ')()}));},assertSlash:' + assertTavernFrameSlash.toString() + ','
-                + 'installExtensionHost:' + installTavernExtensionHost.toString() + ','
-                + 'createSpAuthorityBridge:' + createTavernSpAuthorityBridge.toString() + ','
-                + 'connectSpSingleAuthority:' + connectTavernSpSingleAuthority.toString() + ','
-                + 'installGithubExtensionHost:' + installTavernGithubExtensionHost.toString() + ','
-                + 'createDatabaseBridge:' + createTavernDatabaseBridge.toString() + ','
-                + 'installUtilities:' + installTavernHelperUtilities.toString() + ','
-                + 'installWorldbookLibrary:' + installTavernWorldbookLibrary.toString() + ','
-                + 'createWorldbookTransfer:' + createTavernWorldbookTransfer.toString() + ','
-                + 'installMirror:' + installTavernMirrorSource.toString() + ','
-                + 'installScriptStorage:' + installTavernScriptStorage.toString() + ','
-                + 'installPresetBridge:' + installTavernPresetBridge.toString() + ','
-                + 'installNativePresetBridge:' + installTavernNativePresetBridge.toString() + ','
-                + 'installComposer:' + installTavernScriptComposer.toString() + ','
-                + 'installFileBridge:' + installTavernFileBridge.toString() + ','
-                + 'installScriptLibraryBridge:' + installTavernScriptLibraryBridge.toString() + ','
-                + 'installAudioBridge:' + installTavernHelperAudioBridge.toString() + ','
-                + 'installGenerationBridge:' + installTavernGenerationBridge.toString() + ','
-                + 'installSpHostGeneration:' + installTavernSpHostGeneration.toString() + ','
-				+ 'installFacade:' + installTavernHelperFacade.toString() + '});';
-			const modules = scripts.map(function (script) {
-				return { id: String(script && script.id || ""), system: String(script && script.system || ""), mvuVersionSelection:script.mvuVersionSelection || null, mvuInitialization: script.mvuInitialization || null, sourceDigest: String(script && script.sourceDigest || ""), assetUrl: String(script && script.assetUrl || ""), content: String(script && script.content || "") };
-			});
-			const loaderSource = 'await window.__dshTavernHelperReady;\n'
-				+ 'const createTavernPreviewWindow=' + createTavernPreviewWindow.toString() + ';\n'
-				+ 'const loadModule=' + loadTavernHelperModule.toString() + ';\n'
-				+ 'const createMvuLoader=' + createMvuBundleLoader.toString() + ';\n'
-                + 'const ensureMvuDependencies=' + ensureTavernMvuDependencies.toString() + ';\n'
-                + 'const validateMvuRuntime=' + validateTavernMvuRuntime.toString() + ';\n'
-				+ 'const scripts=' + JSON.stringify(modules).replace(/</g, "\\u003c") + ';\n'
-				+ 'const token=' + JSON.stringify(metadata.token) + ';\n'
-				+ 'try{'
-				+ (input && input.trustedCardMode ? 'const ensureHostJQuery=' + ensureTavernHostJQuery.toString() + ';await ensureHostJQuery(window.parent);const ensureHostJQueryUi=' + ensureTavernHostJQueryUi.toString() + ';await ensureHostJQueryUi(window.parent);window.$=window.jQuery=window.parent.jQuery;const installHostFacade=' + installTavernTrustedHostFacade.toString() + ';const releaseHostFacade=installHostFacade(window.parent,window,0,{mvuOpening:true});window.addEventListener("pagehide",releaseHostFacade,{once:true});window.addEventListener("unload",releaseHostFacade,{once:true});\n' : '')
-				+ 'for(const script of scripts){window.__dshTavernHelperSetCurrentScript(script.id);try{'
-                + 'const isMvuCore=["official-mvu","card-mvu"].includes(script.system);if(isMvuCore)await window.__dshTavernInitializationTiming.wait("mvu-dependencies",ensureMvuDependencies(),script.id);'
-				+ 'if(script.system==="official-mvu"&&script.assetUrl){await window.__dshTavernInitializationTiming.wait("mvu-dependencies",ensureMvuDependencies(),script.id);const loader=createMvuLoader({fetch:window.fetch.bind(window),evaluate:source=>loadModule(source,script.id),onDiagnostic(diagnostic){parent.postMessage({type:"dsh-tavern-mvu-load-diagnostic",token,diagnostic},"*");},onState(state){parent.postMessage({type:"dsh-tavern-mvu-load-state",token,state},"*");}});'
-				+ 'const retry=event=>{if(event.source===parent&&event.data?.token===token&&event.data.type==="dsh-tavern-mvu-reload")loader.retry();};'
-				+ 'window.addEventListener("message",retry);window.addEventListener("pagehide",()=>loader.dispose(),{once:true});'
-				+ 'try{await loader.load(new URL(script.assetUrl,document.baseURI).href);}finally{window.removeEventListener("message",retry);}}else {if(typeof parent!=="undefined")parent.postMessage({type:"dsh-tavern-helper-initialization-progress",token,stage:"source"},"*");const source=await window.__dshTavernInitializationTiming.wait("script-source",script.sourceDigest ? window.__dshTavernReadScriptSource(script.sourceDigest) : Promise.resolve(script.content),script.id);const gate=!isMvuCore&&' + JSON.stringify(metadata.officialMvu) + '&&script.mvuInitialization?.requiresCore!==false?(script.mvuInitialization?.coreStart==="attempt"?"attempt":true):false;if(gate)parent.postMessage({type:"dsh-tavern-helper-initialization-progress",token,stage:gate==="attempt"?"mvu-gate-attempt":"mvu-gate"},"*");await window.__dshTavernStartCompanion(()=>{parent.postMessage({type:"dsh-tavern-helper-initialization-progress",token,stage:"module"},"*");return window.__dshTavernInitializationTiming.wait("companion-module",loadModule(source,script.id,' + (input && input.previewScope === true ? 'true' : 'false') + '),script.id);},gate);}'
-				+ 'if(isMvuCore){await window.waitGlobalInitialized("Mvu");const diagnostic=validateMvuRuntime(window.Mvu,script.mvuVersionSelection);parent.postMessage({type:"dsh-tavern-mvu-load-diagnostic",token,diagnostic},"*");}window.__dshTavernHelperSubscriptionsReady(script.id);'
-				+ '}catch(error){window.__dshTavernHelperSubscriptionsFailed(script.id,error);}}}catch(error){for(const script of scripts)window.__dshTavernHelperSubscriptionsFailed(script.id,error);}finally{' + (metadata.relayEvents ? '' : 'window.__dshTavernResolveCompanionScriptsReady();') + '}';
-			const moduleUrl = "data:text/javascript;base64," + encodeTavernScriptSource(loaderSource);
-			return {
-				head: tavernIconDependencies()
-				+ tavernStaticAssetShim()
-				+ tavernHelperScriptDependencies()
-				+ '<script data-dsh-tavern-helper-script>' + bootstrap + '<\/script>',
-				body: '<div id="extensionsMenu" aria-label="脚本扩展菜单"></div><div id="extensions_settings2" hidden><select id="world_info_sort_order"><option value="13">自定义排序</option></select></div><div id="tavern_helper" hidden></div><script type="module" src="' + moduleUrl + '"><\/script>'
-			};
-        }
-
-        function buildTavernHelperScriptDocument(input) {
-			const parts = buildTavernHelperScriptParts(input);
-			return '<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">'
-				+ tavernFrameCsp(input)
-				+ tavernFrameAssetBootstrap(input.assetAccess) + scopeTavernAssetText(parts.head,input.assetAccess) + '</head><body>' + parts.body + '</body></html>';
-        }
+		// @include modules/helper-frame-document.js
 
 		function createTavernHelperScriptRuntime(options) {
 			const hostWindow = options && options.window || window;
@@ -4205,7 +3975,7 @@ window.__ModuleLoader__.load({
 			const closedEventIds = new Set();
 			const closedEventOrder = [];
 			const reportedEventTimeouts = new Set();
-			const allowedMethods = new Set(["tavernSpWebRequest","prepareTavernSpQuietPrompt","prepareTavernOriginalDatabaseMutation","setTavernMvuActivity","selectTavernFrontendWorldInfo","startTavernFrontendGeneration","startTavernFrontendMainGeneration","tavernHelperBrowserCache","tavernHelperComposer","triggerTavernSlash","tavernHelperDatabaseTemplates","tavernHelperChatFiles","tavernHelperIzumiConnection","tavernHelperPresets","tavernHelperIzumiAdvice","tavernHelperAudio","mutateTavernHelperHistory","tavernHelperWorldbookLibrary","tavernScriptStorage", "fillTavernScriptDatabase", "getTavernScriptResource", "editTavernRuntimeScripts", "startTavernHelperGeneration", "pollTavernHelperGeneration", "stopTavernHelperGeneration", "listTavernHelperModels", "commitTavernScriptDatabase", "tavernScriptImages", "tavernScriptFiles", "getTavernScriptLibrary", "changeTavernScriptLibrary", "generateTavernHelperRaw", "updateTavernHelperPrompts", "updateTavernHelperVariables", "updateTavernHelperMessages", "createTavernHelperMessages", "getTavernHelperWorldbook", "patchTavernHelperWorldbook", "replaceTavernHelperWorldbook", "saveTavernExtensionSettings", "loadTavernWorldInfo", "saveTavernWorldInfo", "saveTavernChatData"]);
+			const allowedMethods = new Set(["tavernFrontendCharacterCatalog","tavernSpWebRequest","prepareTavernSpQuietPrompt","prepareTavernOriginalDatabaseMutation","setTavernMvuActivity","selectTavernFrontendWorldInfo","startTavernFrontendGeneration","startTavernFrontendMainGeneration","tavernHelperBrowserCache","tavernHelperComposer","triggerTavernSlash","tavernHelperDatabaseTemplates","tavernHelperChatFiles","tavernHelperIzumiConnection","tavernHelperPresets","tavernHelperIzumiAdvice","tavernHelperAudio","mutateTavernHelperHistory","tavernHelperWorldbookLibrary","tavernScriptStorage", "fillTavernScriptDatabase", "getTavernScriptResource", "editTavernRuntimeScripts", "startTavernHelperGeneration", "pollTavernHelperGeneration", "stopTavernHelperGeneration", "listTavernHelperModels", "commitTavernScriptDatabase", "tavernScriptImages", "tavernScriptFiles", "getTavernScriptLibrary", "changeTavernScriptLibrary", "generateTavernHelperRaw", "updateTavernHelperPrompts", "updateTavernHelperVariables", "updateTavernHelperMessages", "createTavernHelperMessages", "getTavernHelperWorldbook", "patchTavernHelperWorldbook", "replaceTavernHelperWorldbook", "saveTavernExtensionSettings", "loadTavernWorldInfo", "saveTavernWorldInfo", "saveTavernChatData"]);
 			for(const method of ['beginTavernSpAuthority','chooseTavernSpAuthority','publishTavernSpAuthorityCache','getSpDatabase'])allowedMethods.add(method);
             const spOwnedTaskMethods=new Set(['getTavernSpOwnedTaskIdentity','registerTavernSpOwnedTask','cancelTavernSpOwnedTask','dispatchTavernSpOwnedTask','checkpointTavernSpOwnedTask','modelTavernSpOwnedTask','assertTavernSpOwnedTask','commandTavernSpOwnedTask','prepareTavernSpOwnedSaveRetry']);
             for(const method of spOwnedTaskMethods)allowedMethods.add(method);
@@ -4684,7 +4454,8 @@ window.__ModuleLoader__.load({
                     const delivery=new Promise((resolve,reject)=>{
                         const timer=hostWindow.setTimeout(()=>reject(Error('SP 远程事件完成回执超时，工作状态请检查恢复记录')),Math.max(eventTimeoutMs,91000));
                         pendingEvents.set(pendingKey,{record,timer,reject});
-                        remoteSpRequest(record,'emitTavernSpOwner',{eventId,name,args,context:record.context,excludedScriptIds,onlyScriptIds,reentrantParentId:relay?.ancestors.findLast(item=>item.record===record)?.eventId,displayedMessage:record.displayTarget?.identity}).then(resolve,reject);
+                        // The persistent owner synchronizes its own full Helper context.
+                        remoteSpRequest(record,'emitTavernSpOwner',{eventId,name,args,excludedScriptIds,onlyScriptIds,reentrantParentId:relay?.ancestors.findLast(item=>item.record===record)?.eventId,displayedMessage:record.displayTarget?.identity}).then(resolve,reject);
                     });
                     return delivery.then(result=>{
                         if(result?.completed!==true||!Array.isArray(result.args))throw Error('SP 原事件完成回执未获确认');
@@ -5179,7 +4950,7 @@ window.__ModuleLoader__.load({
                 for(const id of records.keys()) if(!groups.has(id)) removeRecord(id);
                 for(const [id, group] of groups) {
                     const policy = view?.tavernRuntimePolicy?.scriptPolicies?.[group.scripts[0].id] || view?.tavernRuntimePolicy || {};
-                    const groupTrusted = policy.trustedCardMode === true;
+                    const groupTrusted = policy.trustedCardMode === true && !['worldbook-plus','preset-comparison','preset-regex-binding','database-visualizer'].includes(group.kind);
                     const fingerprint = group.scripts.map(script => script.id + '\n' + (script.sourceDigest || script.content)+'\nstartup='+JSON.stringify(script.mvuInitialization||null)+'\nremoteSp='+String(script.remoteSp===true)).join('\n---\n') + '\ntrusted=' + String(groupTrusted) + '\nchat=' + String(context.chatId || '') + '\nlifecycle=' + Number(context.lifecycleRevision || 0) + '\npolicy=' + JSON.stringify(policy) + '\nmvu=' + JSON.stringify(mvuDependency);
                     let record = records.get(id);
                     if(record && record.fingerprint !== fingerprint) { removeRecord(id); record = null; }
@@ -5573,6 +5344,12 @@ window.__ModuleLoader__.load({
 
 				rpcTask.then(function (result) {
                     record.rpcInFlight = Math.max(0, record.rpcInFlight - 1);
+                    if(data.method==='tavernFrontendCharacterCatalog'&&result?.nativeCatalog){
+                        const {nativeCatalog,...frameResult}=result;
+                        result=frameResult;
+                        if(records.get(record.id)===record&&activeSessionId===record.sessionId)
+                            hostWindow.dispatchEvent(new hostWindow.CustomEvent('dsh-tavern-warmed-cards',{detail:nativeCatalog}));
+                    }
 					if (records.get(record.id) === record && result && !result.stale) {
                         for(const waiting of pendingEvents.values())if(waiting.record===record)waiting.progressAt=now();
 						const pending = pendingEvents.get(record.id + "\n" + String(data.eventId || ""));
@@ -6829,7 +6606,9 @@ window.__ModuleLoader__.load({
 					}
 					if (!allowedMethods.has(data.method)) return;
 					const args = Object.assign({}, data.args || {}, { scriptScope:'frame',scriptId:'__dsh_message__',sessionId: props.sessionId, expectedLifecycleRevision: Math.max(0, Number(helperContext && helperContext.lifecycleRevision) || 0) });
-					invoke(data.method, args, props.sessionId).then(function (result) {
+                    const dispatch=()=>invoke(data.method,args,props.sessionId);
+                    const receipt=data.method==='createTavernHelperMessages' ? deliverTavernMessageFloor(sourceDocument,data,dispatch) : dispatch();
+                    receipt.then(function (result) {
 						if(props.trustedCardMode !== true)result=projectTavernScriptResult(result,['__dsh_message__'],{});
 						if (current() && data.method === "prepareSessionOpening") sourceDocument.openingRequest = result;
 						if (current()) event.source.postMessage({ type: "dsh-tavern-helper-response", token: data.token, requestId: data.requestId, ok: true, result: result }, "*");
@@ -7104,7 +6883,7 @@ window.__ModuleLoader__.load({
 			function renderFrame(document, hidden) {
 				if (!document) return null;
 				const pendingHeight = document.height || height;
-				return React.createElement("iframe", {
+				const frame = {
 					key: document.token,
 					ref: document.ref,
 					className: "dsh-tavern-message-frame",
@@ -7112,7 +6891,6 @@ window.__ModuleLoader__.load({
 					title: hidden ? "正在准备人物卡消息界面" : "人物卡消息界面",
 					"aria-hidden": hidden || undefined,
 					"data-dsh-tavern-content-height": document.height,
-					sandbox: document.trustedCardMode ? undefined : "allow-scripts",
 					allow: "fullscreen", allowFullScreen: true,
                     referrerPolicy: "no-referrer",
 					loading: "lazy",
@@ -7120,7 +6898,8 @@ window.__ModuleLoader__.load({
 					style: hidden
 						? { position: "absolute", left: 0, top: 0, width: "100%", height: pendingHeight + "px", opacity: 0, pointerEvents: "none" }
 						: { height: shownHeight + "px", overflow: height > shownHeight || height >= TAVERN_FRAME_MAX_HEIGHT ? "auto" : "hidden" }
-				});
+				};
+				return document.trustedCardMode ? React.createElement("iframe", frame) : renderTavernIsolatedFrame(frame);
 			}
 			React.useLayoutEffect(function () {
 				if (!movable || !slotRef.current || !homeRef.current) return;
@@ -7298,7 +7077,7 @@ window.__ModuleLoader__.load({
 				if (part.kind === "multicolor-input") return options.colorful === false
 					? h(TavernPlainText, { key: index, text: part.text })
 					: h(NativeMulticolorInput, { key: index, text: part.text, sessionId: options.sessionId });
-				if (part.kind === "markdown") return h(TavernColoredMarkdown, { key: index, text: String(part.text || ""), streaming: options.streaming, labels: { code: options.codeLabels, footnotes: "脚注" }, codeLabels: options.codeLabels, fileMentions: options.mentions });
+				if (part.kind === "markdown") return h(TavernColoredMarkdown, { key: index, foldCode:options.foldCode, text: String(part.text || ""), streaming: options.streaming, labels: { code: options.codeLabels, footnotes: "脚注" }, codeLabels: options.codeLabels, fileMentions: options.mentions });
 				const content = String(part.content !== undefined ? part.content : part.html || "");
 				return h(TavernMessageHtmlGate, { key: String(options.sessionId) + ":" + options.turn + ":" + index, turn: options.turn, streaming: options.streaming, openingPreview: options.openingPreview, recentStoryTurns: options.htmlRecentStoryTurns, openingStoryTurns: options.htmlOpeningStoryTurns, legacyAutomatic: options.legacyHtmlAutomatic, frameProps: { content: content, sessionId: options.sessionId, turn: options.turn, partIndex: index, helperContext: options.helperContext, openingPreview: options.openingPreview, onSelectOpening: options.onSelectOpening, onSubmitOpening: options.onSubmitOpening, trustedCardMode: options.trustedCardMode, eager: options.eagerFrame, executeSlash: options.executeSlash } });
 			});
@@ -7328,9 +7107,9 @@ window.__ModuleLoader__.load({
 					if (input.projection && projected) continue;
                     if(groupedDisplay && !input.projection && index!==textIndexes[0])continue;
 					const projection = input.projection;
-					const textNode = projection ? h(React.Fragment, null, renderTavernProjection(projection, { streaming: input.streaming, codeLabels: codeLabels, mentions: input.mentions, sessionId: input.sessionId, turn: input.turn, helperContext: input.helperContext, trustedCardMode: input.trustedCardMode, eagerFrame: input.eagerFrame, htmlRecentStoryTurns: input.htmlRecentStoryTurns, htmlOpeningStoryTurns: input.htmlOpeningStoryTurns, legacyHtmlAutomatic: input.legacyHtmlAutomatic, executeSlash: input.executeSlash }))
-                        : groupedDisplay ? h(React.Fragment,null,textIndexes.map(part=>h(TavernColoredMarkdown,{key:part,text:String(blocks[part].text||''),streaming:input.streaming,labels:{code:codeLabels,footnotes:'脚注'},codeLabels,fileMentions:input.mentions})))
-                        : h(TavernColoredMarkdown, { text: String(block.text || ""), streaming: input.streaming, labels: { code: codeLabels, footnotes: "脚注" }, codeLabels: codeLabels, fileMentions: input.mentions });
+					const textNode = projection ? h(React.Fragment, null, renderTavernProjection(projection, { streaming: input.streaming, foldCode:input.foldCode, codeLabels: codeLabels, mentions: input.mentions, sessionId: input.sessionId, turn: input.turn, helperContext: input.helperContext, trustedCardMode: input.trustedCardMode, eagerFrame: input.eagerFrame, htmlRecentStoryTurns: input.htmlRecentStoryTurns, htmlOpeningStoryTurns: input.htmlOpeningStoryTurns, legacyHtmlAutomatic: input.legacyHtmlAutomatic, executeSlash: input.executeSlash }))
+                        : groupedDisplay ? h(React.Fragment,null,textIndexes.map(part=>h(TavernColoredMarkdown,{key:part,foldCode:input.foldCode,text:String(blocks[part].text||''),streaming:input.streaming,labels:{code:codeLabels,footnotes:'脚注'},codeLabels,fileMentions:input.mentions})))
+                        : h(TavernColoredMarkdown, { foldCode:input.foldCode,text: String(block.text || ""), streaming: input.streaming, labels: { code: codeLabels, footnotes: "脚注" }, codeLabels: codeLabels, fileMentions: input.mentions });
                     const identity = groupedDisplay && Object.assign({},input.displayedMessage,{key:displayKey});
                     rendered.push(identity ? h(TavernDisplayedMessage,{key:index,identity},textNode) : h(React.Fragment,{key:index},textNode));
 					projected = true;
@@ -7350,7 +7129,7 @@ window.__ModuleLoader__.load({
 				if (block.kind !== "tool-call") rendered.push(h(DshUi.JsonBlock, { key: index, label: translate("message.unknownBlock"), payload: block.block || block, truncatedLabel: function (total) { return translate("json.truncated", { total: total }); } }));
 			}
 			if (input.projection && !projected) {
-				rendered.push(h(React.Fragment, { key: "projection" }, renderTavernProjection(input.projection, { streaming: false, codeLabels: codeLabels, mentions: input.mentions, sessionId: input.sessionId, turn: input.turn, helperContext: input.helperContext, trustedCardMode: input.trustedCardMode, eagerFrame: input.eagerFrame, htmlRecentStoryTurns: input.htmlRecentStoryTurns, htmlOpeningStoryTurns: input.htmlOpeningStoryTurns, legacyHtmlAutomatic: input.legacyHtmlAutomatic, executeSlash: input.executeSlash })));
+				rendered.push(h(React.Fragment, { key: "projection" }, renderTavernProjection(input.projection, { streaming: false, foldCode:input.foldCode, codeLabels: codeLabels, mentions: input.mentions, sessionId: input.sessionId, turn: input.turn, helperContext: input.helperContext, trustedCardMode: input.trustedCardMode, eagerFrame: input.eagerFrame, htmlRecentStoryTurns: input.htmlRecentStoryTurns, htmlOpeningStoryTurns: input.htmlOpeningStoryTurns, legacyHtmlAutomatic: input.legacyHtmlAutomatic, executeSlash: input.executeSlash })));
 			}
             if(input.displayedMessage&&!groupedDisplay)rendered.push(h('span',{key:'display-unavailable',role:'status','data-dsh-display-state':'unavailable'},'正文包含非连续文字片段，暂不支持脚本显示改写'));
 			if (input.interrupted) rendered.push(h("span", { key: "stopped", className: "dsh-tavern-assistant-stopped" }, translate("message.stopped")));
@@ -7481,7 +7260,7 @@ window.__ModuleLoader__.load({
 				const text = tavernUserTextForTurn(liveState.view, turn, data.content);
 				const userProjection = tavernTurnViewIndex(liveState.view).users.get(turn);
 				const userDisplay = userProjection
-					? renderTavernProjection(userProjection, { colorful: liveState.view.presetControls && liveState.view.presetControls.colorful, sessionId: props.sessionId, turn: turn, helperContext: liveState.view.tavernHelper, trustedCardMode: liveState.view.tavernRuntimePolicy && liveState.view.tavernRuntimePolicy.trustedCardMode })
+					? renderTavernProjection(userProjection, { foldCode:tavernCocktailFoldsCode(liveState.view), colorful: liveState.view.presetControls && liveState.view.presetControls.colorful, sessionId: props.sessionId, turn: turn, helperContext: liveState.view.tavernHelper, trustedCardMode: liveState.view.tavernRuntimePolicy && liveState.view.tavernRuntimePolicy.trustedCardMode })
 					: React.createElement(TavernPlainText, { text: text });
 				const [copied, setCopied] = React.useState(false);
 				const copyTimer = React.useRef(null);
@@ -7665,7 +7444,7 @@ window.__ModuleLoader__.load({
 					return { turn: turnRef, seq: data.finalNode.seq, openFile: props.openFile };
 				}, [turnRef, data.finalNode, tail, props.openFile]);
 				const mentions = React.useMemo(function () { return owner === undefined ? undefined : props.fileMentions(owner); }, [owner, props.fileMentions]);
-				if (nativeMessage.hidden) return null;
+				if (nativeMessage.hidden || (props.node.kind === 'tavern-opening-display' && !projection)) return null;
 				// The preparation dialog already owns the live opening preview. Replaying it
 				// without a session context here would execute card scripts a second time.
                 const bodyId = liveState.view && isPlayMode(liveState.view.mode) && liveState.view.nativeBodyMessageIds && liveState.view.nativeBodyMessageIds[storyTurn];
@@ -7678,7 +7457,7 @@ window.__ModuleLoader__.load({
 					streaming: data.status === "running",
 					interrupted: data.status === "interrupted",
 					projection: projection,
-					helperContext: liveState.view && liveState.view.tavernHelper,
+					foldCode:tavernCocktailFoldsCode(liveState.view), helperContext: liveState.view && liveState.view.tavernHelper,
 					trustedCardMode: Boolean(liveState.view && liveState.view.tavernRuntimePolicy && liveState.view.tavernRuntimePolicy.trustedCardMode),
 					eagerFrame: storyTurn > 0 && storyTurn === latestProjectionTurn,
                     htmlRecentStoryTurns: liveState.view?.recentStoryTurns || [],
@@ -7697,7 +7476,7 @@ window.__ModuleLoader__.load({
 				const mvuReceiptNode = mvuReceipt ? React.createElement(TavernMvuReceipt, { receipt: mvuReceipt, sessionId: props.sessionId, turn: storyTurn, canRetry: storyTurn === liveState.view?.latestAssistantTurn }) : null;
 				const sceneImagesEnabled = Boolean(liveState.view && liveState.view.releaseCapabilities && liveState.view.releaseCapabilities.sceneImages);
 				const illustration = sceneImagesEnabled && settled && storyTurn > 0 && isPlayMode(liveState.view && liveState.view.mode) && !sessionTransitioning ? React.createElement(SceneIllustration, { key: props.sessionId + ":" + storyTurn, sessionId: props.sessionId, turn: storyTurn }) : null;
-				return React.createElement(TavernSpCarrierSurface,{identity:adopted&&!sessionTransitioning&&Number.isInteger(logicalId)?{sessionId:props.sessionId,messageId:logicalId,lifecycleRevision:Number(liveState.view?.tavernHelper?.lifecycleRevision||0),bodyId,swipeId:Number(liveState.view?.tavernHelper?.messages?.[logicalId]?.swipe_id||0)}:null},React.createElement("div", { className: "dsh-tavern-assistant", "data-streaming": data.status === "running" || undefined }, rendered, illustration, mvuReceiptNode));
+				return React.createElement(TavernSpCarrierSurface,{identity:adopted&&!sessionTransitioning&&Number.isInteger(logicalId)?{sessionId:props.sessionId,messageId:logicalId,lifecycleRevision:Number(liveState.view?.tavernHelper?.lifecycleRevision||0),bodyId,swipeId:Number(liveState.view?.tavernHelper?.messages?.[logicalId]?.swipe_id||0)}:null},React.createElement("div", { className: "dsh-tavern-assistant", "data-streaming": data.status === "running" || undefined }, rendered, illustration, mvuReceiptNode, adopted && !sessionTransitioning && liveState.view.replySwipes?.[storyTurn] ? React.createElement(ReplySwipeControl,{sessionId:props.sessionId,row:liveState.view.replySwipes[storyTurn]}) : null));
 			}
 			function TavernForkAssistantAction(props) {
 				const liveState = useLiveTavernView(props.sessionId, String(props.messageId || ""));
@@ -7709,20 +7488,54 @@ window.__ModuleLoader__.load({
 				const forkTurn = Number(view && view.forkTurnsByMessageId && view.forkTurnsByMessageId[String(props.messageId || "")]) || 0;
 				const canFork = view && isPlayMode(view.mode) && forkTurn > 0;
 				if (!canFork) return null;
-				async function fork() {
+				async function fork(polish) {
 					if (forking) return;
 					setForking(true);
-					try { await tavernConversationForkRequests.request({ sessionId: props.sessionId, turn: forkTurn }); }
+					try { await tavernConversationForkRequests.request({ sessionId: props.sessionId, turn: forkTurn, polish:polish===true }); }
 					catch (error) { tavernErrorHub.report("分叉对话", error); }
 					finally { setForking(false); }
 				}
-				return React.createElement(DshUi.Tooltip, { label: forking ? "正在分叉…" : "从这一轮分叉", side: "bottom" },
+				return React.createElement(React.Fragment,null,React.createElement(DshUi.Tooltip, { label: forking ? "正在分叉…" : "从这一轮分叉", side: "bottom" },
 					React.createElement("button", { type: "button", className: "dsh-tavern-message-fork", "aria-label": "从这一轮分叉", disabled: forking, onClick: fork },
-						React.createElement(DshUi.IconBranchOutlineRegular, null)));
+						React.createElement(DshUi.IconBranchOutlineRegular, null))),
+                    forkTurn!==view.latestAssistantTurn && !view.openingStoryTurns?.includes(forkTurn) ? React.createElement("button",{type:"button",disabled:forking,onClick:()=>fork(true)},"在分支中精修") : null);
 			}
+            // rc.5 hides whitespace-only assistant steps before the renderer runs.
+            // The greeting can still have an interactive, regex-rendered body.
+            function tavernOpeningDisplayNode() {
+                return {
+                    kind: 'tavern-opening-display', target: 'chat',
+                    match: { 'assistant/message': event => {
+                        const message = event.data?.message;
+                        if (event.surfaceOp !== 'append' || event.data.turn !== 1 ||
+                            message?.source?.provider !== 'dsh-tavern' || message.source.model !== 'character-card' ||
+                            !Array.isArray(message.content) || message.content.some(part => part.type !== 'text' || part.text.trim())) return null;
+                        return {id:message.id,role:'start'};
+                    } },
+                    start: (_context, match) => {
+                        const {seq,time,data} = match.event;
+                        const blocks = data.message.content.map(part => ({kind:'text',text:part.text}));
+                        const finalNode = {kind:'assistant',seq,time,turn:data.turn,step:data.step,messageId:data.message.id,blocks};
+                        return {status:'settled',blocks,finalNode};
+                    },
+                    update: context => context.state,
+                    buildViewNode: context => context.state && ({
+                        key:context.key, id:context.id, kind:'tavern-opening-display', target:'chat',
+                        location:context.start.location, anchorSeq:context.state.finalNode.seq,
+                        visibility:'visible', groupTree:'turn', data:context.state
+                    })
+                };
+            }
 			function register(input) {
 				const scriptOwner = createTavernScriptSessionOwner({ sessions: input.ctx.sessions });
 				const executeSlash = createTavernFrameSlashExecutor(input.ctx);
+                input.ctx.inject?.(['uiConversation'], scope => scope.uiConversation.events.register(tavernOpeningDisplayNode()));
+                input.ctx.effect(function () {
+                    return input.slots.inject("conversation.chat.node", () => input.slots.register({
+                        name:"conversation.chat.node",key:"tavern-opening-display",
+                        inject:sessionId=>({fileMentions:owner=>input.ctx.get("chatFileMentions")?.forClosing(owner,sessionId)})
+                    }, props=>React.createElement(TavernWindowedNode,{...props,bodyComponent:TavernAssistantNodeView,executeSlash})));
+                }, 'dsh-tavern: render presentation-only opening');
 				input.ctx.effect(function () {
 					scriptOwner.start();
 					return function () { scriptOwner.dispose(); };
@@ -8151,15 +7964,20 @@ window.__ModuleLoader__.load({
 			function notifyDataChanged(kinds) {
 				notifyTavernDataChanged(kinds, "sidebar");
 			}
+			const cardListRevision=React.useRef(0);
+			function refreshSidebarCards(){
+				const revision=++cardListRevision.current;
+				return call("listCards").then(result=>{
+					if(revision===cardListRevision.current){setCards(result.cards||[]);tavernErrorHub.resolve("左侧栏人物卡")}
+				},error=>{if(revision===cardListRevision.current)tavernErrorHub.report("左侧栏人物卡",error)});
+			}
 			function refresh() {
 				// Retirement annotations refresh independently. Their coalesced repeat
 				// chain may remain active while native session metadata changes; it must
 				// not keep navigation/new-game controls busy after required lists arrive.
 				void Promise.resolve().then(function () { return tavernRetirementNotices.refresh(); }).catch(function (err) { tavernErrorHub.report("后台会话标注", err); });
 				return Promise.all([
-					call("listCards").then(function (result) {
-						setCards(result.cards || []); tavernErrorHub.resolve("左侧栏人物卡");
-					}, function (err) { tavernErrorHub.report("左侧栏人物卡", err); }),
+					refreshSidebarCards(),
 					call("listSessions").then(function (result) {
 						const sessions = result.sessions || [];
 						setHistory(sessions); setTrustedCardMode(result.capabilities?.trustedCardMode === true); publishSessionModes(sessions);
@@ -8178,8 +7996,10 @@ window.__ModuleLoader__.load({
 			React.useEffect(function () {
 				refresh();
 				function onData(event) { if (tavernDataChangeAffects(event, ["cards", "sessions"], "sidebar")) refresh(); }
+				const warmed=event=>{cardListRevision.current++;setCards(event.detail);tavernErrorHub.resolve("左侧栏人物卡")};
+				window.addEventListener("dsh-tavern-warmed-cards",warmed);
 				window.addEventListener("dsh-tavern-data-changed", onData);
-				return function () { window.removeEventListener("dsh-tavern-data-changed", onData); };
+				return function () { window.removeEventListener("dsh-tavern-data-changed", onData);window.removeEventListener("dsh-tavern-warmed-cards",warmed); };
 			}, []);
 			React.useEffect(function () {
 				if (!current) return;
@@ -8304,7 +8124,7 @@ window.__ModuleLoader__.load({
 				setError("");
 				setPicking(true);
 				// Agent and filesystem imports do not emit this page's local events.
-				void call("listCards").then(result=>{setCards(result.cards || []);tavernErrorHub.resolve("左侧栏人物卡");},error=>tavernErrorHub.report("左侧栏人物卡",error));
+				void refreshSidebarCards();
 				void call("preparePlayStart").catch(function (error) { console.warn("dsh-tavern: 游戏启动资源预热失败，将在开始时读取", error); });
 			}
 			async function allowPickerExit() {
@@ -8729,7 +8549,7 @@ window.__ModuleLoader__.load({
 				} catch (err) { setError(String(err && err.message || err)); }
 				finally { setBusy(false); }
 			}
-			async function forkConversation(item, currentTitle, turn) {
+			async function forkConversation(item, currentTitle, turn, request = {}) {
 				setMenuSession(null);
 				setBusy(true); setError("");
 				let targetSessionId = "";
@@ -8742,22 +8562,25 @@ window.__ModuleLoader__.load({
 						chatId: item.chatId,
 						sessionId: item.sessionId,
 						targetSessionId: targetSessionId,
-						turn: plan.turn, sourceRevision: plan.sourceRevision, atSeq: plan.atSeq
+						turn: plan.turn, sourceRevision: plan.sourceRevision, atSeq: plan.atSeq, route:request.route
 					});
 					forkCreated = true;
-					const forkTitle = (currentTitle || item.cardName + "的新对话") + " · 分支";
+					const forkTitle = (currentTitle || item.cardName + "的新对话") + " · " + (request.route?.title || "分支");
 					try { await props.renameSession(targetSessionId, forkTitle); }
 					catch (renameError) { console.warn("dsh-tavern: 分叉已创建，但自动命名失败", renameError); }
 					const pending = { sessionId: targetSessionId, targetMode: item.mode };
 					setPendingOpen(pending);
 					await finishPendingOpen(pending);
+                    if(request.polish)await openProsePanel(targetSessionId);
                     });
+                    return targetSessionId;
 				} catch (err) {
 					if (targetSessionId && !forkCreated) {
 						try { await props.archiveSession(targetSessionId); }
 						catch (archiveError) { if (!isMissingSessionArchiveError(archiveError)) console.warn("dsh-tavern: 清理分叉目标 Session 失败", archiveError); }
 					}
 					setError("分叉对话失败：" + String(err && err.message || err));
+                    if(request.route || request.polish)throw err;
 				} finally { setBusy(false); }
 			}
 			React.useEffect(function () {
@@ -8767,7 +8590,7 @@ window.__ModuleLoader__.load({
 					if (!item) throw new Error("找不到当前游玩存档");
 					const summary = summaries[item.sessionId];
 					const title = item.title || (summary && summary.displayTitle ? summary.displayTitle : item.cardName + "的新对话");
-					return forkConversation(item, title, request.turn);
+					return forkConversation(item, title, request.turn,request);
 				});
 			}, [history, summaries, busy]);
 			async function exportCard(card) {
@@ -8892,9 +8715,9 @@ window.__ModuleLoader__.load({
 						h("div", { className: "dsh-tavern-player-name-help" }, "可以填写姓名、昵称或身份；默认沿用你上次使用的称呼，也可以在这里针对本局修改。开场白预览会随之更新。")
 					) : null,
 				openingPicker.openings.length > 1 ? h("div", { className: "dsh-tavern-greeting-nav" },
-					h("button", { className: "dsh-tavern-btn", disabled: busy || Boolean(openingPicker.retrySessionId), "aria-label": "上一条开场白", onClick: function () { setOpeningPicker(Object.assign({}, openingPicker, { index: (openingPicker.index - 1 + openingPicker.openings.length) % openingPicker.openings.length })); } }, "←"),
+					h("button", { className: "dsh-tavern-btn", disabled: busy || Boolean(openingPicker.retrySessionId), "aria-label": "上一条开场白", onClick: function () { setOpeningPicker(Object.assign({}, openingPicker, { index: (openingPicker.index - 1 + openingPicker.openings.length) % openingPicker.openings.length })); } }, "← 上一开场"),
 					h("div", { className: "dsh-tavern-greeting-count" }, (openingPicker.index + 1) + " / " + openingPicker.openings.length),
-					h("button", { className: "dsh-tavern-btn", disabled: busy || Boolean(openingPicker.retrySessionId), "aria-label": "下一条开场白", onClick: function () { setOpeningPicker(Object.assign({}, openingPicker, { index: (openingPicker.index + 1) % openingPicker.openings.length })); } }, "→")
+					h("button", { className: "dsh-tavern-btn", disabled: busy || Boolean(openingPicker.retrySessionId), "aria-label": "下一条开场白", onClick: function () { setOpeningPicker(Object.assign({}, openingPicker, { index: (openingPicker.index + 1) % openingPicker.openings.length })); } }, "下一开场 →")
 				) : (!openingPicker.preparing && openingPicker.openings.length === 0 ? h("div", { className: "dsh-tavern-side-empty" }, "这张人物卡没有开场白，将从空白场景开始。") : null),
 				selectedOpening ? h("div", {
 					// A new card must not inherit the previous card's visible iframe/height
@@ -9845,6 +9668,7 @@ window.__ModuleLoader__.load({
 					h("div", { className: "dsh-tavern-profile-section-title" }, "当前游戏"),
 					h("div", { className: "dsh-tavern-profile-current" }, h("strong", null, currentConversation.enabled ? active && active.name || "默认画像" : "未使用画像"),
 						h("div", { className: "dsh-tavern-user-profile-actions" }, h("button", { className: "dsh-tavern-btn", disabled: busy || editing, onClick: function () { setChoosing(!choosing); } }, currentConversation.enabled ? "更换" : "选择画像"), currentConversation.enabled ? h("button", { className: "dsh-tavern-btn", disabled: busy || editing, onClick: function () { toggleCurrent(false); } }, "停用") : null)),
+					currentConversation.enabled ? h("details", null, h("summary",null,"本局实际使用的画像 · "+(active?.name || currentConversation.profileId)+" · 版本 "+currentConversation.revision),h("p",{style:{whiteSpace:"pre-wrap"}},currentConversation.snapshot)) : null,
 					outdated ? h("div", { className: "dsh-tavern-profile-update" }, h("span", null, "画像已修改，这局仍使用修改前的内容。"), h("button", { className: "dsh-tavern-btn", disabled: busy || editing, onClick: function () { toggleCurrent(true, active.id); } }, "更新到当前游戏")) : null,
 					choosing ? h("div", { className: "dsh-tavern-profile-choices" }, h("p", null, "选择后会提示缓存失效，确认才生效。"), profiles.filter(function (item) { return item.hasConfirmed; }).map(function (item) { return h("button", { key: item.id, className: "dsh-tavern-btn", disabled: busy || item.id === active?.id, onClick: function () { toggleCurrent(true, item.id); } }, item.name + (item.id === active?.id ? " · 使用中" : "")); }), !profiles.some(function (item) { return item.hasConfirmed; }) ? h("p", null, "还没有可用画像，请先在下方建立并确认。") : null) : null
 				) : null,
@@ -10006,6 +9830,8 @@ window.__ModuleLoader__.load({
 				const [selectedCardPaths, setSelectedCardPaths] = React.useState({});
 				const [view, setView] = React.useState(null);
 				const [openedScript, setOpenedScript] = React.useState(null);
+                const pageRequest = React.useRef(0);
+                const [bookGroups,saveBookGroups]=useReadingPreference("dsh-tavern:book-groups",{});
 				const [error, setError] = usePersistentError("剧本库");
 			const [busy, setBusy] = React.useState(false);
 			const sourceInput = React.useRef(null);
@@ -10028,19 +9854,21 @@ window.__ModuleLoader__.load({
 				catch (err) { setError(String(err && err.message || err)); }
 				finally { setBusy(false); }
 			}
-				async function openScript(item) {
+				async function openScript(item, page = 0) {
+                    const id = ++pageRequest.current;
 					setBusy(true); setError("");
 					try {
-						const result = await rpc("getResource", { path: item.path }, props.sessionId);
-						setOpenedScript({ path: item.path, title: item.title, text: result.text || "" });
-					} catch (err) { setError(String(err && err.message || err)); }
-					finally { setBusy(false); }
+						const result = await rpc("getResourcePage", { path: item.path, page, revision:item.revision }, props.sessionId);
+                        if (id === pageRequest.current) setOpenedScript({ ...result, title:item.title });
+                    } catch (err) { if (id === pageRequest.current) setError(String(err && err.message || err)); }
+                    finally { if (id === pageRequest.current) setBusy(false); }
 				}
 			React.useEffect(function () {
+                setOpenedScript(null); setBusy(false);
 				refresh();
 				function onData(event) { if (tavernDataChangeAffects(event, ["scripts", "cards", "sessions"], "resources")) refresh(); }
 				window.addEventListener("dsh-tavern-data-changed", onData);
-				return function () { resourceRequest.current += 1; window.removeEventListener("dsh-tavern-data-changed", onData); };
+				return function () { resourceRequest.current += 1; pageRequest.current++; window.removeEventListener("dsh-tavern-data-changed", onData); };
 			}, [props.sessionId]);
 			const h = React.createElement;
 			const mounted = view && view.workspace && Array.isArray(view.workspace.mountedResources) ? view.workspace.mountedResources : [];
@@ -10052,14 +9880,14 @@ window.__ModuleLoader__.load({
 				const name = await askTavernText({ title: "重命名文件", initialValue: current, maxLength: 120 });
 				if (name === null || name === current) return;
 				setBusy(true); setError("");
-				try { await rpc("renameResource", { path: item.path, name: name }, props.sessionId); await refresh(); notifyTavernDataChanged(["scripts", "cards", "sessions"], "resources"); }
+				try { const result=await rpc("renameResource", { path: item.path, name: name }, props.sessionId); if (bookGroups[item.path]) { const next={...bookGroups,[result.resource.path]:bookGroups[item.path]}; delete next[item.path];saveBookGroups(next); } await refresh(); notifyTavernDataChanged(["scripts", "cards", "sessions"], "resources"); }
 				catch (err) { setError(String(err && err.message || err)); }
 				finally { setBusy(false); }
 			}
 				async function deleteResource(item) {
 					if (!(await askConfirm("删除剧本“" + item.title + "”吗？\n工作版和原版都会删除。"))) return;
 				setBusy(true); setError("");
-				try { await rpc("deleteResource", { path: item.path }, props.sessionId); await refresh(); notifyTavernDataChanged(["scripts", "cards", "sessions"], "resources"); }
+				try { await rpc("deleteResource", { path: item.path }, props.sessionId); if (bookGroups[item.path]) {const next={...bookGroups};delete next[item.path];saveBookGroups(next);} await refresh(); notifyTavernDataChanged(["scripts", "cards", "sessions"], "resources"); }
 				catch (err) { setError(String(err && err.message || err)); }
 					finally { setBusy(false); }
 				}
@@ -10092,24 +9920,25 @@ window.__ModuleLoader__.load({
 					return h("div", { key: path, className: "dsh-tavern-resource-row" },
 					name,
 					meta ? h("span", { className: "dsh-tavern-resource-meta" }, meta) : null,
-					h("details", { className: "dsh-tavern-resource-more", onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }, onKeyDown: event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary").focus(); } }, onClick: event => { if (event.target.closest("button:not(:disabled)")) event.currentTarget.open = false; } }, h("summary", { "aria-label": "剧本操作：" + label }, "更多"), h("div", { className: "dsh-tavern-resource-more-items", role: "group", "aria-label": "剧本操作：" + label }, h("button", { className: "dsh-tavern-resource-at", disabled: busy, title: "重命名真实文件", onClick: function () { renameResource(item, label); } }, "重命名"), h("button", { className: "dsh-tavern-resource-at", disabled: busy, title: "删除剧本", onClick: function () { deleteResource(item); } }, "删除"), view && view.mode === "card" ? h("button", { className: "dsh-tavern-resource-at" + (on ? " mounted" : ""), title: on ? "再次在对话中引用" : "在对话中引用", onClick: function () { props.appendMention(kind, path, label); } }, "在对话中引用") : null)),
+					h("details", { className: "dsh-tavern-resource-more", onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }, onKeyDown: event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary").focus(); } }, onClick: event => { if (event.target.closest("button:not(:disabled)")) event.currentTarget.open = false; } }, h("summary", { "aria-label": "剧本操作：" + label }, "更多"), h("div", { className: "dsh-tavern-resource-more-items", role: "group", "aria-label": "剧本操作：" + label }, h("button",{className:"dsh-tavern-resource-at",onClick:async()=>{const value=await askTavernText({title:"剧本分组",initialValue:bookGroups[path]||"",description:"留空按绑定状态自动分组",maxLength:64}); if(value!==null) saveBookGroups({...bookGroups,[path]:value.trim()});}},"设置分组"), h("button", { className: "dsh-tavern-resource-at", disabled: busy, title: "重命名真实文件", onClick: function () { renameResource(item, label); } }, "重命名"), h("button", { className: "dsh-tavern-resource-at", disabled: busy, title: "删除剧本", onClick: function () { deleteResource(item); } }, "删除"), view && view.mode === "card" ? h("button", { className: "dsh-tavern-resource-at" + (on ? " mounted" : ""), title: on ? "再次在对话中引用" : "在对话中引用", onClick: function () { props.appendMention(kind, path, label); } }, "在对话中引用") : null)),
 						binding
 				);
 			}
 			function group(title, kind, items, actions) {
-				return h("section", { className: "dsh-tavern-resource-group" },
+				return h("section", { key:title,className: "dsh-tavern-resource-group" },
 					h("div", { className: "dsh-tavern-resource-group-title" }, h("span", null, title + " · " + items.length), actions || null),
 					items.length ? items.map(function (item) { return row(kind, item); }) : h("div", { className: "dsh-tavern-status-empty" }, "暂无")
 				);
 			}
 				if (openedScript) return h("div", { className: "dsh-tavern-resources" },
-					h("div", { className: "dsh-tavern-status-head" }, h("button", { className: "dsh-tavern-btn", onClick: function () { setOpenedScript(null); } }, "← 返回剧本库"), h("div", { className: "dsh-tavern-status-title" }, openedScript.title)),
-					error ? h("div", { className: "dsh-tavern-dock-error" }, error) : h("pre", { className: "dsh-tavern-resource-body dsh-tavern-script-preview" }, openedScript.text)
+					h("div", { className: "dsh-tavern-status-head" }, h("button", { className: "dsh-tavern-btn", onClick: function () { pageRequest.current++; setBusy(false); setOpenedScript(null); } }, "← 返回剧本库"), h("div", { className: "dsh-tavern-status-title" }, openedScript.title)),
+					h("nav",{"aria-label":"剧本分页"},h("button",{disabled:busy || openedScript.page===0,onClick:()=>openScript(openedScript,openedScript.page-1)},"上一页"),h("span",null," 第 "+(openedScript.page+1)+" / "+openedScript.pages+" 页 "),h("button",{disabled:busy || openedScript.page+1>=openedScript.pages,onClick:()=>openScript(openedScript,openedScript.page+1)},"下一页")),
+                    error && h("div",{role:"alert"},error),h("pre", { className: "dsh-tavern-resource-body dsh-tavern-script-preview" }, openedScript.text)
 				);
 				const sourceActions = h("div", { className: "dsh-tavern-resource-actions" }, h("button", { className: "dsh-tavern-resource-import", disabled: busy, onClick: function () { sourceInput.current && sourceInput.current.click(); } }, "导入剧本"), h("input", { ref: sourceInput, type: "file", accept: ".txt,.md,.json,.epub,text/plain,text/markdown,application/json,application/epub+zip", style: { display: "none" }, onChange: function (event) { const file = event.target.files && event.target.files[0]; importSourceResource(file); event.target.value = ""; } }));
 				return h("div", { className: "dsh-tavern-resources" },
 						h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "剧本库"), h("div", { className: "dsh-tavern-question-sub" }, "人工修改共享剧本并绑定人物卡；更换或解绑会影响使用这张卡的剧本对话。")),
-					h("div", { className: "dsh-tavern-resource-body" }, error ? h("div", { className: "dsh-tavern-dock-error" }, error) : null, group("剧本", "source", resources.resources || [], sourceActions))
+					h("div", { className: "dsh-tavern-resource-body" }, error ? h("div", { className: "dsh-tavern-dock-error" }, error) : null, sourceActions, ...Array.from((resources.resources || []).reduce((groups,item)=>{const name=bookGroups[item.path] || (item.boundCards?.length ? "已绑定" : "未绑定"); if(!groups.has(name))groups.set(name,[]); groups.get(name).push(item);return groups;},new Map()), ([name,items])=>group(name,"source",items)),resources.resources?.length ? null : h("p",null,"暂无剧本"))
 			);
 		}
 		function register(input) {
@@ -10180,6 +10009,7 @@ window.__ModuleLoader__.load({
 				const [importFeedback, setImportFeedback] = React.useState(null);
 				const [catalog, refresh] = usePresetCatalog(props.scope.sessionId, setError);
                 const [presetUndo,setPresetUndo]=React.useState(null);
+                const [folded,saveFolded]=useReadingPreference("dsh-tavern:preset-phase-folds",{});
 				const [detailPath, setDetailPath] = React.useState("");
 				const [preset, setPreset] = React.useState(null);
 				const [entryDrafts, setEntryDrafts] = React.useState({});
@@ -10338,8 +10168,8 @@ window.__ModuleLoader__.load({
 				}
 				function phaseSection(phase, title, description, entries) {
 					return h("section", { className: "dsh-tavern-preset-phase phase-" + phase, "aria-label": title, ...presetDropHandlers(phase) },
-						h("div", { className: "dsh-tavern-preset-phase-head" }, h("div", null, h("div", { className: "dsh-tavern-preset-phase-title" }, title), h("div", { className: "dsh-tavern-preset-phase-description" }, description)), h("span", { className: "dsh-tavern-preset-phase-count" }, entries.length + " 项")),
-						entries.map(entry => h(React.Fragment, { key: entry.entryKey }, dropZone(phase, entry.entryKey), entryRow(entry))), dropZone(phase), entries.length ? null : h("div", { className: "dsh-tavern-preset-phase-empty" }, "此段暂无提示词，可将条目拖到这里"));
+						h("div", { className: "dsh-tavern-preset-phase-head" }, h("div", null, h("button", { type:"button",className:"dsh-tavern-preset-phase-title","aria-expanded":!folded[preset.path+"|"+phase],onClick:()=>saveFolded({...folded,[preset.path+"|"+phase]:!folded[preset.path+"|"+phase]}) }, (folded[preset.path+"|"+phase]?"▸ ":"▾ ")+title), h("div", { className: "dsh-tavern-preset-phase-description" }, description)), h("span", { className: "dsh-tavern-preset-phase-count" }, entries.length + " 项")),
+						!folded[preset.path+"|"+phase] && entries.map(entry => h(React.Fragment, { key: entry.entryKey }, dropZone(phase, entry.entryKey), entryRow(entry))), !folded[preset.path+"|"+phase] && dropZone(phase), entries.length || folded[preset.path+"|"+phase] ? null : h("div", { className: "dsh-tavern-preset-phase-empty" }, "此段暂无提示词，可将条目拖到这里"));
 				}
                 if(props.regexOnly)return h('div',{className:'dsh-tavern-presets','data-regex-editor':true},error?h('div',{className:'dsh-tavern-dock-error',role:'alert'},error):null,
                     preset&&preset.path===detailPath?h('div',{className:'dsh-tavern-preset-detail'},h('div',{className:'dsh-tavern-status-head'},h('strong',null,preset.title+' · '+(preset.extractableRegexScripts||[]).length+' 条正则'),presetDirty?h('button',{className:'dsh-tavern-btn',onClick:()=>{setEntryDrafts({});setRegexDrafts({})}},'放弃所有条目编辑'):null),...(preset.extractableRegexScripts||[]).map(regexRow)):h('p',null,props.initialPath?'正在读取正则…':'请选择含正则的外部预设。'));
@@ -10446,6 +10276,7 @@ window.__ModuleLoader__.load({
 						h("div", { className: "dsh-tavern-card-field dsh-tavern-worldbook-content" }, h("label", null, "内容"), h("textarea", { className: "large", value: entry.content || "", onChange: function (event) { updateEntry(entry.ref, { content: event.target.value }); } })),
 						h("details", { className: "dsh-tavern-worldbook-entry-settings" }, h("summary", null, "条目设置"),
 						h("div", { className: "dsh-tavern-card-field" }, h("label", null, "标题 / 备注"), h("input", { value: entry.comment || "", onChange: function (event) { updateEntry(entry.ref, { comment: event.target.value, title: event.target.value }); } })),
+						entry.constant ? null : h("label", null, "游玩召回扫描楼数（1–10，留空时无命中会补查上一楼相关条目）", h("input", {type:"number", min:1, max:10, value:entry.scanDepth ?? "", onChange:event=>updateEntry(entry.ref,{scanDepth:event.target.value===""?null:Math.max(1,Math.min(10,Number(event.target.value)))})})),
 						entry.constant ? null : h("div", { className: "dsh-tavern-card-field" }, h("label", null, "主触发词"), h("input", { value: textList(entry.primaryKeys), placeholder: "逗号分隔；支持 /pattern/flags", onChange: function (event) { updateEntry(entry.ref, { primaryKeys: parseList(event.target.value) }); } })),
 							entry.constant ? null : h("div", { className: "dsh-tavern-card-field" }, h("label", null, "二级触发词"), h("input", { value: textList(entry.secondaryKeys), placeholder: "逗号分隔", onChange: function (event) { updateEntry(entry.ref, { secondaryKeys: parseList(event.target.value) }); } })),
 							h("div", { className: "dsh-tavern-worldbook-checks" },
@@ -10752,11 +10583,11 @@ window.__ModuleLoader__.load({
 			if (recordLoading) return h("div", { className: "dsh-tavern-library" }, h("div", { className: "dsh-tavern-empty" }, "正在读取世界书…"));
 			if (record) {
 				const actions = h("div", { className: "dsh-tavern-library-head-actions" }, h("button", { className: "dsh-tavern-btn", onClick: exportFile }, "导出"), record.source.kind === "standalone" ? h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: rename }, "重命名文件") : null, h("button", { className: "dsh-tavern-btn", disabled: busy || bindingBusy, onClick: function () { remove(record.source, record.view.displayName); } }, "删除世界书"), error ? h("div", { className: "dsh-tavern-dock-error" }, error) : null);
-				return h(React.Fragment,null,h(GlobalWorldbookPicker,{sessionId:props.scope.sessionId}),['story','script'].includes(sessionMode)?h(TavernPrivateWorldbookChanges,{sessionId:props.scope.sessionId}):null,h(WorldBookEditor, { record: record, onDirty:value=>{detailDirty.current=value;props.onDirty?.(value)}, sessionId: props.scope.sessionId, onBack: clear, actions: actions, bindingPanel: bindingPanel(), onSaved: function (result) { setRecord(result); refresh(); } }));
+				return h(React.Fragment,null,h(GlobalWorldbookPicker,{sessionId:props.scope.sessionId}),['story','script'].includes(sessionMode)?h(GameWorldbookDetails,{sessionId:props.scope.sessionId}):null,h(WorldBookEditor, { record: record, onDirty:value=>{detailDirty.current=value;props.onDirty?.(value)}, sessionId: props.scope.sessionId, onBack: clear, actions: actions, bindingPanel: bindingPanel(), onSaved: function (result) { setRecord(result); refresh(); } }));
 			}
 			function row(item) { const source = item.kind === "card" ? { kind: "card", cardPath: item.cardPath } : { kind: "standalone", path: item.path }; const resourcePath = item.kind === "card" ? item.cardPath : item.path; return h("div", { key: resourcePath, className: "dsh-tavern-card-pick-wrap" }, h("button", { className: "dsh-tavern-library-card", disabled: busy, onClick: function () { load(source); } }, h("b", null, item.name), h("span", null, item.entryCount + " 条 · " + item.enabledCount + " 条启用" + (item.diagnostics ? " · " + item.diagnostics + " 个诊断" : "")), item.cardName ? h("span", null, "来自人物卡：" + item.cardName) : null), sessionMode === "card" ? h("button", { className: "dsh-tavern-resource-at", title: "在对话中引用", onClick: function () { props.appendMention("worldbook", resourcePath, item.name); } }, "在对话中引用") : null); }
 			function group(title, items) { items=items.filter(item=>(item.name+' '+(item.cardName||'')).toLocaleLowerCase().includes(bookQuery.trim().toLocaleLowerCase()));return h("section", { key: title, className: "dsh-tavern-resource-group" }, h("div", { className: "dsh-tavern-resource-group-title" }, h("span", null, title + " · " + items.length)), items.length ? items.map(row) : h("div", { className: "dsh-tavern-status-empty" }, "暂无")); }
-			return h("div", { className: "dsh-tavern-library" }, h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "世界书库"), h("div", { className: "dsh-tavern-question-sub" }, "独立世界书与人物卡内置世界书共用编辑界面"), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { importInput.current && importInput.current.click(); } }, "导入世界书"), h("input", { ref: importInput, type: "file", accept: ".json,application/json", style: { display: "none" }, onChange: function (event) { const file = event.target.files && event.target.files[0]; importFile(file); event.target.value = ""; } })), h("div", { className: "dsh-tavern-resource-body" },h(GlobalWorldbookPicker,{sessionId:props.scope.sessionId}),['story','script'].includes(sessionMode)?h(TavernPrivateWorldbookChanges,{sessionId:props.scope.sessionId}):null,h("input",{type:"search","aria-label":"搜索要编辑的世界书",placeholder:"搜索要查看或编辑的世界书…",value:bookQuery,onChange:e=>setBookQuery(e.target.value)}),
+			return h("div", { className: "dsh-tavern-library" }, h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "世界书库"), h("div", { className: "dsh-tavern-question-sub" }, "独立世界书与人物卡内置世界书共用编辑界面"), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: function () { importInput.current && importInput.current.click(); } }, "导入世界书"), h("input", { ref: importInput, type: "file", accept: ".json,application/json", style: { display: "none" }, onChange: function (event) { const file = event.target.files && event.target.files[0]; importFile(file); event.target.value = ""; } })), h("div", { className: "dsh-tavern-resource-body" },h(GlobalWorldbookPicker,{sessionId:props.scope.sessionId}),['story','script'].includes(sessionMode)?h(GameWorldbookDetails,{sessionId:props.scope.sessionId}):null,h("input",{type:"search","aria-label":"搜索要编辑的世界书",placeholder:"搜索要查看或编辑的世界书…",value:bookQuery,onChange:e=>setBookQuery(e.target.value)}),
 				h("div", { className: "dsh-tavern-worldbook-note" }, "常驻条目随人物卡进入稳定前缀；非常驻条目按关键词确定性匹配，每轮上限按玩法设置，实际注入后冷却 10 个剧情回合。世界书不再调用后台 Agent。尚未支持的酒馆字段仍会原样保留。"),
 				h("label", { className: "dsh-tavern-worldbook-sort" },
 					h("span", { className: "dsh-tavern-worldbook-sort-icon", "aria-hidden": "true" }, "↕"),
@@ -10848,11 +10679,18 @@ window.__ModuleLoader__.load({
 					});
 				}
 				function onActivate() { refreshModule.current.activate(function () { if (selectedCardRef.current) loadCard(selectedCardRef.current); else refreshCards(); }); }
+				function warmed(event) {
+					cardsRequest.current++;setCards(event.detail);setError("");
+					const selected=selectedCardRef.current;
+					if(selected)loadCard(event.detail.some(card=>card.path===selected)?selected:"");
+				}
+				window.addEventListener("dsh-tavern-warmed-cards",warmed);
 				function onVisibility() { if (document.visibilityState === "visible") onActivate(); }
 				window.addEventListener("dsh-tavern-data-changed", onData);
 				window.addEventListener("focus", onActivate);
 				document.addEventListener("visibilitychange", onVisibility);
 				return function () {
+					window.removeEventListener("dsh-tavern-warmed-cards",warmed);
 					window.removeEventListener("dsh-tavern-data-changed", onData);
 					window.removeEventListener("focus", onActivate);
 					document.removeEventListener("visibilitychange", onVisibility);
@@ -11855,6 +11693,8 @@ window.__ModuleLoader__.load({
                     ) : null
                 );
             }
+        // @include modules/creative-play.js
+        // @include modules/story-ledger.js
 			function TavernStatusPanel(props) {
             const [designRemoving, setDesignRemoving] = React.useState("");
             const askConfirm = useTavernConfirm([props.sessionId,props.scope?.sessionId,props.cardPath,props.path,props.card?.path,props.view?.card?.path,props.record?.source?.path,props.record?.source?.cardPath].join("\n"));
@@ -11882,6 +11722,8 @@ window.__ModuleLoader__.load({
 			}, [liveState.error, missingCard]);
 			// 87c4b25a: the 设计人物 button runs one background design task; follow it while it runs.
 			const [designBusy, setDesignBusy] = React.useState(false);
+            const [designPreview,setDesignPreview]=React.useState(null);
+            const [designNotice,setDesignNotice]=React.useState("");
 			const [designError, setDesignError] = React.useState("");
 			const designStatus = view && view.characterDesignTask && view.characterDesignTask.status;
 			React.useEffect(function () {
@@ -11890,13 +11732,24 @@ window.__ModuleLoader__.load({
 				return function () { clearInterval(timer); };
 			}, [designStatus, props.sessionId]);
 			async function designCharacter() {
-				const guidance = await askTavernText({ title: "设计人物", description: "写明要设计的人物和要求，例如：新登场的女剑客林霜，冷淡寡言，与主角有旧怨。后台会单独做一次人物设计，存进人物档案，并写进本局世界书的「人物设计 · 名字」条目。", placeholder: "人物与要求", maxLength: 4000 });
+				const guidance = await askTavernText({ title: "设计人物", description: "写明要设计的人物和要求，例如：新登场的女剑客林霜，冷淡寡言，与主角有旧怨。可先预览各字段的变化，再决定是否存进人物档案及本局世界书。", placeholder: "人物与要求", maxLength: 4000 });
 				if (!guidance || !guidance.trim()) return;
-				setDesignBusy(true); setDesignError("");
-				try { await rpc("designCharacter", { guidance: guidance.trim() }, props.sessionId); liveTavernView.invalidate(props.sessionId); }
+				setDesignBusy(true); setDesignError("");setDesignNotice("");
+				try { setDesignPreview(await rpc("previewCreativePlay", { kind:"character",guidance: guidance.trim() }, props.sessionId)); }
 				catch (err) { setDesignError(String(err && err.message || err)); }
 				finally { setDesignBusy(false); }
 			}
+            async function adoptDesign(){
+                if(designBusy || !designPreview)return;
+                setDesignBusy(true);setDesignError("");
+                try{
+                    const result=await rpc("changeCreativePlay",designPreview,props.sessionId);
+                    liveTavernView.setView(props.sessionId,result.view);
+                    setDesignPreview(null);
+                    setDesignNotice((result.notes||[]).join("；"));
+                }catch(e){setDesignError(String(e.message||e));}
+                finally{setDesignBusy(false);}
+            }
 			async function openDebugger() {
 				if (!latestDebugTurn || debugBusy) return;
 				setDebugBusy(true);
@@ -11984,6 +11837,11 @@ window.__ModuleLoader__.load({
 						h("button", { className: "dsh-tavern-btn", disabled: running || cardUpdateBusy || view.settleStatus === "running" || !view.cardUpdate.digest, onClick: applyUpdatedCard }, cardUpdateBusy ? "正在应用…" : "应用新版人物卡")
 					) : null,
 					h(TavernCardAppDock, { sessionId: props.sessionId }),
+					view.card.path ? h(CardArchiveButton, {key:props.sessionId + "/" + view.card.path, cardPath:view.card.path, cardName:view.card.name, readOnly:true}) : null,
+                    h(PlayNovelImport,{sessionId:props.sessionId,cardPath:view.card.path || view.cardPath,running}),
+                    h(StorySpeechPlayer,{key:props.sessionId,sessionId:props.sessionId}),
+                    isPlayMode(view.mode)&&view.playTools?h(TavernCreativePlay,{sessionId:props.sessionId,view,blocked:running||view.activity?.busy}):null,
+                    isPlayMode(view.mode)?h(TavernLedger,{sessionId:props.sessionId,ledger:view.ledger,busy:running||view.activity?.busy}):null,
 					h("section", { className: "dsh-tavern-status-section" },
 						h("button", { className: "dsh-tavern-btn", onClick: function () { props.openStyleTab("dsh-tavern:database"); } }, "数据库与预设"),
 						h("small", null, "表格、填表、Advice、方案与配套导入")
@@ -12044,6 +11902,8 @@ window.__ModuleLoader__.load({
 							h("div", { className: "dsh-tavern-status-label" }, "人物设计档案（" + ((view.characterDesigns && view.characterDesigns.characters || []).length) + "）"),
 							h("button", { type: "button", className: "dsh-tavern-btn", disabled: designBusy || designStatus === "running" || Boolean(view.activity && view.activity.busy), onClick: designCharacter },
 								designStatus === "running" ? "设计中…" : designStatus === "failed" ? "重试设计" : "设计人物")),
+                        designNotice?h("p",{role:"status"},designNotice):null,
+                        designPreview?h("div",{"aria-label":"人物设计变更预览"},h("ul",null,designPreview.changes.map((row,i)=>h("li",{key:i},row.path+"："+JSON.stringify(row.before??"（无）")+" → "+JSON.stringify(row.after??"（无）")))),h("button",{disabled:designBusy||!designPreview.changes.length,onClick:adoptDesign},"采用人物设计"),h("button",{disabled:designBusy,onClick:()=>setDesignPreview(null)},"放弃人物预览")):null,
 						designStatus === "running" ? h("p", { role: "status", className: "dsh-tavern-settings-desc" }, "正在设计：" + String(view.characterDesignTask.guidance || "").slice(0, 80)) : null,
 						designStatus === "done" && (view.characterDesignTask.saved || []).length ? h("p", { role: "status", className: "dsh-tavern-settings-desc" }, "已保存：" + view.characterDesignTask.saved.join("、") + "（同时写进本局世界书的「人物设计 · 名字」条目）") : null,
 						designError || designStatus === "failed" ? h("div", { role: "alert", className: "dsh-card-error" }, designError || view.characterDesignTask.error) : null,
@@ -12422,6 +12282,11 @@ window.__ModuleLoader__.load({
 			React.useEffect(function () { bodyEditPanel.listeners.add(setValue); return function () { bodyEditPanel.listeners.delete(setValue); }; }, []);
 			return value;
 		}
+        async function openProsePanel(sessionId) {
+            const {edit}=await rpc("getBodyEdit",{},sessionId);
+            setRegenPanel(null); setCandidatePanel(null); setCandidateGuidePanel(null);
+            setBodyEditPanel({sessionId,edit,texts:edit.parts.filter(p=>p.kind==="text").map(p=>p.text),busy:false,error:""});
+        }
 		function TavernEditBodyAction(props) {
 			const [busy, setBusy] = React.useState(false);
 			const running = props.useSession(function (snapshot) { return snapshot.running === true; });
@@ -12434,9 +12299,7 @@ window.__ModuleLoader__.load({
 				if (editingBlocked) return;
 				setBusy(true);
 				try {
-					const result = await rpc("getBodyEdit", {}, props.sessionId);
-					setRegenPanel(null); setCandidatePanel(null); setCandidateGuidePanel(null);
-					setBodyEditPanel({ sessionId: props.sessionId, edit: result.edit, texts: result.edit.parts.filter(function (part) { return part.kind === "text"; }).map(function (part) { return part.text; }), busy: false, error: "" });
+					await openProsePanel(props.sessionId);
 				} catch (error) { tavernErrorHub.report("编辑正文", error); }
 				finally { setBusy(false); }
 			}
@@ -12448,10 +12311,35 @@ window.__ModuleLoader__.load({
 			const running = props.useSession(function (snapshot) { return snapshot.running === true; });
 			const h = React.createElement;
 			if (!panel || panel.sessionId !== props.sessionId) return null;
-			async function save() {
+            function selectEdits(base,edits,selected) {
+                const texts=base.slice();
+                for(let i=edits.length-1;i>=0;i--){
+                    if(!selected[i])continue;
+                    const e=edits[i], text=texts[e.part];
+                    texts[e.part]=text.slice(0,e.start)+e.after+text.slice(e.end);
+                }
+                return texts;
+            }
+            function reviewSelection(selected){
+                setBodyEditPanel({...panel,selected,texts:selectEdits(panel.base,panel.suggestions,selected)});
+            }
+            async function suggest(){
+                const guidance=await askTavernText({title:"精修要求",placeholder:"例如：收紧重复描写，保留人物对白",maxLength:2000});
+                if(guidance===null||guidance===undefined)return;
+                const request={...panel,busy:true,error:""};
+                setBodyEditPanel(request);
+                try{
+                    const {proposal}=await rpc("previewCreativePlay",{kind:"polish",texts:panel.texts,guidance},props.sessionId);
+                    if(bodyEditPanel.value===request){
+                        const selected=proposal.map(()=>true);
+                        setBodyEditPanel({...panel,base:panel.texts,suggestions:proposal,selected,texts:selectEdits(panel.texts,proposal,selected),compare:true,error:""});
+                    }
+                }catch(e){if(bodyEditPanel.value===request)setBodyEditPanel({...panel,error:e.message});}
+            }
+			async function save(polish,undo) {
 				setBodyEditPanel(Object.assign({}, panel, { busy: true, error: "" }));
 				try {
-					const result = await rpc("saveBodyEdit", { token: panel.edit.token, texts: panel.texts }, props.sessionId);
+					const result = await rpc(undo===true?"undoProsePolish":"saveBodyEdit", { token: panel.edit.token, texts: panel.texts, polish:polish===true }, props.sessionId);
 					liveTavernView.setView(props.sessionId, result.view);
 					notifyTavernDataChanged(["sessions"], "play-controls");
 					tavernCoordination.invalidate(props.sessionId);
@@ -12462,17 +12350,22 @@ window.__ModuleLoader__.load({
 			return h("div", { className: "dsh-tavern-question", role: "region", "aria-label": "编辑正文" },
 				h("div", { className: "dsh-tavern-question-head" }, h("span", null, "编辑正文")),
 				panel.error ? h("div", { className: "dsh-tavern-choice-error", role: "alert" }, panel.error) : null,
-				h("div", { style: { maxHeight: "50vh", overflowY: "auto" } }, panel.edit.parts.map(function (part, index) {
+				h("div", { style: { maxHeight: "50vh", overflowY: "auto" } },
+                    panel.suggestions?h("div",{"aria-label":"逐项精修建议"},panel.suggestions.length?panel.suggestions.map((edit,i)=>h("label",{key:i,className:"dsh-sp-field"},h("input",{type:"checkbox",disabled:panel.busy,checked:panel.selected[i],onChange:e=>reviewSelection(panel.selected.map((on,n)=>i===n?e.target.checked:on))}),h("span",null,h("del",null,edit.before)," → ",h("ins",null,edit.after),h("small",null," · "+edit.reason)))):h("p",null,"未提出修改。")):null,
+                    panel.edit.parts.map(function (part, index) {
 					if (part.kind === "html") return h("div", { key: index, className: "dsh-tavern-question-sub" }, "HTML 内容保持原样");
 					if (part.kind !== "text") return null;
 					const current = textIndex++;
-					return h("textarea", { key: index, className: "dsh-tavern-regen-input", "aria-label": "正文文本 " + (current + 1), rows: Math.min(12, Math.max(3, panel.texts[current].split("\n").length)), value: panel.texts[current], disabled: panel.busy, onChange: function (event) {
+					return h("div",{key:index},panel.compare?h("div",null,h("b",null,"原文"),h("pre",{style:{whiteSpace:"pre-wrap"}},part.text),h("b",null,"精修稿"),h("button",{disabled:panel.busy,onClick:()=>setBodyEditPanel({...panel,suggestions:null,texts:panel.texts.map((v,i)=>i===current?part.text:v)})},"此段保留原文")):null,h("textarea", { className: "dsh-tavern-regen-input", "aria-label": "正文文本 " + (current + 1), rows: Math.min(12, Math.max(3, panel.texts[current].split("\n").length)), value: panel.texts[current], disabled: panel.busy, onChange: function (event) {
 						const texts = panel.texts.slice(); texts[current] = event.target.value;
-						setBodyEditPanel(Object.assign({}, panel, { texts: texts }));
-					} });
+						setBodyEditPanel(Object.assign({}, panel, { texts: texts,suggestions:null }));
+					} }));
 				})),
 				h("div", { className: "dsh-tavern-question-foot" },
-					h("button", { className: "dsh-tavern-question-primary", disabled: panel.busy || running, onClick: save }, panel.busy ? "保存中…" : "保存"),
+                    h("button",{disabled:panel.busy||running,onClick:suggest},"生成精修稿"),
+                    !panel.compare?h("button",{disabled:panel.busy,onClick:()=>setBodyEditPanel({...panel,compare:true})},"对比精修"):null,
+                    panel.edit.canUndo?h("button",{disabled:panel.busy||running,onClick:()=>save(false,true)},"撤销本轮精修"):null,
+					h("button", { className: "dsh-tavern-question-primary", disabled: panel.busy || running, onClick: ()=>save(panel.compare===true) }, panel.busy ? "保存中…" : panel.compare?"采用精修":"保存"),
 					h("button", { className: "dsh-tavern-question-free", disabled: panel.busy, onClick: function () { setBodyEditPanel(null); } }, "取消")));
 		}
 
@@ -12727,6 +12620,7 @@ window.__ModuleLoader__.load({
 						onChange: function (e) { setGuidance(e.target.value); }
 					}),
 					h("div", { className: "dsh-tavern-question-foot" },
+						h(CandidateGuidanceShortcuts,{guidance,setGuidance}),
 						h("button", { className: "dsh-tavern-question-primary", disabled: panel.phase === "loading", onClick: generateGuided }, "按此意见重新生成"),
 						h("button", { className: "dsh-tavern-question-free", onClick: cancel }, "取消")
 					)

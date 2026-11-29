@@ -316,7 +316,13 @@ function createMigrationWorkbenchFeature() {
     async function importCompanions(file) {
       if (!file) return;
       await run(async function () {
-        const result = await rpc("importMigrationConfiguration", { payload: await parseTextResourceFile(file) }, sessionId);
+        const payload=await parseTextResourceFile(file),source=JSON.parse(payload.text);
+        if(source?.extension_settings){
+          const settings=source.extension_settings,library=settings.tavern_helper?.script;
+          payload.text=JSON.stringify({extension_settings:{regex:settings.regex,character_allowed_regex:settings.character_allowed_regex,
+            preset_allowed_regex:settings.preset_allowed_regex,tavern_helper:{script:{scripts:library?.scripts,enabled:library?.enabled}}}});
+        }
+        const result = await rpc("importMigrationConfiguration", { payload }, sessionId);
         if (active.current !== sessionId) return;
         const current = await rpc("getMigrationConfiguration", {}, sessionId);
         if (active.current !== sessionId) return;

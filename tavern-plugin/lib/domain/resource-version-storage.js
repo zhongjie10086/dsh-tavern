@@ -42,6 +42,21 @@ function split(kind,input){
  return {base:input,overrides}
 }
 
+// The definition contains only the ordered book map and the shared fields of
+// each book. Decoding keeps their immutable values by identity under overlays.
+function sameWorldbookDefinition(before, next) {
+ if (!plain(before?.books) || !plain(next?.books) || Object.keys(before).length !== 1 || Object.keys(next).length !== 1) return false
+ const oldKeys = Object.keys(before.books), keys = Object.keys(next.books)
+ if (oldKeys.length !== keys.length) return false
+ return keys.every((key, index) => {
+  const oldBook = before.books[key], book = next.books[key]
+  if (oldKeys[index] !== key || !plain(oldBook) || !plain(book)) return false
+  const oldFields = Object.keys(oldBook), fields = Object.keys(book)
+  return oldFields.length === fields.length && fields.every((field, i) =>
+   field === oldFields[i] && book[field] === oldBook[field])
+ })
+}
+
 function applyOverlay(input,rows,ref){
  if(!Array.isArray(rows))throw invalid(ref,'资源本局改动格式无效')
  let result=input
@@ -76,15 +91,23 @@ function applyOverlay(input,rows,ref){
  * never silently resolves a newer public resource or changes its plot state. */
 export function createResourceVersionStorage(store){
  const resources=createContentResourceStore(store),verified=new WeakSet()
- async function encode(kind,input){
+ const decodedWorldbooks=new WeakMap()
+ async function encode(kind,input,previous){
   if(!kinds.has(kind))throw Error('未知资源版本类别')
   if(input===undefined||input===null)return input
   const value=finishJsonDraft(input),parts=split(kind,value),context={objects:new Map(),versions:new Map()}
-  const definition=await resources.save(parts.base,{},context.objects),record={$dshResourceVersion:1,kind,definition,reference:definition!==parts.base&&contentReference(definition)}
-  const sha256=hash(record),ref={kind,sha256}
-  if(await readVersion(ref,context,false,true)===undefined){
-   await store.updateJson(location(sha256),previous=>{if(previous!==undefined&&hash(previous)!==sha256)throw invalid(ref,'资源版本校验失败');return previous===undefined?record:undefined})
-   context.versions.delete(sha256)
+  const prior=kind==='worldbooks'&&decodedWorldbooks.get(previous)
+  let sha256
+  if(prior&&sameWorldbookDefinition(prior.definition,parts.base)&&await readVersion(prior.ref,context,false,true)){
+   sha256=prior.ref.sha256
+  }else{
+   const definition=await resources.save(parts.base,{},context.objects),record={$dshResourceVersion:1,kind,definition,reference:definition!==parts.base&&contentReference(definition)}
+   sha256=hash(record)
+   const ref={kind,sha256}
+   if(await readVersion(ref,context,false,true)===undefined){
+    await store.updateJson(location(sha256),previous=>{if(previous!==undefined&&hash(previous)!==sha256)throw invalid(ref,'资源版本校验失败');return previous===undefined?record:undefined})
+    context.versions.delete(sha256)
+   }
   }
   const overrides=await resources.save(parts.overrides,{},context.objects)
   return {$dshResourceOverlay:1,kind,version:sha256,overrides,overrideReference:overrides!==parts.overrides&&contentReference(overrides)}
@@ -103,7 +126,9 @@ export function createResourceVersionStorage(store){
   if(!versionOverlay(value)||value.kind!==kind)throw invalid({sha256:value?.version},'资源版本类别或覆盖格式无效')
   const ref={kind,sha256:value.version},definition=await readVersion(ref,context)
   const overrides=value.overrideReference?await resources.load(value.overrides,new Set(),context?.objects):structuredClone(value.overrides)
-  return applyOverlay(definition,overrides,ref)
+  const result=applyOverlay(definition,overrides,ref)
+  if(kind==='worldbooks'&&plain(result))decodedWorldbooks.set(result,{definition,ref})
+  return result
  }
  return {encode,decode}
 }

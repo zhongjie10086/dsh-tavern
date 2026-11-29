@@ -447,6 +447,7 @@ export function createMvuSettlementModule(options = {}) {
 
   async function applySubmission(input, frame, submission, diagnosticId) {
     const applied = await options.runtime.settleMvuUpdate({
+      receipt: 'target-variables',
       operationId: input.operationId,
       chatId: input.chatId, branchId: input.branchId, basedOnRevision: input.basedOnRevision,
       sessionId: input.sessionId, messageId: input.messageId, swipeId: input.swipeId,
@@ -457,7 +458,7 @@ export function createMvuSettlementModule(options = {}) {
     })
     if (applied.deferred === true || applied.stale === true) return { applied }
     const projected = applied.context?.messages?.[input.messageId]
-    const after = clone(applied.rejected && applied.baseline ? applied.baseline : projected?.variables || {})
+    const after = clone(applied.rejected && applied.baseline ? applied.baseline : applied.targetVariables ?? projected?.variables ?? {})
     const audit = applied.validation || auditMvuSettlement(input.currentVariables, after, submission.operations)
     const rolledBack = applied.rejected === true
     const changes = rolledBack ? [] : audit.changes

@@ -14,7 +14,7 @@ export function personaFrameInput(chat) {
  return [{kind:'foreground.writing-rules',required:true,text:'玩家身份：'+(p.name||chat.macroState?.userName||'你')+'\n'+p.description,source:{stage:'player-persona',personaId:p.id||''}}]
 }
 /** The library is shared; games follow the selected resource unless explicitly pinned. */
-export function createPlayManagement({store,chats,presets,readScripts,builtinSnapshot=async()=>null,snapshotDatabase,isBusy=()=>false,settings=async()=>({}),validateModel=async()=>{}}) {
+export function createPlayManagement({store,chats,presets,readScripts,builtinSnapshot=async()=>null,snapshotDatabase,renamePlayer,isBusy=()=>false,settings=async()=>({}),validateModel=async()=>{}}) {
  const file='tavern-personas.json'
  async function library(){return await store.readJson(file)||{revision:0,personas:[]}}
  async function context(sessionId){const chat=await chats.forSession(sessionId);if(!chat||chat.mode==='card')throw new Error('请先进入游玩对话');return chat}
@@ -58,7 +58,7 @@ export function createPlayManagement({store,chats,presets,readScripts,builtinSna
    if(Number(current.playConfigRevision||0)!==expectedRevision||Number(current.tavernHelperLifecycleRevision||0)!==Number(chat.tavernHelperLifecycleRevision||0))throw new Error('本局设置已变化，请重新读取')
    if(isBusy(current)||Object.values(current.timeline?.operations||{}).some(op=>op.kind==='body'&&op.status==='running'))throw new Error('请等本轮生成和后台任务完成后再切换')
    if(operation.kind==='runtime')Object.assign(current,value)
-   else if(['persona','persona-default'].includes(operation.kind)){current.tavernPersona=clone(value);current.macroState={...current.macroState,userName:value.name}}
+   else if(['persona','persona-default'].includes(operation.kind)){current.tavernPersona=clone(value);if(renamePlayer)await renamePlayer(current,value.name);else current.macroState={...current.macroState,userName:value.name}}
    else {
     if(!current.spDatabase&&snapshotDatabase)current.spDatabase=snapshotDatabase(current)
     if(restored&&presetSwitchStatus(current).undo?.archive!==operation.archive)throw Error('可撤销的预设切换已变化，请刷新')

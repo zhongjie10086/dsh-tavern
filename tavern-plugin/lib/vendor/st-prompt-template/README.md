@@ -1,8 +1,8 @@
 # ST-Prompt-Template source and runtime
 
-Pinned upstream: https://github.com/zonde306/ST-Prompt-Template/tree/d6f520d149aba146305b0b781ddd691d449c28d2
+Pinned upstream: https://github.com/zonde306/ST-Prompt-Template/tree/49bc7edb87fa41f2283d5eec31c91a73ce9338dd
 
-Upstream manifest version: 1.17.9 (upstream package.json reports 1.17).
+Upstream manifest version: 1.17.10.1 (upstream package.json reports 1.17).
 License: upstream AGPL-3.0; see `upstream/LICENSE`. Attribution remains with
 the upstream authors. Preserve the corresponding source and build inputs when
 distributing the derived host artifact.
@@ -12,7 +12,7 @@ distributing the derived host artifact.
 `upstream/` retains the official source, configuration, included libraries,
 locales, settings HTML, dependency lock and license. It is a selected source
 inventory: upstream documentation, test fixtures and CI workflow files are not
-shipped. The generated upstream `dist/` is also excluded. All five source entry
+shipped. The pinned ejs.workers.js compiler worker is the only retained upstream dist file. All five source entry
 modules (handler, command, UI, exports and code editor) remain available.
 
 `upstream-lock.json` keeps the original repository, commit, version and license,

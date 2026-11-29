@@ -21,7 +21,7 @@ export async function initializeTemplatePlugin({ snapshot, callbacks, libraries 
       return pending
     }
     return {
-      version: '1.17.9',
+      version: '1.17.10.1',
       api: globalThis.EjsTemplate,
       commands: templateCommandNames(),
       getEditors: () => initialized.find(module => module.getTemplateEditors)?.getTemplateEditors() || [],

@@ -4,6 +4,7 @@ import { verifyContentHash, verifyPackFiles } from '../vendor/card-archive/asset
 import { validateUuid } from '../vendor/card-archive/asset-packs/common.js'
 import { safeResourceName } from './file-resources.js'
 import { inspectCardMedia } from './card-archive-media.js'
+import { inspectCardArchiveStage } from './card-archive-stage.js'
 
 export const ARCHIVE_BYTES = (32 * 1024 * 1024 - 4096) * 3 / 4
 const MEDIA_BYTES = ARCHIVE_BYTES
@@ -47,7 +48,7 @@ async function readTextAssets(value, bytes, assets, notices) {
     result[role]=role==='script' ? {title:ref.title,text} : {data}
     assets.push({id:String(assets.length),name:ref.title,type:'text',role,mime:'text/plain',entry,hash:digest(data)})
     notices.push(role==='script' ? '剧本「'+ref.title+'」将绑定到本卡，可在游玩时读取。' :
-      '文风参考「'+ref.title+'」已随原包保留，可在卡片素材中阅读。当前宿主没有本卡文风参考绑定入口，游玩时不会自动使用。')
+      '文风参考「'+ref.title+'」已随原包保留，可在卡片素材中阅读。在本局设置中可选择片段用于正文，默认关闭。')
   }
   return result
 }
@@ -86,19 +87,20 @@ export async function inspectArchiveFile(file, extension) {
     requireValue(dsh === (extension === '.dshcard'), '文件扩展名与归档格式不符')
     if (dsh) {
       const manifest = await json('dsh.json')
-      keys(manifest,['format','formatVersion','card','packs','plugins','dependencies','defaults','textAssets'],'DSH 人物卡')
+      keys(manifest,['format','formatVersion','card','packs','plugins','dependencies','defaults','textAssets','stage'],'DSH 人物卡')
       requireValue(manifest.format === 'dshcard' && manifest.formatVersion === 1,'不支持的 DSH 人物卡版本')
       requireValue(empty(manifest.plugins) && empty(manifest.dependencies),'此包需要插件或外部素材，无法作为独立素材包导入')
       textAssets=await readTextAssets(manifest.textAssets,bytes,assets,notices)
       if (manifest.defaults !== undefined) {
         keys(manifest.defaults,['stage'],'卡包默认设置')
         requireValue(manifest.defaults.stage===undefined || typeof manifest.defaults.stage==='boolean','舞台展示声明无效')
-        if (manifest.defaults.stage) notices.push('作者启用了舞台展示。此宿主通过卡详情查看图片和播放音频。')
+        if (manifest.defaults.stage && !manifest.stage) notices.push('作者启用了舞台展示。此宿主通过卡详情查看图片和播放音频。')
       }
       if (manifest.card) {
         for (const [field,cardField] of [['title','name'],['author','creator'],['version','character_version']])
           if (manifest.card[field] && card.data[cardField]) requireValue(manifest.card[field]===card.data[cardField],'人物卡清单与正文的身份信息不符')
       }
+      const stageMedia = new Map()
       for (const binding of manifest.packs || []) {
         keys(binding,['id','path','format','title','contentHash','credits'],'素材绑定')
         validateUuid(binding.id)
@@ -145,12 +147,16 @@ export async function inspectArchiveFile(file, extension) {
             const label=variants ? asset.name+' / '+row.name : asset.name
             const enabled=asset.enabled && (!declaredBindings || declaredBindings.includes(binding.id))
             await material(label,binding.path+local,descriptor.ext,actual.get(local),imageKinds.includes(asset.kind)?'image':'audio',{enabled,attribution})
+            if (manifest.stage && enabled && (!variants || row.id === variants.default)) {
+              stageMedia.set(JSON.stringify([pack.id,asset.kind,asset.id]), {...assets.at(-1),size:descriptor.size})
+            }
             referenced.add(media)
           }
         }
         requireValue(referenced.size === Object.keys(pack.blobs).length, '包含未绑定的媒体')
         packIds.push(pack.id)
       }
+      if (manifest.stage !== undefined) await inspectCardArchiveStage(manifest.stage, bytes, stageMedia, assets, notices, digest)
     }
     requireValue(!declaredBindings || declaredBindings.every(id=>packIds.includes(id)),'人物卡依赖未包含的素材包')
     const shown=new Set()
@@ -182,7 +188,7 @@ export async function inspectArchiveFile(file, extension) {
       for(const [j,clip] of (character.voiceReferences || []).entries()) await loose(character.name+' / '+(clip.text || '语音'),clip.audio,undefined,'audio',[...at,'voiceReferences',j,'audio'])
     }
     for (const entry of files.keys()) requireValue(used.has(entry),'包含未识别或未声明的条目：'+entry)
-    requireValue((assets.length > 0 || Object.keys(textAssets).length > 0) && assets.length <= 300, '此包没有可用的本地素材或数量超过限制')
+    requireValue((dsh || assets.length > 0) && assets.length <= 300, '此包没有可用的本地素材或数量超过限制')
     return {card,assets,packIds,notices,textAssets}
   } finally { await zip.close() }
 }
@@ -196,14 +202,22 @@ function inlineMedia(uri) {
 }
 
 export async function readArchiveEntry(file, asset) {
+  return (await readArchiveEntries(file, [asset]))[0]
+}
+
+export async function readArchiveEntries(file, assets) {
   const zip = await openZipFile(file)
   try {
-    let data = await zip.readBuffer(zip.entries.get(asset.entry),asset.type==='text'?60*1024*1024:MEDIA_BYTES)
-    if(asset.pointer) {
-      const uri=asset.pointer.reduce((value,key)=>value?.[key],JSON.parse(data.toString('utf8')).data)
-      data=inlineMedia(uri).bytes
+    const results = []
+    for (const asset of assets) {
+      let data = await zip.readBuffer(zip.entries.get(asset.entry),asset.type==='text'?60*1024*1024:MEDIA_BYTES)
+      if(asset.pointer) {
+        const uri=asset.pointer.reduce((value,key)=>value?.[key],JSON.parse(data.toString('utf8')).data)
+        data=inlineMedia(uri).bytes
+      }
+      requireValue(digest(data) === asset.hash,'已安装的素材内容发生变化')
+      results.push(data)
     }
-    requireValue(digest(data) === asset.hash,'已安装的素材内容发生变化')
-    return data
+    return results
   } finally { await zip.close() }
 }

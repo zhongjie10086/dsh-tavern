@@ -17,12 +17,21 @@ function installTavernSlash({window:w,call,assertSlash=()=>{},trusted=false,curr
    });
   }
   for(const id of changedOwners)publish({type:'dsh-tavern-helper-slash-commands',scriptId:id,names:[...owners].filter(([,value])=>value===id).map(([name])=>name)});
- },get commands(){return Object.fromEntries(commands)}};
+ },get commands(){
+  const owner=String(currentScript().id||'');
+  return new Proxy(Object.fromEntries(commands),{deleteProperty(snapshot,name){
+   if(owners.get(name)===owner&&commands.get(name)===snapshot[name]){
+    commands.delete(name);owners.delete(name);
+    publish({type:'dsh-tavern-helper-slash-commands',scriptId:owner,names:[...owners].filter(([,id])=>id===owner).map(([key])=>key)});
+   }
+   return Reflect.deleteProperty(snapshot,name);
+  }});
+ }};
  const {segments,tokens,parse}=syntax;
  const yes=value=>value===true||/^(?:true|1)$/i.test(String(value));
  async function run(line,pipe=''){
   const {name,named,text,hasText}=parse(line),value=hasText?text:pipe,ctx=w.SillyTavern?.getContext();
-  if(commands.has(name)){const command=commands.get(name);for(const arg of command.namedArgumentList||[]){if(!Object.hasOwn(named,arg.name)&&arg.defaultValue!==undefined)named[arg.name]=arg.defaultValue;if(Object.hasOwn(named,arg.name)&&arg.typeList?.includes('boolean'))named[arg.name]=yes(named[arg.name]);else if(Object.hasOwn(named,arg.name)&&arg.typeList?.includes('number'))named[arg.name]=Number(named[arg.name])}return String(await command.callback(named,value)??'')}
+  if(commands.has(name)){const command=commands.get(name);for(const arg of command.namedArgumentList||[]){if(!Object.hasOwn(named,arg.name)&&arg.defaultValue!==undefined)named[arg.name]=arg.defaultValue;if(!Object.hasOwn(named,arg.name)||arg.typeList?.includes('string'))continue;if(arg.typeList?.includes('boolean'))named[arg.name]=yes(named[arg.name]);else if(arg.typeList?.includes('number'))named[arg.name]=Number(named[arg.name])}return String(await command.callback(named,value)??'')}
   if(['setvar','getvar','flushvar'].includes(name)){
    const positional=tokens(text),key=named.key||(name==='setvar'?positional[0]?.value:text),option={type:'chat'};if(!key)throw Error('变量名称不能为空');
    if(name==='getvar'){const values=w.getVariables(option);return Object.hasOwn(values,key)?typeof values[key]==='string'?values[key]:JSON.stringify(values[key]):''}

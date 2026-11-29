@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-import {projectTavernHelperContext} from './tavern-helper-context.js'
+import {projectTavernHelperMessageIdentity} from './tavern-helper-context.js'
 
 export function cardMvuTargetStamp(chat,event){
  const index=event.args?.[0],row=chat.messages?.[index]
@@ -9,7 +9,7 @@ export function cardMvuContextIdentity(chat,event){
  return {chatId:String(chat.id||''),branchId:String(chat.timeline?.branchId||''),lifecycleRevision:Number(chat.tavernHelperLifecycleRevision)||0,targetStamp:cardMvuTargetStamp(chat,event)}
 }
 export function cardMvuExpectedIdentity(chat,event){
- const message=projectTavernHelperContext(chat).messages[event.args?.[0]],pending=event.cardMvu
+ const message=projectTavernHelperMessageIdentity(chat,event.args?.[0]),pending=event.cardMvu
  return {version:1,...cardMvuContextIdentity(chat,event),coreId:pending.coreId,sourceDigest:pending.sourceDigest,
   targetView:{messageId:Number(event.args?.[0]),message:String(message?.message||''),swipeId:Number(message?.swipe_id)||0,role:String(message?.role||'')}}
 }

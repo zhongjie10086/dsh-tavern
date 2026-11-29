@@ -178,6 +178,8 @@ function setTavernTextColorOverrides(colors) {
 }
 function TavernColoredMarkdown(props) {
     const root = React.useRef(null);
+    const {foldCode,...markdownProps}=props;
+    React.useEffect(()=>{if(foldCode)return installTavernCodeFolding(root.current)},[foldCode]);
     React.useEffect(function () {
         const colors = installTavernTextColors(root.current, { enabled: tavernTextColorsEnabled(window), colors: tavernTextColorOverrides(window) }, findTavernQuoteRanges);
         const changed = () => { colors.setColors(tavernTextColorOverrides(window)); colors.setEnabled(tavernTextColorsEnabled(window)); };
@@ -185,7 +187,7 @@ function TavernColoredMarkdown(props) {
         window.addEventListener('storage', changed);
         return function () { window.removeEventListener('dsh-tavern-text-colors-changed', changed); window.removeEventListener('storage', changed); colors.dispose(); };
     }, []);
-    return React.createElement('div', { ref: root, className: 'dsh-tavern-colored-markdown' }, React.createElement(DshUi.MarkdownText, props));
+    return React.createElement('div', { ref: root, className: 'dsh-tavern-colored-markdown' }, React.createElement(DshUi.MarkdownText, markdownProps));
 }
 function TavernTextColorSettings() {
     const [enabled, setEnabled] = React.useState(() => tavernTextColorsEnabled(window));

@@ -6,23 +6,37 @@ function TavernLedger(props) {
   const [open, setOpen] = React.useState(true);
   const [tab, setTab] = React.useState("items");
   const [editing, setEditing] = React.useState(null);
+  const [proposed,setProposed]=React.useState(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const blocked = busy || props.busy;
   const labels = { name: "名称", qty: "数量", desc: "描述", carried: "随身携带", location: "所在地", gender: "性别", age: "年龄", title: "身份", relation: "与玩家的关系", ties: "与其他角色的关系", personality: "性格", outfit: "当前穿着", condition: "当前状态", important: "主要角色", follow: "随行", path: "地点路径（用 / 分隔）" };
   const fields = { items: ["name", "qty", "desc", "carried", "location"], npcs: ["name", "title", "relation", "ties", "gender", "age", "desc", "personality", "outfit", "condition", "important", "follow", "location"], scenes: ["path", "desc"] };
+  function displayDiff(value) {
+    if (value == null) return "（无）";
+    if (typeof value === "boolean") return value ? "是" : "否";
+    return Array.isArray(value) ? value.join(" / ") : String(value);
+  }
   function begin(row) {
+    setProposed(null);
     const draft = {};
     fields[tab].forEach(function (key) { draft[key] = key === "path" ? (row?.path || []).join(" / ") : (row?.[key] ?? (["carried", "important", "follow"].includes(key) ? key === "carried" : "")); });
     setEditing({ original: row, draft: draft, expected: JSON.stringify(ledger), kind: tab }); setError("");
   }
   async function submit(delta, expected) {
     if (blocked) return;
+    setBusy(true);setError("");
+    try { setProposed(await rpc("previewCreativePlay",{kind:"ledger",draft:delta,ledgerBefore:expected},props.sessionId)); }
+    catch(e){setError(String(e.message||e));}
+    finally{setBusy(false);}
+  }
+  async function commit() {
+    if (blocked) return;
     setBusy(true); setError("");
     try {
-      const result = await rpc("editLedger", { sessionId: props.sessionId, expected: expected, delta: delta });
+      const result = await rpc("changeCreativePlay", proposed, props.sessionId);
       liveTavernView.setView(props.sessionId, result.view);
-      setEditing(null);
+      setEditing(null);setProposed(null);
     } catch (e) { setError(String(e.message || e)); }
     finally { setBusy(false); }
   }
@@ -90,16 +104,17 @@ function TavernLedger(props) {
       h("p", { className: "dsh-tavern-status-empty" }, "玩家备忘录，不发送给前台 AI。" + (ledger.updatedTurn === null ? "暂无后台整理记录，可手动添加。" : "整理至第 " + ledger.updatedTurn + " 轮。")),
       ledger.location ? h("p", null, "当前地点：" + ledger.location) : null,
       h("div", { className: "dsh-ledger-tabs", role: "tablist", "aria-label": "台账分类" }, [["items", "物品"], ["npcs", "角色"], ["scenes", "地点"]].map(function ([id, label]) {
-        return h("button", { key: id, type: "button", role: "tab", "aria-selected": tab === id, onClick: () => { setTab(id); setEditing(null); setError(""); } }, label, h("span", { className: "dsh-ledger-count" }, ledger[id].length));
+        return h("button", { key: id, type: "button", role: "tab", "aria-selected": tab === id, onClick: () => { setTab(id); setEditing(null); setProposed(null); setError(""); } }, label, h("span", { className: "dsh-ledger-count" }, ledger[id].length));
       })),
       h("button", { type: "button", className: "dsh-ledger-add", disabled: blocked, onClick: () => begin(null) }, "＋ 添加记录"),
       error ? h("p", { className: "dsh-card-error", role: "alert" }, error) : null,
-      editing ? h("form", { className: "dsh-ledger-form", onSubmit: e => { e.preventDefault(); save(); } },
+      proposed ? h("div",{"aria-label":"台账变更预览"},h("ul",null,proposed.changes.map((c,i)=>h("li",{key:i},c.path+"："+displayDiff(c.before)+" → "+displayDiff(c.after)))),h("button",{type:"button",disabled:blocked||!proposed.changes.length,onClick:commit},"确认采用台账变更"),h("button",{type:"button",disabled:blocked,onClick:()=>setProposed(null)},"返回编辑")):null,
+      editing && !proposed ? h("form", { className: "dsh-ledger-form", onSubmit: e => { e.preventDefault(); save(); } },
         fields[editing.kind].map(function (key) {
           const bool = ["carried", "important", "follow"].includes(key);
           return h("label", { key: key }, labels[key], h("input", { type: bool ? "checkbox" : key === "qty" ? "number" : "text", min: key === "qty" ? 0 : undefined, disabled: blocked, ...(bool ? { checked: editing.draft[key] } : { value: editing.draft[key] }), onChange: e => setEditing({ ...editing, draft: { ...editing.draft, [key]: bool ? e.target.checked : e.target.value } }) }));
         }),
-        h("div", { className: "dsh-ledger-actions" }, h("button", { type: "submit", disabled: blocked }, busy ? "保存中…" : "保存"), h("button", { type: "button", disabled: busy, onClick: () => setEditing(null) }, "取消"))) : null,
+        h("div", { className: "dsh-ledger-actions" }, h("button", { type: "submit", disabled: blocked }, busy ? "读取中…" : "预览变更"), h("button", { type: "button", disabled: busy, onClick: () => setEditing(null) }, "取消"))) : null,
       !ledger[tab].length ? h("p", { className: "dsh-tavern-status-empty" }, "尚无记录") : tab === "scenes" ? sceneTree([]) : tab === "npcs" ? ["主要角色", "在场", "同区域", "不在场"].map(function (group) {
         const rows = ledger.npcs.filter(n => npcGroup(n) === group);
         return rows.length ? h("div", { key: group }, h("h4", null, group), rows.map(r => card(r, group))) : null;

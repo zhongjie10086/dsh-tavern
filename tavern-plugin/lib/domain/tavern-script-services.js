@@ -60,11 +60,21 @@ export function createTavernScriptServices({ database, store, chats, assertOwner
     if (operation.kind === 'verify') return Object.fromEntries((operation.paths || []).map(path => [path, saved[chat.scriptFileAliases?.[identify(path)]||identify(path)]?.owner === owner]))
     const rawId=identify(operation.path),id=chat.scriptFileAliases?.[rawId]||rawId, record = saved[id]
     if (!record && operation.kind === 'read') return { missing: true }
+    if (operation.kind === 'delete' && operation.ifExists === true && record?.owner !== owner) return {success:false}
     if (!record || record.owner !== owner) throw new Error('脚本文件不存在')
     if (operation.kind === 'read') return { data: record.data, name: record.name }
     if (operation.kind === 'delete') {
-      await store.updateJson(file, async value => { await assertOwner(sessionId, scriptId, lifecycleRevision); if (value?.[id] && value[id].owner !== owner) throw new Error('脚本文件不存在'); const next = { ...value }; delete next[id]; return next })
-      return { success: true }
+      let removed = false
+      await store.updateJson(file, async value => {
+        await assertOwner(sessionId, scriptId, lifecycleRevision)
+        if (!value?.[id]) return undefined
+        if (value[id].owner !== owner) throw new Error('脚本文件不存在')
+        const next = { ...value }
+        delete next[id]
+        removed = true
+        return next
+      })
+      return { success: operation.ifExists === true ? removed : true }
     }
     throw new Error('脚本文件操作无效')
   }

@@ -43,7 +43,17 @@ export function importScriptTrees(document, name = '导入脚本') {
   if (typeof document === 'string') return normalizeScriptTrees([{ type: 'script', name: name.replace(/\.(m?js)$/i, ''), content: document }])
   const input = Array.isArray(document) ? document : ['script', 'folder'].includes(document?.type) ? [document]
     : document?.scripts || document?.extensions?.tavern_helper?.scripts || document?.extension_settings?.tavern_helper?.script?.scripts
-  return stripScriptResourceIds(normalizeScriptTrees(input))
+  const trees=stripScriptResourceIds(normalizeScriptTrees(input))
+  if(input===document?.extension_settings?.tavern_helper?.script?.scripts&&document.extension_settings.tavern_helper.script.enabled?.global===false){
+    // Retain individual switches while preserving the source library's master switch.
+    const ids=new Set()
+    function collect(items){for(const item of items){ids.add(item.id);if(item.type==='folder')collect(item.scripts)}}
+    collect(trees)
+    let id='st-global-helper'
+    while(ids.has(id))id+='-'
+    return [{type:'folder',id,name:'Tavern Helper 全局脚本',enabled:false,scripts:trees}]
+  }
+  return trees
 }
 /** A file cannot confer a host-created resource identity on itself. */
 export function stripScriptResourceIds(trees) {
@@ -130,8 +140,12 @@ export function planScriptUpdate(existing,incoming,previous=[],selections={}) {
 export function scriptScopeTrees(chat, cardScripts = []) {
   const preset = chat?.runtimePresetSnapshot || {}
   const library = preset.scriptLibrary || {}
-  return clone(chat?.tavernScriptTrees || { global: library.global || [], preset: library.preset || presetHelperScripts(preset.compatibilityPresetDocument),
+  return clone(chat?.tavernScriptTrees || { global: library.global || [], preset: library.preset || boundPresetScripts(preset),
     character: library.characters?.[chat?.cardPath] || stripScriptResourceIds(cardScripts), chat: [] })
+}
+function boundPresetScripts(snapshot){
+  const scripts=presetHelperScripts(snapshot?.compatibilityPresetDocument)
+  return snapshot?.stBindings?.presetHelper===false?scripts.map(item=>({...item,enabled:false})):scripts
 }
 /** Freeze only this card's scripts when a game is admitted. */
 export function pinScriptScopeSnapshot(preset,cardPath,cardScripts=[]) {
@@ -140,7 +154,7 @@ export function pinScriptScopeSnapshot(preset,cardPath,cardScripts=[]) {
   const base=clone(preset||{presetPath:'',presetName:'内置设置',front:{entries:[],text:''},middle:{entries:[],text:''},back:{entries:[],text:''},sources:[],regexSources:[],regexScripts:[]})
   const library=base.scriptLibrary||{}
   const character=clone(library.characters?.[cardPath]??stripScriptResourceIds(cardScripts))
-  base.scriptLibrary={...library,global:library.global||[],preset:library.preset||presetHelperScripts(base.compatibilityPresetDocument),characters:{[cardPath]:character}}
+  base.scriptLibrary={...library,global:library.global||[],preset:library.preset||boundPresetScripts(base),characters:{[cardPath]:character}}
   base.scriptLibrary.digest=hash({global:base.scriptLibrary.global,preset:base.scriptLibrary.preset,character})
   return base
 }
@@ -166,7 +180,7 @@ function resolveTavernScriptsUncached(chat, cardScripts) {
   for (const item of byId.values()) {
     const mvu = inspectCardMvuDeclaration(item)
     const adapter = isHostOwnedMvu(item) && !mvu?.explicit ? 'mvu' : mvu?.explicit ? null : nativeScriptAdapter(item)
-    if (adapter && adapter !== 'izumi-controls') diagnostics.push({ scriptId: item.id, name: item.name, status: 'host-owned', message: '由原生 ' + adapter + ' 运行，不重复启动脚本' })
+    if (adapter && adapter !== 'izumi-controls') diagnostics.push({ scriptId: item.id, name: item.name, status: 'host-owned', message: adapter==='preset-regex-binding'?'预设内置正则由宿主读取并应用。请在预设管理中查看规则；原脚本的远程父页面编辑器不在沙箱内运行。':'由原生 ' + adapter + ' 运行，不重复启动脚本' })
     else {
       const metadata = chat?.tavernScriptMetadata?.[item.id] || {}
       scripts.push({ ...item, ...(metadata.info === undefined ? {} : { info: metadata.info }), ...(metadata.buttons ? { button: { ...item.button, buttons: metadata.buttons } } : {}) })
@@ -391,7 +405,7 @@ export function createTavernScriptLibrary({ store, chats, readCardScripts, histo
     if (!preset && !Object.keys(saved.scopes).length) return null
     preset ||= { presetPath: '', presetName: '内置设置', front: { entries: [], text: '' }, middle: { entries: [], text: '' }, back: { entries: [], text: '' }, sources: [], regexSources: [], regexScripts: [] }
     return { ...preset, scriptLibrary: { revision: saved.revision, global: clone(saved.scopes.global || []),
-      preset: clone(saved.scopes['preset:' + preset?.presetPath] || presetHelperScripts(preset?.compatibilityPresetDocument)),
+      preset: clone(saved.scopes['preset:' + preset?.presetPath] || boundPresetScripts(preset)),
       characters: Object.fromEntries(Object.entries(saved.scopes).filter(([k]) => k.startsWith('character:')).map(([k, v]) => [k.slice(10), clone(v)])) } }
   }
   async function runtimeEdit(sessionId, command, lifecycleRevision, scriptId, {ownMetadataOnly = false} = {}) {

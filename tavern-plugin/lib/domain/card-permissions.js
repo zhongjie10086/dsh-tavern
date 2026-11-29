@@ -107,6 +107,7 @@ export async function authorizeScriptOperation(method, args, {assertOwner, chatF
   const permission = await policy(chat,args.scriptId), grants = new Set(permission.capabilities || [])
   function deny(capability,message){onDenied?.({sessionId:args.sessionId,scriptId:args.scriptId,capability,method});throw new Error(message)}
   const shared = grants.has('shared-resources')
+  if(method==='tavernFrontendCharacterCatalog'&&!shared) deny('shared-resources','读取角色库需要共享资源授信，请在资源授信面板设置')
   if (['patchTavernHelperWorldbook','replaceTavernHelperWorldbook','saveTavernWorldInfo'].includes(method) && args.name && args.name !== 'current' && !shared && !(await isBoundWorldbook?.(chat,args.name))) deny('shared-resources','修改其他世界书需要共享资源写权限')
   const ownMetadata = method === 'editTavernRuntimeScripts' && args.command?.kind === 'metadata'
   const currentPresetRead = method === 'tavernHelperPresets' && ['read','native-catalog','native-read','native-read-all'].includes(args.command?.kind)

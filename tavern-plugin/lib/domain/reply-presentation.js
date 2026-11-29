@@ -204,6 +204,16 @@ export function editableReplyParts(value) {
     : splitPlainSegment(segment.text, true).map(part => ({ kind: part.kind, text: part.kind === 'html' ? part.content : part.text })))
 }
 
+// These embedded resources are dependencies of the prose, even when Markdown displays them inline.
+export function polishArtifacts(value) {
+  const tokens=[]
+  marked.walkTokens(marked.lexer(str(value)), token=>{
+    if(['image','code','codespan','def'].includes(token.type))tokens.push(token.raw)
+  })
+  const embedded=str(value).match(/\{\{[^{}]*\}\}|<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable\s*>|<%[\s\S]*?%>/gi)||[]
+  return [...tokens,...embedded]
+}
+
 /** Native prose and isolated block HTML share one ordered projection; keep element interiors intact. */
 export function projectDisplayParts(value) {
   const segments = fencedSegments(value)

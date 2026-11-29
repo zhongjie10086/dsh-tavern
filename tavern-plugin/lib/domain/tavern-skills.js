@@ -105,10 +105,14 @@ export function createTavernSkillModule(options = {}) {
 
 // The ST wire lane has no skill tool loop. Project enabled writing instructions
 // into this request only, so disabling a skill cannot leave instructions in history.
+export function writingSkillEnabled(skill, disabled) {
+ return skill.purpose === 'writing' && skill.modelInvocable !== false && Array.isArray(disabled) && !disabled.includes(skill.name)
+}
+
 export async function compatibilityWritingMessages(library,chat,settings={}) {
- const disabled=new Set(Array.isArray(chat?.disabledWritingSkills)?chat.disabledWritingSkills:settings.defaultDisabledWritingSkills||[]),messages=[];let chars=0
+ const disabled=Array.isArray(chat?.disabledWritingSkills)?chat.disabledWritingSkills:settings.defaultDisabledWritingSkills||[],messages=[];let chars=0
  for(const skill of await library.list()) {
-  if(skill.purpose!=='writing'||!skill.modelInvocable||disabled.has(skill.name))continue
+  if(!writingSkillEnabled(skill,disabled))continue
   const body=skill.content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/,'').trim()
   chars+=body.length;if(chars>500000)throw Error('启用的写作技能内容过多，请在本局设置中停用部分技能后重试')
   messages.push({role:'system',content:[{type:'text',text:'写作技能 '+skill.name+'：\n'+body}]})

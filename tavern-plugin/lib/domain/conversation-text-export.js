@@ -111,7 +111,7 @@ function safeFilename(value) {
   return (name || '对话记录') + '.txt'
 }
 
-export function createConversationTextExport(chat, options = {}) {
+export function conversationSpeechRows(chat) {
   const source = chat !== null && typeof chat === 'object' ? chat : {}
   const sections = []
 
@@ -126,9 +126,15 @@ export function createConversationTextExport(chat, options = {}) {
       continue
     }
     if (text === '') continue
-    sections.push(text)
+    sections.push({ role:message.role, text })
   }
 
+  return sections
+}
+
+export function createConversationTextExport(chat, options = {}) {
+  const source = chat || {}
+  const sections = conversationSpeechRows(chat).map(row => row.text)
   return {
     filename: safeFilename(options.title || source.title || (source.cardName ? source.cardName + '的对话' : '对话记录')),
     text: sections.join('\n\n' + SECTION_DIVIDER + '\n\n') + (sections.length > 0 ? '\n' : ''),

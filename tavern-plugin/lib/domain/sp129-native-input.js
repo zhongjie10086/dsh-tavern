@@ -7,7 +7,7 @@ export function adaptSp129NativeInput(ctx){
   if(node.type==='ArrowFunctionExpression'&&node.params.length===3&&node.body.type==='BlockStatement'){
    const text=ctx.text(node.body);
    if(text.includes('const assertVectorSend=')||!text.includes('shouldProcessSummaryVectorIndexForGeneration_ACU')||!text.includes('recordGenerationContext_ACU')&& !text.includes('after_commands'))return;
-   if(text.includes('runUnmaskedPlotAfterCommands_ACU'))handlers.push(node);
+   if(text.includes(ctx.version==='1.4.2'?'message_writeback':'runUnmaskedPlotAfterCommands_ACU'))handlers.push(node);
   }
  });
  if(handlers.length!==1)throw Error('SP native input admission listener contract changed');
@@ -23,13 +23,14 @@ export function adaptSp129NativeInput(ctx){
  ctx.insert(handler.body.start+1,`function __dshWriteNativePlotMessage_ACU(row,index,text){
   if(!${options}?.__dshNativeInput){row.mes=text;return;}
   window.__dshAssertSpNativeInput(${options}.__dshNativeInput);
-  if(index!==${options}.__dshNativeInput.floor||row!==Ve.chat[index]||!row?.is_user||typeof text!=="string"||${options}.prompt!==text)throw Error("Native plot input writeback identity changed");
+  if(index!==${options}.__dshNativeInput.floor||row!==${ctx.version==='1.4.2'?'getChatArray_ACU()':'Ve.chat'}[index]||!row?.is_user||typeof text!=="string"||${options}.prompt!==text)throw Error("Native plot input writeback identity changed");
  }`);
+ const expectedWrites=ctx.version==='1.4.2'?new Map([['x.message.mes=t.finalMessage','x.index']]):new Map([['C.mes=I.finalMessage','u'],['D.message.mes=t.finalMessage','D.index']]);
  const writes=[];walkSp129(handler.body,node=>{
-  if(node.type==='AssignmentExpression'&&['C.mes=I.finalMessage','D.message.mes=t.finalMessage'].includes(ctx.text(node)))writes.push(node);
+  if(node.type==='AssignmentExpression'&&expectedWrites.has(ctx.text(node)))writes.push(node);
  });
- if(writes.length!==2)throw Error('SP native plot message writeback branches changed');
- for(const write of writes)ctx.replace(write,ctx.text(write)==='C.mes=I.finalMessage'?'__dshWriteNativePlotMessage_ACU(C,u,I.finalMessage)':'__dshWriteNativePlotMessage_ACU(D.message,D.index,t.finalMessage)');
+ if(writes.length!==expectedWrites.size||new Set(writes.map(node=>ctx.text(node))).size!==expectedWrites.size)throw Error('SP native plot message writeback branches changed');
+ for(const write of writes)ctx.replace(write,'__dshWriteNativePlotMessage_ACU('+[ctx.text(write.left.object),expectedWrites.get(ctx.text(write)),ctx.text(write.right)].join(',')+')');
  // Host journal receipts use emitHost, not the extension's replaceable emit.
  // Reuse the original gates as ordered listeners only for an admitted native
  // vector state. Direct emit still reaches the same gate; consuming its state

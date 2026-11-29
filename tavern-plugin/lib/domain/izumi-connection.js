@@ -78,6 +78,7 @@ export async function* streamIzumiConnection(options,wire,{attachments,fetcher,l
  let response,partialText=''
  try{
  const send=async()=>watchdog.monitor(await safeOutboundFetch(helperApiUrl(c.apiUrl),{method:'POST',redirect:'error',signal,headers:{'Content-Type':'application/json',...(wire.key?{Authorization:'Bearer '+wire.key}:{}),...c.includeHeaders},body:JSON.stringify(body)},{purpose:'model',fetcher,lookup,allowedModelOrigins,...wire.networkPolicy}))
+ await wire.onTools?.(body.tools)
  response=await send()
  if(!response.ok&&[400,422].includes(response.status)){
   let errorBody;try{errorBody=JSON.parse((await readBoundedResponse(response,64000)).toString('utf8'))}catch{signal.throwIfAborted()}

@@ -31,11 +31,16 @@ export async function callHelperCustomApi(options, fetcher, network = {}) {
     headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}), ...(api.source === 'custom' ? api.custom_include_headers || {} : {}) },
     body: JSON.stringify(body), signal: options.signal || AbortSignal.timeout(300000) }, { ...network, purpose: 'model', fetcher })
   if (!response.ok) throw new Error('自定义 API 请求失败：HTTP ' + response.status)
-  let text = '', calls = new Map()
+  let text = '', reasoning = '', signature = '', calls = new Map()
   function apply(chunk) {
     if (chunk.error) throw new Error('自定义 API 返回错误：' + String(chunk.error.type || chunk.error.code || 'unknown'))
     const delta = chunk.choices?.[0]?.delta || chunk.choices?.[0]?.message
     if (delta?.content) { text += delta.content; options.onDelta?.(delta.content) }
+    if (options.returnReasoning && delta) {
+      const detail = delta.reasoning_content ?? delta.reasoning
+      if (typeof detail === 'string') reasoning += detail
+      if (typeof delta.reasoning_signature === 'string') signature += delta.reasoning_signature
+    }
     for (const piece of delta?.tool_calls || []) {
       const index = piece.index || 0, previous = calls.get(index) || { id: piece.id || '', type: 'function', function: { name: '', arguments: '' } }
       if (piece.id) previous.id = piece.id
@@ -50,8 +55,8 @@ export async function callHelperCustomApi(options, fetcher, network = {}) {
   else {
     for await(const value of readJsonEventStream(response,{signal:options.signal,maxBytes:8_000_000,label:'自定义 API'}))apply(value)
   }
-  if (calls.size) return { content: text, tool_calls: [...calls.values()] }
-  if (!text.trim()) throw new Error('自定义 API 返回为空')
+  if (!calls.size && !text.trim() && !reasoning) throw new Error('自定义 API 返回为空')
+  if (calls.size || options.returnReasoning) return { content:text, ...(reasoning ? {reasoning} : {}), ...(signature ? {reasoning_signature:signature} : {}), ...(calls.size ? {tool_calls:[...calls.values()]} : {}) }
   return text
 }
 // Only SP's quiet capture needs OpenAI-compatible history. Resolve host-owned
@@ -108,7 +113,7 @@ export function createHelperGenerationService({ context, callModel, selection, f
     })
   }
   const unconfirmed = job => job.runtimeId && !job.reviewed && (!job.received || job.eventId && !job.eventCompleted) && ['running','completed','interrupted'].includes(job.status)
-  async function start(sessionId, config, raw, scriptId, lifecycleRevision, {exactMessages = false, background = false, runtimeId, eventId} = {}) {
+  async function start(sessionId, config, raw, scriptId, lifecycleRevision, {exactMessages = false, nativeTools = scriptId === 'extension-sp-database', background = false, runtimeId, eventId} = {}) {
     if (disposed) throw new Error('脚本模型服务已停止')
     await assertOwner(sessionId, scriptId, lifecycleRevision)
     const state = await context(sessionId, config, scriptId, lifecycleRevision), id = String(config.generation_id || randomUUID()), owner = sessionId + ':' + String(scriptId || '')
@@ -138,7 +143,7 @@ export function createHelperGenerationService({ context, callModel, selection, f
       throw error
     }
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(300000)])
-    job.promise = Promise.resolve().then(() => generateHelperRaw(config, { ...state, raw, contentParts:exactMessages&&scriptId==='extension-sp-database',nativeTools:exactMessages&&scriptId==='extension-sp-database', sessionId, signal, onDelta: delta => {
+    job.promise = Promise.resolve().then(() => generateHelperRaw(config, { ...state, raw, contentParts:exactMessages&&nativeTools,nativeTools:exactMessages&&nativeTools, sessionId, signal, onDelta: delta => {
       signal.throwIfAborted()
       if (typeof delta !== 'string' || job.bytes + Buffer.byteLength(delta) > 8000000) { controller.abort(new Error('生成结果超过 8MB')); signal.throwIfAborted() }
       job.bytes += Buffer.byteLength(delta); job.text += delta

@@ -4,10 +4,41 @@ function installTavernFileBridge(win, call) {
   const pending = new Set();
   const request = operation => { const task = call('tavernScriptFiles', { operation }); pending.add(task); task.finally(() => pending.delete(task)).catch(() => {}); return task; };
   win.__dshTavernFilesReady = async () => { do { await Promise.allSettled([...pending]); await new Promise(resolve => win.setTimeout(resolve, 100)); } while (pending.size); };
+  function filename(path) {
+    // Use the existing per-script virtual file store for Helper file access.
+    const name = String(path).replace(/^\/?users?\/files\//, '');
+    if (!name || /[\\/]/.test(name) || name === '.' || name === '..') throw Error('脚本文件名无效');
+    return name;
+  }
+  function filePath(name) { return '/user/files/' + encodeURIComponent(filename(name)); }
+  win.getTavernFile = async name => {
+    const found = await request({ kind: 'read', path: filePath(name) });
+    if (found.missing) return new win.Response('文件不存在', {status:404});
+    const data = Uint8Array.from(win.atob(found.data), c => c.charCodeAt(0));
+    return new win.Response(data);
+  };
+  win.uploadTavernFile = async (path, data) => {
+    const name = filename(path);
+    if (typeof data !== 'string') throw TypeError('脚本文件需要 base64 字符串');
+    win.atob(data);
+    const saved = await request({ kind:'write', name, data });
+    return saved.path.split('/').at(-1);
+  };
+  win.deleteTavernFile = async name => (await request({ kind:'delete', path:filePath(name), ifExists:true })).success;
   win.__dshApplyMainConnection=async(settings,secretId)=>{const prior=(await call('tavernHelperIzumiConnection',{command:{kind:'read'}})).config;return call('tavernHelperIzumiConnection',{command:{kind:'save',config:{...prior,apiUrl:settings.custom_url,model:settings.custom_model,postProcessing:settings.custom_prompt_post_processing||'',includeBody:settings.custom_include_body||'',excludeBody:settings.custom_exclude_body||'',includeHeaders:settings.custom_include_headers||'',secretId}}})};
   win.fetch = async function (input, init = {}) {
     const url = new URL(typeof input === 'string' ? input : input.url || String(input), win.document.baseURI);
     const local = url.origin === new URL(win.document.baseURI).origin;
+    if(local && ['/api/worldinfo/get','/api/worldinfo/edit'].includes(url.pathname) && win.__dshRubyWorldInfo) {
+      try {
+        if (init.method !== 'POST' || typeof init.body !== 'string') throw Error('世界书请求需要 JSON POST');
+        init.signal?.throwIfAborted();
+        return response(await win.__dshRubyWorldInfo(url.pathname,JSON.parse(init.body)));
+      } catch(error) {
+        if (error.name==='AbortError') throw error;
+        return new win.Response(String(error.message),{status:409});
+      }
+    }
     if(local&&['/api/search/searxng','/api/search/visit'].includes(url.pathname)&&typeof win.__dshSpWebFetch==='function')return win.__dshSpWebFetch(url.pathname,init);
     if(local&&url.pathname==='/api/backends/chat-completions/generate') {
       try {

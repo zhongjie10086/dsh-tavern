@@ -7,9 +7,14 @@ export function adaptSp129Continuation(ctx){
  // A first logical module write has no prior frame. The original table-data
  // fingerprint cannot hash undefined; preserve both existence and value CAS.
  const storage=ctx.function('createZeroLayerContinuationAgentStorage_ACU'),frameGuards=[];
- walkSp129(storage,node=>{if(node.type==='BinaryExpression'&&ctx.text(node)==='Eg(t.previous)!==Eg(s[t.index][vi])')frameGuards.push(node)});
+ walkSp129(storage,node=>{
+  if(node.type==='BinaryExpression'&&node.operator==='!=='&&node.left?.type==='CallExpression'&&
+    node.right?.callee?.name===node.left.callee.name&&node.left.arguments[0]?.property?.name==='previous'&&
+    node.right.arguments[0]?.object?.property?.property?.name==='index')frameGuards.push(node)
+ });
  if(frameGuards.length!==1)throw Error('SP logical continuation frame baseline guard changed');
- ctx.replace(frameGuards[0],'(Object.prototype.hasOwnProperty.call(s[t.index],vi)!==t.existed||(t.existed&&Eg(t.previous)!==Eg(s[t.index][vi])))');
+ const guard=frameGuards[0],assignment=ctx.text(guard.left.arguments[0].object),slot=guard.right.arguments[0]
+ ctx.replace(guard,'(Object.prototype.hasOwnProperty.call('+ctx.text(slot.object)+','+ctx.text(slot.property)+')!=='+assignment+'.existed||('+assignment+'.existed&&'+ctx.text(guard)+'))');
 
  const classes=ctx.root.body.filter(node=>node.type==='ClassDeclaration'&&node.id.name==='ContinuationHostGenerationBridge_ACU');
  if(classes.length!==1)throw Error('SP continuation bridge class changed');

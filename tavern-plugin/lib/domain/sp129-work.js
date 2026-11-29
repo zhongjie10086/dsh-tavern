@@ -32,6 +32,9 @@ export function adaptSp129Work(ctx){
 
  const timerScopes=[named('handleContentOptimizationEvent_ACU'),named('mainInitialize_ACU')]
  const main=timerScopes[1]
+ const modern=ctx.version==='1.4.2'
+ const mutationRound=modern?'startMutationRound_ACU':'runMutationRound_ACU'
+ if(modern)timerScopes.push(named('scheduleChatMutationRefresh_ACU'))
  // Startup has its own finite completion boundary. It is deliberately separate
  // from the work ledger: initialization may itself run inside a tracked host
  // event, and waiting for that ledger here would wait for its own caller.
@@ -63,10 +66,10 @@ export function adaptSp129Work(ctx){
   const cb=node.arguments[0];if(!cb||!/FunctionExpression/.test(cb.type))return
   const text=ctx.text(cb)
   if(scope===timerScopes[0]&&node.arguments[1]?.value===500||
-   scope===timerScopes[1]&&(/refreshMergedDataAndNotifyWithUI_ACU|runMutationRound_ACU|initWithChatIdSafely/.test(text)))timers.push(node)
+   scope===timerScopes[1]&&(/refreshMergedDataAndNotifyWithUI_ACU|runMutationRound_ACU|initWithChatIdSafely/.test(text))||scope===timerScopes[2]&&nodes(cb,n=>callNamed(n,mutationRound)).length)timers.push(node)
  })
  if(timers.length!==4)throw Error('SP 1.2.9 延迟流水线形态改变：'+timers.length)
- const startupHydration=unique(timers.filter(timer=>nodes(timer.arguments[0],n=>callNamed(n,'ensureCurrentChatFillModeRecorded_ACU')).length),'initial chat hydration handoff')
+ const startupHydration=unique(timers.filter(timer=>nodes(timer.arguments[0],n=>callNamed(n,modern?'reconcileCurrentChatFillModeOnOpen_ACU':'ensureCurrentChatFillModeRecorded_ACU')).length),'initial chat hydration handoff')
  const hydrationCallback=startupHydration.arguments[0]
  if(!hydrationCallback.async||hydrationCallback.params.length!==0)throw Error('SP 1.2.9 初始聊天水合回调参数改变')
  // The first formal CHAT_CHANGED registers a second delayed startup writer.
@@ -90,13 +93,13 @@ export function adaptSp129Work(ctx){
  for(const timer of timers){
   if(timer.arguments.length!==2)throw Error('SP 1.2.9 延迟流水线参数改变')
   ctx.replace(timer.callee,timer===startupHydration?'__dshScheduleSpStartupHydration':'__dshScheduleSpWork')
-  const source=timer===startupHydration?'startupHydration':timer===receiveTimer?'passiveCompletion':timer===archiveTimer?'vectorArchive':nodes(timer.arguments[0],n=>callNamed(n,'initWithChatIdSafely')).length?'startupRestore':nodes(timer.arguments[0],n=>callNamed(n,'runMutationRound_ACU')).length?'chatMutation':'contentOptimization'
+  const source=timer===startupHydration?'startupHydration':timer===receiveTimer?'passiveCompletion':timer===archiveTimer?'vectorArchive':nodes(timer.arguments[0],n=>callNamed(n,'initWithChatIdSafely')).length?'startupRestore':nodes(timer.arguments[0],n=>callNamed(n,mutationRound)).length?'chatMutation':'contentOptimization'
   const eventParameter=source==='contentOptimization'?timerScopes[0].params[0]:null
   const eventName=eventParameter?.type==='AssignmentPattern'?eventParameter.left:eventParameter
   if(eventName&&eventName.type!=='Identifier')throw Error('SP 1.2.9 正文事件参数改变')
   ctx.insert(timer.end-1,','+JSON.stringify(source)+(eventName?','+eventName.name:''))
   const cb=timer.arguments[0], tail=cb.body?.body?.at(-1)
-  if(tail?.type==='ExpressionStatement'&&nodes(tail,n=>callNamed(n,'runMutationRound_ACU')||callNamed(n,'persistPendingVectorIndexArchive_ACU')).length)ctx.insert(tail.start,'return ')
+  if(tail?.type==='ExpressionStatement'&&nodes(tail,n=>callNamed(n,mutationRound)||callNamed(n,'persistPendingVectorIndexArchive_ACU')).length)ctx.insert(tail.start,'return ')
  }
  // Replace cancellation only for the concrete timer symbols, everywhere they
  // occur (including explicit generation cancellation outside the scheduler).
@@ -135,14 +138,15 @@ export function adaptSp129Work(ctx){
  if(notifyFlags.length!==3)throw Error('SP 1.2.9 表格通知状态形态改变')
  // Track transaction/notification handoffs, including their await gaps before a
  // lock appears in its map. The ledger never changes their return values.
- for(const name of ['runTableWriteTransaction_ACU','runMutationRound_ACU','enqueueSummaryVectorIndexFlush_ACU','flushSummaryVectorIndexTaskNow_ACU','rebuildOutdatedSummaryVectorIndexInBackground_ACU']){
+ for(const name of ['runTableWriteTransaction_ACU',modern?'executeMutationRound_ACU':'runMutationRound_ACU','enqueueSummaryVectorIndexFlush_ACU','flushSummaryVectorIndexTaskNow_ACU','rebuildOutdatedSummaryVectorIndexInBackground_ACU']){
   const fn=named(name);if(!fn.async)throw Error('SP 1.2.9 工作函数不再异步：'+name)
   ctx.insert(fn.body.start+1,'const __dshFinishSpWork=__dshBeginSpWork('+JSON.stringify(name)+');try{')
   ctx.insert(fn.body.end-1,'}finally{__dshFinishSpWork()}')
  }
  // A completed failed group otherwise only produces a mutable toast. Report it
  // once at the final aggregate branch; retries and progress events stay quiet.
- const failedBranch=unique(nodes(trigger,n=>n.type==='IfStatement'&&n.consequent.type==='BlockStatement'&&ctx.text(n.test).includes('.failedGroups')&&ctx.text(n.consequent).includes('并发分组更新有')),'failed group result')
+ const isFailure=n=>n.type==='IfStatement'&&n.consequent.type==='BlockStatement'&&ctx.text(n.test).includes('.failedGroups')&&ctx.text(n.consequent).includes('并发分组更新有')
+ const failedBranch=unique(modern?all.filter(isFailure):nodes(trigger,isFailure),'failed group result')
  const failedNames=[...new Set(nodes(failedBranch.test,n=>n.type==='MemberExpression'&&!n.computed&&n.property.name==='failedGroups').map(n=>ctx.text(n.object)))]
  const failed=unique(failedNames,'failed group count')
  ctx.insert(failedBranch.consequent.start+1,`__dshReportSpFillFailure(${failed});`)

@@ -15,6 +15,13 @@ const origin='http://dsh-helper.localhost'
 const pageOnlyMethods=new Set(['tavernHelperComposer','triggerTavernSlash'])
 const methods=new Set(['tavernSpWebRequest','setTavernMvuActivity','tavernHelperAudio','getSession','claimTavernScriptWork','startTavernScriptWork','completeTavernHelperEvent','heartbeatTavernScriptRuntime','releaseTavernHelperRuntime','reserveTavernHelperRuntime','quarantineTavernHelperRuntime','tavernHelperWorldbookLibrary','tavernScriptStorage','fillTavernScriptDatabase','getTavernScriptResource','editTavernRuntimeScripts','startTavernHelperGeneration','pollTavernHelperGeneration','stopTavernHelperGeneration','listTavernHelperModels','commitTavernScriptDatabase','tavernScriptFiles','tavernScriptImages','tavernHelperChatFiles','tavernHelperDatabaseTemplates','tavernHelperPresets','tavernHelperIzumiConnection','tavernHelperIzumiAdvice','getTavernScriptLibrary','changeTavernScriptLibrary','generateTavernHelperRaw','updateTavernHelperPrompts','updateTavernHelperVariables','updateTavernHelperMessages','createTavernHelperMessages','mutateTavernHelperHistory','getTavernHelperWorldbook','patchTavernHelperWorldbook','replaceTavernHelperWorldbook','saveTavernExtensionSettings','loadTavernWorldInfo','saveTavernWorldInfo','saveTavernChatData','recordMvuRuntimeDiagnostic','recordTavernCompatibilityCalls'])
 /** Filter executable sources only; complete Helper context and permissions are retained. */
+function assertOwnedSpView(view,scope){
+ const scripts=view?.tavernHelperScripts
+ if(!view?.tavernSpOwned||view.chatId!==scope.chatId||view.tavernHelper?.chatId!==scope.chatId||
+    view.tavernHelper.lifecycleRevision!==scope.lifecycleRevision||view.extensions?.installed?.digest!==scope.packageDigest||
+    scripts?.length!==1||scripts[0].id!==scope.scriptId||scripts[0].scope!=='extension'||scripts[0].sourceDigest!==scope.sourceDigest)
+  throw Object.assign(new Error('SP 原包或剧情身份已变化，等待新实例'),{code:'SP_OWNER_SCOPE_CHANGED'})
+}
 export function projectOwnedSpBackgroundView(view){
  if(!view)return view
  const scripts=(view.tavernHelperScripts||[]).filter(script=>script.id==='extension-sp-database')
@@ -24,7 +31,7 @@ export function projectOwnedSpBackgroundView(view){
 /** Start the same script/lease implementation only when no visible executor owns the game. */
 for(const method of ['getSpDatabase','beginTavernSpAuthority','chooseTavernSpAuthority','publishTavernSpAuthorityCache','prepareTavernOriginalDatabaseMutation'])methods.add(method)
 const generationMethods=new Set(['startTavernHelperGeneration','startTavernFrontendGeneration','startTavernFrontendMainGeneration'])
-for(const method of [...generationMethods,'selectTavernFrontendWorldInfo','tavernHelperBrowserCache'])methods.add(method)
+for(const method of [...generationMethods,'tavernFrontendCharacterCatalog','selectTavernFrontendWorldInfo','tavernHelperBrowserCache'])methods.add(method)
 for(const method of ['prepareTavernSpOwner','inspectTavernSpOwner','attachTavernSpOwner','emitTavernSpOwner','commandTavernSpOwner','spOwnedUiTavern','getTavernSpSurfaceRequests','completeTavernSpSurfaceRequest'])methods.add(method)
 export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,ownedSp=false,ownedUiFactory,networkPolicy=async()=>false,launch=launchBackgroundBrowser,timeoutMs=91000,idleMs=180000,maxInstances=3,maxRetained=3,retryCooldownMs=30000,onRetainedDiscarded,maxQueuedPerSession=16,monotonicNow=()=>performance.now()}) {
  // Opt-in instances receive a DIFFERENT dispatch/lease from the seven frontend scripts.
@@ -35,6 +42,9 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
  const instances=new Map(),admitted=new Set(),pending=new Map(),queues=new Map(),queued=new Map(),metrics=[],discarded=[],browserOwner=createBackgroundBrowserOwner(launch);let closed=false
  const persistenceMethods=new Set(['saveTavernChatData','saveTavernExtensionSettings','publishTavernSpAuthorityCache'])
  const saveRecoveryMethods=new Set([...persistenceMethods,'assertTavernSpOwnedTask','prepareTavernSpOwnedSaveRetry','checkpointTavernSpOwnedTask'])
+ let replacingPackage=null,packageChangeReceipt=null
+ const replacementBusy=()=>new Error('SP 原插件仍有运行中的工作、待处理的原界面或尚未确认的保存。请在原界面处理后重新安装。')
+ function admitOriginalWork(sessionId){if(replacingPackage?.(sessionId))throw replacementBusy()}
  const liveInstances=()=>[...instances.values()].filter(row=>!row.closed)
  const retainedInstances=()=>liveInstances().filter(row=>row.quarantined||row.drainError||row.initializationBlocked)
  const retainedCapacityError=()=>new Error('SP/脚本初始化失败状态的保留容量已满，请先安全恢复已有实例后再启动新的游戏')
@@ -165,7 +175,7 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
   clearTimeout(instance.timer);instance.unsubscribe?.()
   if(!drain)instance.closed=true
   return instance.closePromise=(async()=>{
-   if(drain&&instance.page){let timer;try{const result=await Promise.race([instance.page.evaluate(()=>window.__dshBackgroundEngine?.dispose()),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('SP 原包结束前 drain 超时；实例与未保存状态已保留')),timeoutMs)})]);if(result?.released===false){instance.hasOriginal=true;throw new Error(result.drainError||'SP 原包尚未保存');}}catch(error){
+   if(drain&&instance.page){let timer;try{const result=await Promise.race([instance.page.evaluate(()=>window.__dshBackgroundEngine?.dispose()),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('SP 原包结束前 drain 超时；实例与未保存状态已保留')),timeoutMs)})]);if(result?.released===false||instance.replacingPackage&&result?.released!==true){instance.hasOriginal=true;throw new Error(result?.drainError||'SP 原包尚未保存');}}catch(error){
     // Only an original realm that still exists can hold something worth retaining.
     if(instance.hasOriginal&&!instance.crashed){quarantineOne(instance,error);instance.closePromise=null;return {released:false,drainError:error.message}}
     instance.errors.push(String(error?.message||error))
@@ -177,7 +187,7 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
     if(instance.ownedUi)try{await instance.ownedUi.dispose()}catch(error){instance.errors.push(String(error.message||error))}
     let contextClosed=!instance.context
     if(instance.context)try{await instance.context.close();contextClosed=true}catch(error){instance.errors.push(String(error.message||error));if(ownedMode)throw error}
-    try{if(ownedMode&&contextClosed&&!instance.ownedRetirementNotified){await ownedOptions.onRetired?.(instance.sessionId,{runtimeId:instance.runtimeId});instance.ownedRetirementNotified=true}}finally{await instance.browserLease?.release()}
+    try{if(ownedMode&&contextClosed&&!instance.ownedRetirementNotified){await ownedOptions.onRetired?.(instance.sessionId,{runtimeId:instance.runtimeId,packageReplacement:instance.replacingPackage===true});instance.ownedRetirementNotified=true}}finally{await instance.browserLease?.release()}
     if(ownedMode)return {released:true}
    }finally{
     instance.disposed=true
@@ -189,26 +199,86 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
  }
  // Every automatic retirement checks the live realm, not only the boolean
  // cached at initial boot. New guards can fail after a view refresh/heartbeat.
- async function retireIdle(instance){
-  if(!instance||instance.closed||instance.busy||instance.generations.size||instance.ownedCommands)return {released:false};
-  if(ownedMode){
+ async function ownedRetirementProof(instance,replacement){
    if(instance.ownedUiPromise)await instance.ownedUiPromise
-   if(instance.ownedUi?.isBusy?.()===true)return {released:false,ownedSp:true,reason:'original browser interaction pending'}
-   if(typeof ownedOptions.canRetire!=='function')return {released:false,ownedSp:true,reason:'retirement policy unavailable'}
+   if(instance.ownedUi?.isBusy?.()||typeof ownedOptions.canRetire!=='function')return false
+   if(replacement)await assertOwnedRealmScope(instance.sessionId,instance)
    const state=await instance.page.evaluate(()=>window.__dshBackgroundEngine?.ownedState?.())
-   const originals=[];for(const frame of instance.page.frames()){const value=await frame.evaluate(()=>window.__dshOriginalExtensionState?.id==='sp-database'?window.AutoCardUpdaterAPI?.__dshIsPersistenceIdle?.()===true:null);if(value!==null)originals.push(value)}
-   if(instance.ownedUi?.isBusy?.()===true)return {released:false,ownedSp:true}
-   if(!state||originals.length!==1||originals[0]!==true||instance.ownedCommands||!await ownedOptions.canRetire(instance.sessionId,{runtimeId:instance.runtimeId,state,originalIdle:true}))return {released:false,ownedSp:true}
+   const originals=[]
+   for(const frame of instance.page.frames()){
+    const value=await frame.evaluate(replacement=>window.__dshOriginalExtensionState?.id==='sp-database'?
+     (replacement?window.__dshOriginalDatabaseIsPersisted?.()===true&&window.__dshTavernIsPersisted?.()===true:
+      window.AutoCardUpdaterAPI?.__dshIsPersistenceIdle?.()===true):null,replacement)
+    if(value!==null)originals.push(value)
+   }
+   if(!state||originals.length!==1||originals[0]!==true||instance.ownedCommands||instance.ownedUi?.isBusy?.())return false
+   if(replacement&&(state.ready!==true||state.sourceDigest!==instance.ownedScope.sourceDigest||state.chatId!==instance.ownedScope.chatId||
+      Number(state.lifecycleRevision)!==instance.ownedScope.lifecycleRevision||dispatch.status(instance.sessionId).busy))return false
+   return ownedOptions.canRetire(instance.sessionId,{runtimeId:instance.runtimeId,state,originalIdle:true,replacement})
+ }
+ async function replacementProof(instance){
+  // A native dialog can suspend evaluate after the initial isBusy check. The
+  // proof is read-only and may finish later; only its timely result may retire.
+  const interrupted=Promise.withResolvers()
+  const stop=()=>interrupted.resolve(false)
+  instance.page.on('dialog',stop)
+  const timer=setTimeout(stop,timeoutMs)
+  try{return await Promise.race([ownedRetirementProof(instance,true),interrupted.promise])}
+  finally{clearTimeout(timer);instance.page.off?.('dialog',stop)}
+ }
+ async function retireIdle(instance,{replacement=false,checkOnly=false}={}){
+  if(!instance||instance.closed||instance.busy||instance.generations.size||instance.ownedCommands||!replacement&&replacingPackage?.(instance.sessionId))return {released:false};
+  if(ownedMode){
+   const allowed=replacement?await replacementProof(instance):await ownedRetirementProof(instance,false)
+   if(!allowed||instance.ownedUi?.isBusy?.())return {released:false,ownedSp:true}
   }
   if(!instance||instance.closed||instance.busy||instance.generations.size||instance.ownedCommands)return {released:false};
   if(instance.hasMvu&&instance.engineStarted&&!instance.crashed){
    try{await refreshInitialization(instance)}catch(error){preserveInitialization(instance,error);return {released:false};}
   }
-  if(instance.busy||instance.initializationBlocked)return {released:false};
+  if(instance.busy||instance.initializationBlocked||!replacement&&replacingPackage?.(instance.sessionId))return {released:false};
+  if(checkOnly)return {ready:true}
   return disposeOne(instance,{drain:true});
+ }
+ async function withPackageChange(affected,publish){
+  requireOwned()
+  if(replacingPackage)throw replacementBusy()
+  replacingPackage=affected
+  const receipt=packageChangeReceipt=Promise.withResolvers()
+  const retired=[]
+  try{
+   // No new affected realm or operation may enter until the registry CAS completes.
+   // Existing owner RPCs, including its final drain, still use its old scope.
+   if([...pending.keys(),...queued.keys()].some(affected))throw replacementBusy()
+   const targets=liveInstances().filter(i=>affected(i.sessionId))
+   for(const i of targets){
+    if(i.starting||i.closePromise||i.quarantined||i.drainError||i.ownedSaveRecovery||i.initializationBlocked)throw replacementBusy()
+    // Check all affected owners first when the change spans several games.
+    if(targets.length>1&&!(await retireIdle(i,{replacement:true,checkOnly:true})).ready)throw replacementBusy()
+   }
+   for(const i of targets){
+    i.replacingPackage=true
+    try{
+     const result=await retireIdle(i,{replacement:true})
+     if(!result?.released){
+      if(result?.drainError)i.failedPackageDrain=true
+      throw new Error(result?.drainError||replacementBusy().message)
+     }
+     retired.push(i.sessionId)
+    }finally{delete i.replacingPackage}
+   }
+   return await publish()
+  }catch(error){
+   // A scope which actually closed can mount the still-installed source again.
+   // A refused/blocked owner keeps its original viewer, recovery and journal.
+   replacingPackage=null
+   for(const id of retired)ownedOptions.refreshRetiredViewer?.(id)
+   throw error
+  }finally{replacingPackage=null;packageChangeReceipt=null;receipt.resolve()}
  }
  function armIdle(instance){if(!instance||instance.closed||instance.quarantined||instance.initializationBlocked)return;clearTimeout(instance.timer);instance.lastUsed=Date.now();instance.timer=setTimeout(()=>{if(!instance.busy)void retireIdle(instance).then(result=>{if(ownedMode&&result?.released===false)armIdle(instance)}).catch(error=>{instance.errors.push(String(error.message||error));if(ownedMode)armIdle(instance)})},idleMs);instance.timer.unref?.()}
  async function start(sessionId,cancelled=()=>false){
+  admitOriginalWork(sessionId)
   if(closed)throw new Error('脚本后台执行器已停止')
   // A startup reservation is not a ready realm. Join its promise before looking
   // up instances so a concurrent ensure/execute cannot use it half initialized.
@@ -246,7 +316,11 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
    const instance={sessionId,hasOriginal,hasMvu,startupTask:task,starting:true,ownedLeaseRegistered:false,closed:false,busy:true,lastUsed:Date.now(),runtimeId:'',errors:[],generations:new Map()};instances.set(sessionId,instance);admitted.add(instance)
    let yieldStartup;const frontendAcquired=new Promise(resolve=>{yieldStartup=()=>resolve('foreground')})
    try{
-    if(ownedMode){if(typeof ownedOptions.scope!=='function')throw new Error('SP 专用后台缺少canonical scope提供者');instance.ownedScope=await ownedOptions.scope(sessionId)}
+    if(ownedMode){
+     if(typeof ownedOptions.scope!=='function')throw new Error('SP 专用后台缺少canonical scope提供者')
+     instance.ownedScope=await ownedOptions.scope(sessionId,{initialProjection:true})
+     assertOwnedSpView(initial,instance.ownedScope)
+    }
     instance.browserLease=browserOwner.acquire(()=>{void disposeOne(instance)})
     const browser=await instance.browserLease.browser.catch(error=>{throw new Error('无法启动脚本后台浏览器：'+error.message)});if(instance.closed||instance.quarantined||closed||cancelled())throw new Error('后台脚本启动已取消')
     instance.browser=browser
@@ -306,12 +380,20 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
       if(!control&&!recovery)throw new Error('SP 执行已隔离，仅允许当前显式保存重试')
       if(method==='reserveTavernHelperRuntime'&&!(instance.recoveryToken&&args.recoveryToken===instance.recoveryToken&&monotonicNow()<instance.recoveryDeadline))throw new Error('SP 保存重试窗口已失效')
      }
+     if(ownedMode&&method==='registerTavernSpOwnedTask')admitOriginalWork(sessionId)
      const registrationOrigin=ownedMode&&method==='registerTavernSpOwnedTask'?dispatch.executingEvent?.(sessionId,instance.runtimeId,args.apiCallOrigin?.eventId):null;
      let result
      try{result=await rpc(method,args)}catch(error){if(method==='pollTavernHelperGeneration'){instance.generations.delete(args.id);if(!instance.busy)armIdle(instance)}throw error}
      if(ownedMode&&['claimTavernScriptWork','heartbeatTavernScriptRuntime'].includes(method)&&result?.active===true)instance.ownedLeaseRegistered=true;
      if(registrationOrigin&&result?.taskId){if(!instance.ownedTaskOrigins)instance.ownedTaskOrigins=new Map();instance.ownedTaskOrigins.set(result.taskId,registrationOrigin);}
-     if(method==='getSession'&&result?.view)result={...result,view:projectView(result.view)}
+     if(method==='getSession'&&ownedMode){
+      // Refreshing a view must never mount a replacement's script in this
+      // realm. Keep the original frame and its pending saves until retirement.
+      const ownedView=projectOwnedSpBackgroundView(result?.view)
+      assertOwnedSpView(ownedView,instance.ownedScope)
+      await assertOwnedRealmScope(sessionId,instance)
+      result={...result,view:ownedView}
+     }else if(method==='getSession'&&result?.view)result={...result,view:projectView(result.view)}
      if(method==='getSession'&&(['official','card'].includes(result?.view?.tavernMvuRuntime?.owner)||result?.view?.tavernHelperScripts?.some(script=>['official-mvu','card-mvu'].includes(script.system)))){
       if(!instance.hasMvu&&retainedInstances().length>=maxRetained)throw retainedCapacityError();
       instance.hasMvu=true;
@@ -340,6 +422,7 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
     })
     await page.goto(origin,{waitUntil:'load',timeout:timeoutMs})
     if(instance.closed||instance.quarantined||cancelled())throw new Error('后台脚本启动已取消')
+    if(ownedMode)await assertOwnedRealmScope(sessionId,instance)
     instance.engineStarted=true;
     await page.evaluate(async({sessionId,initial,ownedMode})=>{
      const ui=window.__dshHelper,id=crypto.randomUUID?.bind(crypto)||(()=>Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));Object.defineProperty(crypto,'randomUUID',{value:()=> 'background:'+id(),configurable:true})
@@ -424,6 +507,7 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
   finally{clearTimeout(timer);input.signal?.removeEventListener('abort',abort);if(metrics.length>100)metrics.shift();if(instance&&!instance.closed){instance.busy=false;armIdle(instance)}}
  }
  function execute(input){
+  if(replacingPackage?.(input.sessionId))return Promise.reject(replacementBusy())
   if((queued.get(input.sessionId)||0)>=maxQueuedPerSession)return Promise.reject(new Error('后台脚本排队已满，请稍后重试'))
   queued.set(input.sessionId,(queued.get(input.sessionId)||0)+1)
   const previous=queues.get(input.sessionId)||Promise.resolve()
@@ -499,8 +583,18 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
   if(instance.initializationBlocked||instance.drainError||dispatch.status(sessionId).initializationError)return false
   return dispatch.heartbeat(sessionId,instance.runtimeId,false,'',2).active===true
  }
- async function assertOwnedOwner(sessionId,runtimeId){
+ async function assertOwnedRealmScope(sessionId,instance){
+  let current
+  try{current=await ownedOptions.scope(sessionId)}catch(cause){
+   if(cause?.code==='SP_OWNER_PROJECTION_PENDING'&&!isDeepStrictEqual(cause.previousScope,instance.ownedScope))throw new Error('SP 执行者与待替换的原包身份不符')
+   throw cause
+  }
+  if(instances.get(sessionId)!==instance||instance.closed||instance.crashed||!isDeepStrictEqual(current,instance.ownedScope))
+   throw Object.assign(new Error('SP 原包或剧情身份已变化，等待新实例'),{code:'SP_OWNER_SCOPE_CHANGED'})
+ }
+ async function assertOwnedOwner(sessionId,runtimeId,expectedScope){
   requireOwned();const instance=instances.get(sessionId)
+  if(expectedScope&&instance&&!isDeepStrictEqual(instance.ownedScope,expectedScope))throw new Error('SP 原包或剧情身份已变化')
   if(!instance||instance.closed||instance.crashed||instance.quarantined||instance.runtimeId!==runtimeId||!String(runtimeId).startsWith('background:')||!dispatch.available(sessionId,runtimeId))throw new Error('SP 专用后台执行权已失效')
   return true
  }
@@ -566,7 +660,17 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
   }catch(error){if(!instance.closed){instance.quarantined=true;dispatch.quarantine?.(sessionId,runtimeId,instance.drainError);await instance.page.evaluate(reason=>window.__dshBackgroundEngine.quarantine(reason),instance.drainError).catch(failure=>instance.errors.push(failure.message));}throw error}
   finally{if(!resumed){try{dispatch.finishOwnedSaveRecovery(sessionId,runtimeId,permit.token)}catch{}await instance.page.evaluate(token=>window.__dshBackgroundEngine.cancelOwnedSaveRecovery(token),permit.token).catch(error=>instance.errors.push(error.message));}if(instance.ownedSaveRecovery===permit)delete instance.ownedSaveRecovery;}
  }
- async function ownedEnsure(sessionId){requireOwned();const instance=await ensure(sessionId);if(!instance)throw new Error('SP 专用后台未取得执行权');await assertOwnedOwner(sessionId,instance.runtimeId);return {active:true,runtimeId:instance.runtimeId,initialized:true}}
+ async function retryPackageDrain(sessionId,runtimeId){
+  const instance=instances.get(sessionId)
+  if(!instance?.failedPackageDrain)return null
+  if(instance.runtimeId!==runtimeId)throw new Error('原包保存恢复身份已变化')
+  await assertOwnedRealmScope(sessionId,instance)
+  const result=await retryDrain(sessionId,{preserveUnsaved:true})
+  if(result?.released!==true)throw new Error(result?.drainError||result?.error||'SP 原包尚未保存')
+  ownedOptions.refreshRetiredViewer?.(sessionId)
+  return {saved:true}
+ }
+ async function ownedEnsure(sessionId,expectedScope){requireOwned();const instance=await ensure(sessionId);if(!instance)throw new Error('SP 专用后台未取得执行权');await assertOwnedOwner(sessionId,instance.runtimeId,expectedScope??await ownedOptions.scope(sessionId));return {active:true,runtimeId:instance.runtimeId,initialized:true}}
  async function ownedEmit(sessionId,eventOrName,args=[],work={}){
   requireOwned();const event=typeof eventOrName==='string'?{...work,name:eventOrName,args}:eventOrName
   if(!event||typeof event.name!=='string')throw new Error('SP 专用后台事件无效')
@@ -578,14 +682,28 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
   return execute({sessionId,name,args:eventArgs,context:null,work:{...eventWork,general:true,onlyScriptIds:['extension-sp-database']},returnFailure:true})
  }
  // Internal callback only: never expose this object through a browser RPC.
- async function withOwnedInstance(sessionId,fn){
-  requireOwned();let instance=instances.get(sessionId);if(!instance?.page||!instance.runtimeId)instance=await ensure(sessionId)
+ async function withOwnedInstance(sessionId,fn,{observe=false,expectedScope}={}){
+  requireOwned()
+  let instance=instances.get(sessionId)
+  if(!instance?.page||!instance.runtimeId){
+   if(observe){
+    if(instance?.drainError)throw new Error(instance.drainError)
+    if(instance?.closed||instance?.crashed||instance?.quarantined)throw new Error(instance.errors?.at(-1)||'SP 专用后台原窗口不可用')
+    throw Object.assign(new Error('SP 原实例尚未就绪'),{code:'SP_OWNER_NOT_STARTED'})
+   }
+   instance=await ensure(sessionId)
+  }
   if(!instance||instance.closed||instance.crashed)throw new Error('SP 专用后台原窗口不可用')
   if(typeof ownedOptions.scope!=='function')throw new Error('SP 专用后台缺少canonical scope提供者')
-  return fn({page:instance.page,runtimeId:instance.runtimeId,scope:await ownedOptions.scope(sessionId),hostAvailable:!instance.quarantined&&dispatch.available(sessionId,instance.runtimeId),quarantined:!!instance.quarantined,drainError:instance.drainError||null,errors:instance.errors.slice()})
+  if(expectedScope&&!isDeepStrictEqual(instance.ownedScope,expectedScope))throw new Error('SP 原包或剧情身份已变化')
+  if(observe)await assertOwnedRealmScope(sessionId,instance)
+  const result=await fn({page:instance.page,runtimeId:instance.runtimeId,scope:instance.ownedScope,hostAvailable:!instance.quarantined&&dispatch.available(sessionId,instance.runtimeId),quarantined:!!instance.quarantined,drainError:instance.drainError||null,errors:instance.errors.slice()})
+  if(observe)await assertOwnedRealmScope(sessionId,instance)
+  return result
  }
  async function ownedCommand(sessionId,command,{authorizeUi,initializingScope,authorizeComposer}={}){
   requireOwned();
+  admitOriginalWork(sessionId)
   let validateComposer;
   if(command?.kind==='composer-state'){
    if(typeof authorizeComposer!=='function')throw new Error('SP 输入框状态缺少认证');
@@ -605,6 +723,7 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
      // synchronization is repeatable: apply updates the draft/epoch and resolves
      // bridge readiness; it never writes or sends an input through the host API.
      const navigationTransient=error=>String(error?.message||error).includes('Execution context was destroyed, most likely because of a navigation');
+     admitOriginalWork(sessionId)
      current.ownedCommands=(current.ownedCommands||0)+1;
      try{
       const matches=[];
@@ -634,6 +753,7 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
   const composerCommand=command?.kind==='composer-intent',recoveryUi=command?.kind==='ui'&&['recover','dialog','files','close'].includes(command.command?.operation);let instance=command?.kind==='save-retry'||composerCommand||recoveryUi?instances.get(sessionId):await ensure(sessionId);if(command?.kind==='save-retry'&&(!instance||instance.closed||instance.crashed||!instance.page||command.runtimeId&&command.runtimeId!==instance.runtimeId))throw new Error('SP original save realm no longer available');if(command?.kind==='ui'&&command.command?.operation==='recover'&&(!instance||instance.starting===true&&instance.ownedLeaseRegistered===false)){const starting=await recoverStartingMetadata(sessionId,instance,authorizeUi,initializingScope);if(starting!==null)return starting;instance=instances.get(sessionId);}if(!instance)throw new Error('SP 专用后台不可用');if(command?.kind==='save-retry'&&instance.quarantined)await assertSaveRecovery(sessionId,instance.runtimeId,command.recovery);else if(recoveryUi&&['recover','dialog','close'].includes(command.command?.operation))await assertRetainedUiOwner(sessionId,instance);else await assertOwnedOwner(sessionId,instance.runtimeId)
   // Commands, including real UI actions, must prevent idle retirement. A task
   // may wait for another command, so no common serial queue spans these awaits.
+  admitOriginalWork(sessionId)
   instance.ownedCommands=(instance.ownedCommands||0)+1
   try{
    if(command?.kind==='database-command')return await instance.page.evaluate(operation=>window.__dshBackgroundEngine.commandOwned(operation),command.operation||command.command)
@@ -723,5 +843,5 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
   await browserOwner.dispose()
   return {disposed:true,...(errors.length?{errors}:{})}
  }
- return {withOwnedInstance,owned:ownedMode?Object.freeze({ensure:ownedEnsure,nativeDialogPending,retainedNativeDialogPending,keepNativeDialogAlive,emit:ownedEmit,command:ownedCommand,inspect:ownedInspect,assertOwner:assertOwnedOwner,assertSaveRecovery,withSaveRecovery,retire:sessionId=>retireIdle(instances.get(sessionId))}):null,execute,ensure,yieldToFrontend,retryDrain,diagnose,inspect:()=>({instances:[...instances.values()].map(i=>({sessionId:i.sessionId,busy:i.busy,lastUsed:i.lastUsed,...(i.initializationBlocked?{initializationBlocked:true,initializationBlockReason:i.initializationBlockReason}:{}),...(i.drainError?{drainError:i.drainError}:{})})),metrics:[...metrics],discarded:[...discarded]}),dispose}
+ return {withOwnedInstance,owned:ownedMode?Object.freeze({ensure:ownedEnsure,withPackageChange,pendingPackageChange:id=>replacingPackage?.(id)?packageChangeReceipt.promise:null,retryPackageDrain,nativeDialogPending,retainedNativeDialogPending,keepNativeDialogAlive,emit:ownedEmit,command:ownedCommand,inspect:ownedInspect,assertOwner:assertOwnedOwner,assertSaveRecovery,withSaveRecovery,retire:sessionId=>retireIdle(instances.get(sessionId))}):null,execute,ensure,yieldToFrontend,retryDrain,diagnose,inspect:()=>({instances:[...instances.values()].map(i=>({sessionId:i.sessionId,busy:i.busy,lastUsed:i.lastUsed,...(i.initializationBlocked?{initializationBlocked:true,initializationBlockReason:i.initializationBlockReason}:{}),...(i.drainError?{drainError:i.drainError}:{})})),metrics:[...metrics],discarded:[...discarded]}),dispose}
 }

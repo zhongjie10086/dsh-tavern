@@ -1,7 +1,16 @@
+function tavernCocktailChatSettings(view) {
+  const settings=view?.tavernHelper?.extensionSettings;
+  for(const script of view?.tavernHelperScripts||[]){
+    const own=settings?.[script.id]?.['st-chat-render-optimizer'];
+    if(script.enabled!==false && script.cocktailChat===true && own?.enabled!==false)return own||{};
+  }
+  return null;
+}
+
 // Bound initial story rendering independently of host child-slot ownership.
 // Only explicit input expands history; canonical records are never changed.
 function createTavernHistoryViewport(initialLimit = 20) {
-    const entries = new Map(), listeners = new Set(), limits = new Map();
+    const entries = new Map(), listeners = new Set(), limits = new Map(), preferences=new Map();
     let snapshot = new Set();
     function publish(next, force = false) {
         if (!force && next.size === snapshot.size && [...next].every(key => snapshot.has(key))) return;
@@ -15,33 +24,54 @@ function createTavernHistoryViewport(initialLimit = 20) {
     }
     function select(sessionId) {
         const rows = ordered(sessionId);
-        publish(new Set([...snapshot].filter(key => entries.get(key)?.sessionId !== sessionId).concat(rows.slice(-(limits.get(sessionId) || initialLimit)).map(item => item.key))), true);
+        const preference=preferences.get(sessionId);
+        let budget=limits.get(sessionId)??preference?.initial??initialLimit, first=rows.length;
+        while(first>0&&budget>0){
+            const row=rows[--first];
+            // The optimizer counts messages. Keep the whole boundary turn when
+            // the budget falls between its user and assistant nodes.
+            budget-=preference?Math.max(1,row.kinds.size):1;
+        }
+        publish(new Set([...snapshot].filter(key => entries.get(key)?.sessionId !== sessionId).concat(rows.slice(first).map(item => item.key))), true);
     }
     return {
         subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
         snapshot() { return snapshot; },
-        register(sessionId, turn, release) {
+        configure(sessionId,initial,batch) {
+            const previous=preferences.get(sessionId);
+            if(previous?.initial===initial&&previous?.batch===batch)return;
+            if(initial===undefined)preferences.delete(sessionId);
+            else preferences.set(sessionId,{initial,batch});
+            limits.delete(sessionId);select(sessionId);
+        },
+        register(sessionId, turn, release, kind='assistant') {
             const key = JSON.stringify([sessionId, turn]);
             let item = entries.get(key);
             const added = !item;
             
-            if (!item) { item = { key, sessionId, turn, release, mounts: 0 }; entries.set(key, item); }
+            if (!item) { item = { key, sessionId, turn, release, mounts: 0,kinds:new Map() }; entries.set(key, item); }
+            const previous=item.kinds.get(kind)||0;
+            item.kinds.set(kind,previous+1);
             item.mounts++;
-            if (added) select(sessionId);
+            if (added||(!previous&&preferences.has(sessionId))) select(sessionId);
             return () => {
-                if (--item.mounts > 0) return;
+                const count=item.kinds.get(kind)-1;
+                if(count)item.kinds.set(kind,count);else item.kinds.delete(kind);
+                if (--item.mounts > 0) {if(!count&&preferences.has(sessionId))select(sessionId);return}
                 item.release();
                 entries.delete(key);
-                if (!ordered(sessionId).length) limits.delete(sessionId);
+                if (!ordered(sessionId).length) {limits.delete(sessionId);preferences.delete(sessionId)}
                 publish(new Set([...snapshot].filter(k => k !== key)));
+                if(preferences.has(sessionId))select(sessionId);
             };
         },
         more(sessionId) {
-            limits.set(sessionId, (limits.get(sessionId) || initialLimit) + initialLimit);
+            const p=preferences.get(sessionId);
+            limits.set(sessionId, (limits.get(sessionId)??p?.initial??initialLimit)+(p?.batch??initialLimit));
             select(sessionId);
         },
         latest(sessionId) { limits.delete(sessionId); select(sessionId); },
-        expanded(sessionId) { return (limits.get(sessionId) || initialLimit) > initialLimit; },
+        expanded(sessionId) { return (limits.get(sessionId)||0)>(preferences.get(sessionId)?.initial??initialLimit); },
         first(sessionId, turn) { return ordered(sessionId).find(item => snapshot.has(item.key))?.turn === turn; },
         hasEarlier(sessionId, turn) {
             const rows = ordered(sessionId), selected = rows.filter(item => snapshot.has(item.key));
@@ -60,11 +90,16 @@ function TavernWindowedNode(props) {
     const native = tavernNativeMessageState(state.view, props.node.data, mappedTurn);
     const turn = native.turn;
     const managed = isPlayMode(state.view?.mode) && !native.hidden;
+    const settings=tavernCocktailChatSettings(state.view);
+    const count=n=>Number.isSafeInteger(n)&&n>0?n:20;
+    const initial=settings?(settings.enablePagedRender===false?Infinity:count(settings.initialRenderCount)):undefined;
+    const batch=settings?count(settings.loadMoreBatchSize):undefined;
     const key = tavernHistoryViewport.key(props.sessionId, turn);
     const selected = React.useSyncExternalStore(tavernHistoryViewport.subscribe, tavernHistoryViewport.snapshot).has(key);
     const panels = React.useSyncExternalStore(tavernPanelRegistry.subscribe, tavernPanelRegistry.inspect);
     const pinned = panels.some(panel => panel.pinned && panel.sessionId === props.sessionId && panel.turn === turn);
-    React.useLayoutEffect(() => managed ? tavernHistoryViewport.register(props.sessionId, turn, () => {}) : undefined, [key, managed]);
+    React.useLayoutEffect(()=>{if(managed)tavernHistoryViewport.configure(props.sessionId,initial,batch)},[key,managed,initial,batch]);
+    React.useLayoutEffect(() => managed ? tavernHistoryViewport.register(props.sessionId, turn, () => {},props.node.kind) : undefined, [key, managed,props.node.kind]);
     // Wait for the shared view once; mounting every body before it resolves defeats the window.
     if (!state.view && state.phase === "connecting") return null;
     if (native.hidden) return null;
@@ -87,7 +122,7 @@ function TavernWindowedNode(props) {
     return React.createElement("div", { ref, "data-tavern-history-turn": turn, hidden: !active },
         active ? React.createElement(React.Fragment, null,
             controls ? React.createElement("div", { className: "dsh-tavern-history-controls" },
-                tavernHistoryViewport.hasEarlier(props.sessionId, turn) ? React.createElement("button", { type: "button", className: "dsh-tavern-btn", onClick: more }, "加载更多（20 轮）") : null,
-                tavernHistoryViewport.expanded(props.sessionId) ? React.createElement("button", { type: "button", className: "dsh-tavern-btn", onClick: latest }, "回到最新（20 轮）") : null) : null,
+                tavernHistoryViewport.hasEarlier(props.sessionId, turn) ? React.createElement("button", { type: "button", className: "dsh-tavern-btn", onClick: more }, settings?"加载更多（"+batch+" 条）":"加载更多（20 轮）") : null,
+                tavernHistoryViewport.expanded(props.sessionId) ? React.createElement("button", { type: "button", className: "dsh-tavern-btn", onClick: latest }, settings?"回到最新（"+initial+" 条）":"回到最新（20 轮）") : null) : null,
             React.createElement(props.bodyComponent, props)) : null);
 }

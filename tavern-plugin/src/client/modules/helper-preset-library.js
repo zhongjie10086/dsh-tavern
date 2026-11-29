@@ -1,4 +1,5 @@
-function installTavernPresetBridge({window:win,call,context,currentScript,enabled=true,post}){
+function installTavernPresetBridge({window:win,call,context,currentScript,enabled=true,downloads=enabled,post}){
+ if(downloads)win.__dshDownloadText=(text,filename)=>{if(typeof text!=='string'||text.length>8_000_000)return false;post({type:'dsh-tavern-helper-download',text,filename:String(filename||'预设.json')});return true};
  if(!enabled)return {ready:Promise.resolve(),sync(){},flush:async()=>{}};
  const copy=structuredClone;let cache=null,tail=Promise.resolve(),stamp=context().helperPresetRevision,refreshing=null;
  const ready=call('tavernHelperPresets',{command:{kind:'read'}}).then(result=>{cache=result.presets;return true});
@@ -13,7 +14,6 @@ function installTavernPresetBridge({window:win,call,context,currentScript,enable
  win.updatePresetWith=async(name,updater)=>{const draft=get(name),next=await updater(draft);await write('replace',name,next===undefined?draft:next);return get(name)};
  win.loadPreset=name=>write('load',name);
  win.__dshIzumiSaveAdvice=async(enabled,config)=>{const result=await call('tavernHelperIzumiAdvice',{enabled,config});context().izumiAdvice=result.advice;return result};
- win.__dshDownloadText=(text,filename)=>{if(typeof text!=='string'||text.length>8_000_000)return false;post({type:'dsh-tavern-helper-download',text,filename:String(filename||'预设.json')});return true};
  win.__dshOpenPresetManager=()=>post({type:'dsh-tavern-helper-open-presets'});
  win.__dshIzumiInitialAdvice=()=>copy(loaded().advice);
  win.__dshIzumiReadConnection=()=>call('tavernHelperIzumiConnection',{command:{kind:'read'}}).then(r=>r.config);

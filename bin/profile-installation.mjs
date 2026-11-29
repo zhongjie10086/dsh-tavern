@@ -3,6 +3,7 @@ import { prepareDesktopPackageManager } from './desktop-package-manager.mjs'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { restoreReleaseExamples } from './release-examples.mjs'
 import { stopService } from './service-lifecycle.mjs'
 import { installCliRuntime, migrateCliHome } from './cli-runtime.mjs'
 import { ensureBrowserRuntime } from './browser-runtime.mjs'
@@ -219,6 +220,7 @@ export async function installProfile(host = RUNTIME_HOST) {
   requireCommand('node', host === 'cli' ? '请安装 Node.js 24.9 或更高版本' : '请安装 Node.js 22.19 或更高版本')
   requireCommand('pnpm', '请运行 npm install -g pnpm')
   verifySource()
+  await restoreReleaseExamples({ sourceRoot:SOURCE_ROOT, home:DSH_ROOT, commitUrl:DEFAULT_COMMIT_URL })
   if (host === 'cli' && existsSync(path.join(LOG_DIR, 'tavern.pid.json'))) await stopService()
   if (host === 'cli' && migrateCliHome({ source: LEGACY_DSH_ROOT, target: DSH_ROOT, sourceRoot: SOURCE_ROOT })) {
     console.log(`已复制旧 CLI 配置与游戏数据到 ${DSH_ROOT}；原数据保持不变。`)

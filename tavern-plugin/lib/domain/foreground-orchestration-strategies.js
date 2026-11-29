@@ -3,7 +3,8 @@ import { inputAttachments, projectPlayerContent } from './player-input-content.j
 import { createEphemeralCompatibilityRequest, isCompatibilityConversationRequest } from './compatibility-request.js'
 import { projectRuntimePresetRequest } from './runtime-preset-lifecycle.js'
 import { projectStoryRegexRequest } from './st-request-projection.js'
-import {isTavernTriggerInput,isTavernTurnInput} from './tavern-turn-input.js'
+import { sessionEvents } from './session-events.js'
+import {isTavernTriggerInput,isTavernTurnInput,userMessageForTurn} from './tavern-turn-input.js'
 import { projectExpiredFramePrompts } from './foreground-frame-session-adapter.js'
 import {withCurrentWorldbook} from './session-stable-prefix.js'
 import {prependSystemInstruction} from './system-append.js'
@@ -198,6 +199,7 @@ function projectDeepSeekThinkingPassback(messages, request) {
 }
 
 export function createCompatibilityOrchestrationStrategy(options) {
+  const turns = new Map()
   const stagedRequests = new Map()
   const redispatches = new WeakSet()
 
@@ -206,7 +208,10 @@ export function createCompatibilityOrchestrationStrategy(options) {
     const payload = input.payload
     let chat = input.chat
     let userText = userTextOf(payload.messages)
-    const turnInput = (Array.isArray(payload.messages) ? payload.messages : []).findLast(isTurnInput)
+    const continuation = Number(payload.step) > 1
+    const turnInput = (continuation ? userMessageForTurn(payload.agent?.session, payload.turn) : null)
+      || (Array.isArray(payload.messages) ? payload.messages : []).findLast(isTurnInput)
+    if (continuation && turnInput) userText = contentText(turnInput)
     if (Number(payload.step) === 1) {
       await options.beforeTurn({ sessionId, chat, userText })
       const begun = await options.beginTurn({ sessionId, turn: payload.turn, requestId: input.requestId, userText,...isTavernTriggerInput(turnInput)?{inputKind:'trigger'}:{} })
@@ -214,14 +219,27 @@ export function createCompatibilityOrchestrationStrategy(options) {
       userText=begun?.userText??userText
       chat = await options.chatForSession(sessionId)
     }
-    const compiled = await options.compileTurn(chat, userText, inputAttachments(turnInput?.content))
-    const messages = [...(options.writingMessages?await options.writingMessages(chat):[]),...options.projectMessages(compiled),...triggerGuidanceMessages(turnInput)]
-    await options.persistCompiled({ chat, compiled, turn: payload.turn, requestId: input.requestId })
-    stagedRequests.set(sessionId, {
-      turn: Number(payload.turn) || 0,
-      step: Number(payload.step) || 0,
-      messages
-    })
+    let state = turns.get(sessionId)
+    if (!continuation || state?.turn !== Number(payload.turn)) {
+      const compiled = await options.compileTurn(chat, userText, inputAttachments(turnInput?.content))
+      const messages = [...(options.writingMessages?await options.writingMessages(chat):[]),...options.projectMessages(compiled),...triggerGuidanceMessages(turnInput)]
+      await options.persistCompiled({ chat, compiled, turn: payload.turn, requestId: input.requestId })
+      state = { turn: Number(payload.turn), messages, followups: new Set() }
+      turns.set(sessionId, state)
+    }
+    const calls = new Set()
+    if (continuation) {
+      // Only replay this turn's tool exchange. The compiler already owns all
+      // earlier story history; raw native messages also contain internal notes.
+      for (const event of sessionEvents(payload.agent?.session)) {
+        if (event.data?.turn !== state.turn || event.type !== 'assistant/message') continue
+        for (const block of event.data.message?.content || []) if (block.type === 'tool-call') calls.add(block.id)
+      }
+      for (const message of payload.messages || []) {
+        if (message.id && message.id !== turnInput?.id && isTurnInput(message)) state.followups.add(message.id)
+      }
+    }
+    stagedRequests.set(sessionId, { ...state, calls, step: Number(payload.step) || 0 })
     return { kind: 'enter', messages: payload.messages }
   }
 
@@ -229,7 +247,10 @@ export function createCompatibilityOrchestrationStrategy(options) {
     const sessionId = str(optionsValue && optionsValue.sessionId)
     const staged = stagedRequests.get(sessionId)
     if (redispatches.has(optionsValue) || !isCompatibilityConversationRequest(optionsValue, staged, coordinates)) return null
-    const request = createEphemeralCompatibilityRequest(optionsValue, staged.messages)
+    const exchange = (optionsValue.messages || []).filter(message =>
+      staged.followups.has(message.id) || Array.isArray(message.content) && message.content.some(block =>
+        block.type === 'tool-call' && staged.calls.has(block.id) || block.type === 'tool-result' && staged.calls.has(block.toolCallId)))
+    const request = createEphemeralCompatibilityRequest(optionsValue, [...staged.messages, ...exchange])
     redispatches.add(request)
     return request
   }
@@ -241,6 +262,7 @@ export function createCompatibilityOrchestrationStrategy(options) {
   }
 
   function endTurn(sessionId) {
+    turns.delete(str(sessionId))
     stagedRequests.delete(str(sessionId))
   }
 
@@ -248,7 +270,7 @@ export function createCompatibilityOrchestrationStrategy(options) {
     assembly.sections = []
     assembly.contexts = []
     assembly.tools = input && input.chat && input.chat.webSearchEnabled === true
-      ? assembly.tools.filter(function (tool) { return tool && tool.name === 'web_search' })
+      ? (assembly.tools || []).filter(function (tool) { return tool && tool.name === 'web_search' })
       : []
     return assembly
   }
@@ -267,8 +289,7 @@ export function createNativePlayOrchestrationStrategy(options) {
     const payload = input.payload
     const mode = await options.modeFor(sessionId)
     try {
-    const visibleMessages = await options.filterMessages(input.decision.messages, mode, input.chat)
-    let agentMessages = visibleMessages
+    let agentMessages = input.decision.messages
     const snapshot = mode === 'story' || mode === 'script' ? await options.resolvePreset(input.chat) : null
     if (mode === 'story' || mode === 'script') {
       if (Number(payload.step) === 1 && typeof options.synchronizeTail === 'function') {
@@ -285,7 +306,6 @@ export function createNativePlayOrchestrationStrategy(options) {
         turn: Math.max(0, Number(payload.turn) || 0),
         step: Math.max(1, Number(payload.step) || 1),
         scope: 'foreground',
-        requestSkillFilter:typeof options.requestSkillFilter==='function'?await options.requestSkillFilter(input.chat):null,
         regexContext: turnContexts.get(sessionId)?.turn === Number(payload.turn) ? turnContexts.get(sessionId).context : null,
         snapshot: snapshot || null
       })
@@ -360,8 +380,7 @@ export function createNativePlayOrchestrationStrategy(options) {
       return message.content.some(block => block && (block.type !== 'text' || str(block.text).trim() !== ''))
     })
     const visibleMessages=filteredMessages.length===projectedMessages.length?projectedMessages:filteredMessages
-    const visibleSkillMessages=staged.requestSkillFilter?staged.requestSkillFilter(visibleMessages):visibleMessages
-    const regeneratedMessages = projectExpiredFramePrompts(visibleSkillMessages, staged.turn)
+    const regeneratedMessages = projectExpiredFramePrompts(visibleMessages, staged.turn)
     const nativeMessages = regeneratedMessages.some(isNativeStablePrefix) ? regeneratedMessages.filter(message => !isNativeStablePrefix(message)) : regeneratedMessages
     const baseRequest = nativeMessages === optionsValue.messages
       ? optionsValue : Object.assign({}, optionsValue, { messages: nativeMessages })
@@ -456,6 +475,7 @@ export function createForegroundOrchestrationStrategies(options) {
   }
 
   function clearRequestState(sessionId) {
+    compatibility.endTurn(sessionId)
     nativePlay.clearRequestState(sessionId)
   }
 

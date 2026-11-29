@@ -8,7 +8,7 @@ function installTavernExtensionHost(win, options) {
   // about: URL is not that endpoint; expose the actual authenticated document
   // base as a read-only URL, without granting parent DOM or navigation access.
   const baseUrl=new URL(doc.baseURI),hostLocation=Object.freeze({href:baseUrl.href,origin:baseUrl.origin,protocol:baseUrl.protocol,host:baseUrl.host,hostname:baseUrl.hostname,port:baseUrl.port,pathname:baseUrl.pathname,search:baseUrl.search,hash:baseUrl.hash,toString:()=>baseUrl.href});
-  const nativeRequestLocation=input.id==='sp-database'&&input.version==='1.2.9';
+  const nativeRequestLocation=input.id==='sp-database'&&['1.2.9','1.4.2'].includes(input.version);
   if(nativeRequestLocation&&options.persistentOwner===true){
    const owner=()=>({scriptId:'extension-sp-database',lifecycleRevision:Number(options.context().lifecycleRevision)||0});
    const canonical=await options.call('getTavernSpOwnedTaskIdentity',{},owner());
@@ -51,7 +51,7 @@ function installTavernExtensionHost(win, options) {
   const style=doc.createElement('style');style.textContent='html,body{margin:0;min-height:100%;background:#202529;color:#e2e6e9;font:14px system-ui}#extensionsMenu{padding:12px;display:flex;gap:12px;flex-wrap:wrap}.list-group-item{cursor:pointer;padding:10px;border:1px solid #4e5f63;border-radius:8px}';doc.head.appendChild(style);
   if(input.style){const packageStyle=doc.createElement('style');packageStyle.textContent=String(input.style);doc.head.appendChild(packageStyle)}
   win.__dshOriginalExtensionState={...input,ready:false,phase:'host-installed'};
-  if(input.id==='sp-database'&&input.version==='1.2.9'){
+  if(nativeRequestLocation){
    let closed=false,channelReady=false,readyEpoch=0,frames=[];
    win.addEventListener('message',event=>{if(event.source===win.parent&&event.data?.token===options.token&&event.data.type==='dsh-tavern-sp-game-state'){readyEpoch++;channelReady=event.data.ready===true}});
    const invoke=(kind,value={})=>options.call('tavernSpZeroLayerView',{operation:{kind,...value}});

@@ -7,11 +7,11 @@ function installTavernNativePresetBridge({window:win,call,context,currentScript,
  const ready=enabled?refresh():Promise.resolve();
  const nameOf=value=>{const name=String(value);return catalog?.entries.find(e=>e.name===name)?.name||catalog?.entries[Number(value)]?.name||name};
  async function read(value){await ready;if(!catalog)await refresh();const result=(await call('tavernHelperPresets',{command:{kind:'native-read',name:nameOf(value)}})).preset;snapshots.set(result.name,result);return structuredClone(result.document)}
- function write(kind,name,preset){name=String(name);const owner={scriptId:currentScript().id,lifecycleRevision:Number(context().lifecycleRevision)||0};
+ function write(kind,name,preset,enabled){name=String(name);const owner={scriptId:currentScript().id,lifecycleRevision:Number(context().lifecycleRevision)||0};
   const task=tail.catch(()=>{}).then(async()=>{await ready;if(!catalog)await refresh();
    if(kind==='native-delete'&&!snapshots.has(name))await read(name);
    const expected=snapshots.get(name);if(!expected&&catalog.entries.some(e=>e.name===name))throw Error('保存前请先读取预设：'+name);
-   const result=await call('tavernHelperPresets',{command:{kind,name,...(preset?{preset:structuredClone(preset)}:{}),expectedDigest:expected?.digest??null}},owner);
+   const result=await call('tavernHelperPresets',{command:{kind,name,...(enabled?{enabled}:{}),...(preset?{preset:structuredClone(preset)}:{}),expectedDigest:expected?.digest??null}},owner);
    install(result.catalog);if(result.preset)snapshots.set(name,result.preset);else snapshots.delete(name);return kind==='native-save'?name:true;
   });tail=task;return task;
  }
@@ -19,6 +19,7 @@ function installTavernNativePresetBridge({window:win,call,context,currentScript,
   getAllPresets:()=>catalog?.entries.every(entry=>snapshots.has(entry.name))?manager.getPresetList():undefined,
   getCompletionPresetByName:name=>{const value=snapshots.get(nameOf(name));return value?structuredClone(value.document):undefined},getPresetByName:name=>manager.getCompletionPresetByName(name),findPreset:name=>(catalog?.entries||[]).findIndex(e=>e.name===name),
   getSelectedPresetName:()=>catalog?.loadedName||'',getSelectedPreset:()=>select.value,
+  readPreset:read,saveRegexBinding:(name,enabled)=>write('native-regex-binding',name,null,enabled),
   savePreset:(name,preset)=>write('native-save',name,preset),deletePreset:name=>write('native-delete',name),
   selectPreset:async value=>{const name=nameOf(value);await loadPreset(name);await refresh();return true}
  };

@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto'
+import {presetRegexBinding,showPresetRegexBinding} from './preset-regex-binding.js'
 import { parse } from 'acorn'
 const hostNames = new Set(['TavernHelper', 'SillyTavern'])
 const hostSourceCache = new Map()
@@ -111,6 +113,22 @@ export function projectTavernOriginalDocument(source, diagnostics = []) {
   if (isolatedCache.has(source)) {const hit=isolatedCache.get(source);diagnostics.push(...structuredClone(hit.diagnostics).slice(0,Math.max(0,32-diagnostics.length)));return hit.output}
   const diagnosticStart=diagnostics.length
   function save(output){if(isolatedCache.size>=4)isolatedCache.delete(isolatedCache.keys().next().value);isolatedCache.set(source,{output,diagnostics:structuredClone(diagnostics.slice(diagnosticStart))});return output}
+  // This installed launcher normally loads a script into ST's parent document.
+  // Recognize only its reviewed bootstrap and implement its declarative regex task locally.
+  if (source.includes('regexBinding_scriptId') && source.includes('/regex_bind/inject.js')) {
+    const digest = createHash('sha256').update(source.replace(/\r\n/g,'\n')).digest('hex')
+    if (digest !== '8298258224ebc3edaae17072b3bd93004f5cef05c479fa6012603dc049e3c632') {
+      throw Error('SoliUmbra 正则启动器版本已变更，请检查后更新隔离适配')
+    }
+    return save('/* tavernOriginalUi: preset-regex-binding */\n' + presetRegexBinding.toString() + '\nawait (' + showPresetRegexBinding.toString() + ')()')
+  }
+  if (/^\s*import\(\s*['"]https:\/\/gcore\.jsdelivr\.net\/gh\/hejianzi\/83rd_Fire_UAF@v2\.8\.5\/indexxx\.js['"]\s*\)\s*;?\s*$/.test(source)) {
+    return save('/* tavernOriginalUi: preset-comparison */\n' + source)
+  }
+  if (source.includes('enhanced-lorebook-panel') && source.includes('clusterize.js/+esm') && source.includes('beginMutationTransaction')) {
+    const isolated = projectTavernHostScript(source,{isolatedDocument:true,storageOwner:true,preserveJQuery:true})
+    return save('/* tavernOriginalUi: worldbook-plus */\nconst __dshUiStorage=globalThis.__dshTavernStorageFor(getScriptId());\n' + isolated)
+  }
   if (source.includes('izumi_advice') && source.includes('izumi-floating-window') && source.includes('prompt_order')) {
     let projected=projectTavernHostScript(source,{isolatedDocument:true,storageOwner:true});
     projected=checkedSourceReplace(projected,'const saved = writeStorageKey(ADVICE_ENABLED_KEY, String(adviceEnabled));','const saved = writeStorageKey(ADVICE_ENABLED_KEY, String(adviceEnabled)); void globalThis.__dshIzumiSaveAdvice(adviceEnabled, adviceConfig).catch(error=>toast(error.message,"error"));', undefined, diagnostics);
@@ -145,7 +163,7 @@ export function projectTavernOriginalDocument(source, diagnostics = []) {
   if (!source.includes('<!doctype html')) {
     // Standalone database visualizers construct their DOM dynamically.
     if (!source.includes('registerTableUpdateCallback') || !source.includes('importTableAsJson')) return source
-    const output = '/* tavernOriginalUi: database-visualizer */\nconst __dshUiStorage = globalThis.__dshTavernStorageFor(getScriptId());\nif (!globalThis.__dshUiJQuery) { await new Promise((resolve,reject)=>{ const s=document.createElement("script");s.src="/api/dsh-tavern/vendor/runtime-assets/jquery/jquery.min.js";s.onload=resolve;s.onerror=reject;document.head.appendChild(s); }); globalThis.__dshUiJQuery=globalThis.jQuery.noConflict(true); }\n' + projectTavernHostScript(source, { isolatedDocument: true, storageOwner: true })
+    const output = '/* tavernOriginalUi: database-visualizer */\nconst __dshUiStorage = globalThis.__dshTavernStorageFor(getScriptId());\nif (!globalThis.__dshUiJQuery) { await new Promise((resolve,reject)=>{ const s=document.createElement("script");s.src="/api/dsh-tavern/vendor/runtime-assets/jquery/jquery.min.js";s.onload=resolve;s.onerror=reject;document.head.appendChild(s); }); globalThis.__dshUiJQuery=globalThis.jQuery.noConflict(true); }\n' + projectTavernHostScript(source, { isolatedDocument: true, storageOwner: true }) + '\nconst layout=document.createElement("style");layout.textContent=".acu-wrapper .acu-data-display.visible{position:relative;inset:auto;order:1;max-height:75vh}";document.head.append(layout);'
     return save(output)
   }
   let tree, html = ''

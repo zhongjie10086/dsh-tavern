@@ -53,6 +53,29 @@ export function templateInputView(source) {
   chat.messages.push({role:'user',turn:operation.turn,text,sourceText:text,swipes:[text],swipeId:0,variables,...pending?.tavernPluginData?{tavernPluginData:clone(pending.tavernPluginData)}:{}})
   return {chat,input:{operationId:operation.id,floor,sourceText:text,turn:operation.turn,branchId:source.timeline?.branchId,lifecycleRevision:Number(source.tavernHelperLifecycleRevision)||0,scopeBaseline:scopes(source),scopeAbsent:scopeFields.filter(key=>!Object.hasOwn(source,key))}}
 }
+
+/** Prove that the last native body commit materialized this provisional floor. */
+export function isCommittedTemplateInput(baseline,input,current) {
+ const {operationId,turn,floor,branchId,lifecycleRevision}=input
+ if(!branchId||!Number.isSafeInteger(turn)||turn<1||baseline.id!==current.id||baseline.sessionId!==current.sessionId||
+    baseline.nativeCommits?.[String(turn)]||current.fullPromptTemplatePendingInput||
+    baseline.messages.length!==floor||current.messages.length!==floor+2||
+    current.timeline?.branchId!==branchId||Number(current.tavernHelperLifecycleRevision||0)!==lifecycleRevision)return false
+ const admitted=baseline.timeline?.operations?.[operationId],completed=current.timeline.operations?.[operationId]
+ const receipt=current.nativeCommits?.[String(turn)]
+ if(!admitted||admitted.id!==operationId||admitted.kind!=='body'||admitted.status!=='running'||admitted.turn!==turn||
+    admitted.basedOn?.branchId!==branchId||!Number.isSafeInteger(admitted.basedOn.revision)||baseline.timeline.revision!==admitted.basedOn.revision||
+    typeof admitted.manualMvuRequestId!=='string'||!admitted.manualMvuRequestId)return false
+ if(!completed||completed.id!==operationId||completed.kind!=='body'||completed.status!=='completed'||completed.turn!==turn||
+    completed.manualMvuRequestId!==admitted.manualMvuRequestId||!isDeepStrictEqual(completed.basedOn,admitted.basedOn)||
+    completed.committedBranchId!==branchId||completed.committedRevision!==admitted.basedOn.revision+1||
+    current.timeline.revision!==completed.committedRevision||receipt?.turn!==turn||receipt.requestId!==admitted.manualMvuRequestId)return false
+ const user=current.messages[floor],reply=current.messages[floor+1]
+ return user?.native===true&&user.role==='user'&&user.turn===turn&&reply?.native===true&&reply.role==='assistant'&&reply.turn===turn&&
+   receipt.userText===admitted.userText&&completed.userText===admitted.userText&&user.text===input.sourceText&&(user.sourceText??user.text)===input.sourceText&&
+   !current.messages.some((row,index)=>index<floor&&row.native===true&&row.role==='user'&&row.turn===turn)
+}
+
 export function persistTemplateInputView(chat,input) {
   if(!input)return chat
   if(chat.messages.length!==input.floor+1)throw new Error('模板当前输入楼层已经变化')

@@ -77,7 +77,7 @@ RUNTIME_BIN=${RUNTIME_ROOT}/bin
 PNPM_VERSION=11.25.0
 COMMAND_BIN=${HOME}/.local/bin
 SOURCE_CACHE=${DSH_ROOT}/source-cache/dsh-tavern.git
-RUNTIME_PATHS='dsh-tavern-runtime.json package.json pnpm-lock.yaml pnpm-workspace.yaml cordis.patch.yml install.ps1 install.sh bin config presets tavern-plugin patches scripts/lib/r16-page-home-rehearsal.mjs scripts/lib/r5-recovery-tools.mjs scripts/lib/r5-candidate-tools.mjs scripts/r5-recovery-preflight.mjs scripts/r5-recovery-rehearsal.mjs scripts/lib/r16-page-home-verification.mjs'
+RUNTIME_PATHS='dsh-tavern-runtime.json package.json pnpm-lock.yaml pnpm-workspace.yaml cordis.patch.yml install.ps1 install.sh bin config presets tavern-plugin patches examples/lighthouse-stage scripts/lib/r16-page-home-rehearsal.mjs scripts/lib/r5-recovery-tools.mjs scripts/lib/r5-candidate-tools.mjs scripts/r5-recovery-preflight.mjs scripts/r5-recovery-rehearsal.mjs scripts/lib/r16-page-home-verification.mjs'
 TMP_BASE=${TMPDIR:-/tmp}
 TMP_BASE=${TMP_BASE%/}
 TEMP_DIR=$(mktemp -d "${TMP_BASE}/dsh-tavern-install.XXXXXX")
@@ -151,7 +151,7 @@ if [ "${USED_GIT}" -eq 0 ]; then
 const { createHash } = require('node:crypto')
 const { mkdir, writeFile } = require('node:fs/promises')
 const path = require('node:path')
-const allowed = /^(scripts\/(?:lib\/(?:r16-page-home-rehearsal|r16-page-home-verification|r5-candidate-tools|r5-recovery-tools)|r5-recovery-preflight|r5-recovery-rehearsal)\.mjs$|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|cordis\.patch\.yml|install\.ps1|install\.sh|bin\/|config\/|presets\/|tavern-plugin\/|patches\/)/
+const allowed = /^(scripts\/(?:lib\/(?:r16-page-home-rehearsal|r16-page-home-verification|r5-candidate-tools|r5-recovery-tools)|r5-recovery-preflight|r5-recovery-rehearsal)\.mjs$|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|cordis\.patch\.yml|install\.ps1|install\.sh|bin\/|config\/|presets\/|examples\/lighthouse-stage\/|tavern-plugin\/|patches\/)/
 async function get(url, timeout = 30000) {
   const response = await fetch(url, { signal: AbortSignal.timeout(timeout) })
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)

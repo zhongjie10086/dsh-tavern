@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { appendTavernEvent, decodeTavernEvent } from './session-message-source.js'
 import { sessionEvents } from './session-events.js'
+import { isNewTavernTurnInput } from './tavern-turn-input.js'
+import { realUserText } from './st-game-features.js'
 import { authoredExecution, tavernAssistantTurn, createTavernTurnIndex } from './session-surface-edit.js'
 
 const plugin = 'dsh-tavern-history-edit'
@@ -100,14 +102,57 @@ export async function synchronizeNativeHistoryEdit(session, plan, flush) {
   return true
 }
 
+/** Resolve player rows without assigning every consecutive user to the next assistant. */
+export function playerTurnOwnership(chat, events, activeNodes) {
+  const history = chat.messages || [], nativeTurns = new Map(), players = new Map()
+  const ambiguous = new Set(), turnsById = new Map(), selected = new Map()
+  let activeTurn = 0
+  for (const event of events) {
+    if (event.type === 'turn/start') activeTurn = Number(event.data.turn)
+    if (event.type === 'turn/end') activeTurn = 0
+    if (event.type !== 'user/message' || !event.data.id) continue
+    const id = event.data.id, turn = Number(event.data.turn) || activeTurn
+    if (!nativeTurns.has(id)) nativeTurns.set(id,turn)
+    if (!turn || activeNodes && !activeNodes.has(event.seq) || !isNewTavernTurnInput(event)) continue
+    if (players.has(turn) && players.get(turn) !== id) ambiguous.add(turn)
+    players.set(turn,id)
+  }
+  let adjacentTurn = 0
+  for (let index = history.length-1; index >= 0; index--) {
+    const row = history[index]
+    if (row.role === 'assistant') { adjacentTurn = Number(row.turn) || 0; continue }
+    if (row.role !== 'user') continue
+    const id = row.tavernNativeMessageId
+    const explicit = Number(row.turn) || 0
+    const turn = explicit || (nativeTurns.has(id) ? nativeTurns.get(id) : adjacentTurn)
+    adjacentTurn = 0
+    if (!turn) continue
+    if (id) turnsById.set(id,turn)
+    const recorded = realUserText(row), input = chat.runtimeInputs?.[turn]
+    // Some adapters persist the prepared model text on the native floor. Only
+    // substitute the stored original when it is still this floor's projection.
+    const source = row.native && input?.source && recorded === input.text ? input.source : recorded
+    const matchesSource = source && input?.source === source
+    const priority = id && players.get(turn) === id ? 4 : explicit && matchesSource ? 3 : explicit || matchesSource ? 2 : 1
+    const previous = selected.get(turn)
+    if (!previous || previous.priority < priority) selected.set(turn,{index,source,priority,tied:false})
+    else if (previous.priority === priority) previous.tied = true
+  }
+  const rows = []
+  for (const [turn, candidate] of selected) {
+    if (candidate.tied) ambiguous.add(turn)
+    if (ambiguous.has(turn)) continue
+    rows.push({turn, source:candidate.source, depth:history.length-1-candidate.index})
+  }
+  return {rows:rows.reverse(), turnsById, ambiguous}
+}
+
 /** The Chat renderer reads the immutable log; remove only explicitly replaced messages. */
-export function projectNativeHistoryVisibility(session, chat = {}) {
+export function projectNativeHistoryVisibility(session, chat = {}, ownership) {
   const events = sessionEvents(session), active = new Set(session?.surface?.nodes || [])
   const replaced = new Set(events.filter(event => isHistoryEditMarker(event) || event.type === 'user/message' && event.data?.source?.plugin === 'dsh-tavern-surface-edit').flatMap(event => event.sourceEventSeqs || []))
   const removedSeqs = events.filter(event => replaced.has(event.seq) && !active.has(event.seq)).map(event => event.seq)
-  const messageTurns = {}, userTurns = {}, rows = new Map()
-  const messages = Array.isArray(chat.messages) ? chat.messages : []
-  for (const [index, row] of messages.entries()) if (row.tavernNativeMessageId) rows.set(row.tavernNativeMessageId, Number(row.turn) || (row.greeting ? 1 : Number(messages.slice(index + 1).find(item => item.role === 'assistant')?.turn)) || 0)
+  const messageTurns = {}, userTurns = {}, rows = (ownership || playerTurnOwnership(chat,events,session?.surface ? active : undefined)).turnsById
   for (const event of events) {
     if (!active.has(event.seq)) continue
     if (event.type === 'assistant/message' && event.data.message.source?.provider === 'dsh-tavern' && ['history-edit','surface-edit'].includes(event.data.message.source.model)) messageTurns[event.data.message.id] = tavernAssistantTurn(event, events)

@@ -239,6 +239,7 @@ export function createBackgroundAgentSessions(options, task) {
       ...(persistent ? { agentProvider: input.selection.provider, agentModel: input.selection.model,
         persona: '维护本游戏的场景绘图方案，不续写故事、不修改变量。当前目标材料与保存的方案优先于旧任务。' } : {})
     })
+    if (input.task === 'creative') return snapshotSubagentDescriptor({mode:'one-shot',provider:'dsh-tavern-creative',label:'创作预览'})
     if (input.task === 'phone') return snapshotSubagentDescriptor({
       mode: 'one-shot', provider: 'dsh-tavern-phone', label: '手机私聊',
       persona: '只扮演指定联系人回复一条手机私聊，不推进正文或修改游戏状态。'
@@ -261,7 +262,7 @@ export function createBackgroundAgentSessions(options, task) {
     if (options.resolveBackgroundTasks && input.task !== 'image') {
       runtimeInput.backgroundTasksSnapshot = await options.resolveBackgroundTasks(input)
     }
-    if (options.resolveWebSearch && input.task !== 'image' && input.task !== 'phone') {
+    if (options.resolveWebSearch && !['image','phone','creative'].includes(input.task)) {
       runtimeInput.webSearchEnabled = await options.resolveWebSearch(input)
     }
     const persistent = input.persistent === true
@@ -347,7 +348,9 @@ export function createBackgroundAgentSessions(options, task) {
             delegationDepth: Number.isSafeInteger(parentDepth) && parentDepth >= 0 ? parentDepth + 1 : 1,
             ...(agentPreset === '' ? {} : { agentPreset })
           }
-          const cwd = str(parent.session.header && parent.session.header.cwd)
+          // The header keeps the original project even after an explicit directory change.
+          const directory = parent.ctx?.get?.('workingDirectory')
+          const cwd = str(directory ? directory.get(parent.session) : parent.session.header?.cwd)
           if (cwd !== '') meta.cwd = cwd
           handle = await agents.create({
             sessionId: traceSessionId,

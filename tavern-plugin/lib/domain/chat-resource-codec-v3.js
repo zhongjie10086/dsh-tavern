@@ -19,15 +19,17 @@ export function createChatResourceCodecV3({dataRoot,store=createProfileDataStore
  const resources=createContentResourceStore(store),versions=createResourceVersionStorage(store)
  async function visit(value,path,writing,versioned,context){
   if(derivedAt(path))return undefined
+  let before
   if(writing&&context?.reuse){
-   let before=context.base,encoded=context.encoded
+   before=context.base
+   let encoded=context.encoded
    for(const key of path){before=before?.[key];encoded=encoded?.[key]}
    if(value===before&&(value===null||typeof value!=='object'||Object.isFrozen(value)))return encoded
   }
   const field=path.at(-1),parent=path.slice(0,-1)
   if(fields.has(field)&&rootAt(parent)||displayFields.has(field)&&messageRoot(parent)){
    const kind=rootAt(parent)?versionKinds[field]:undefined
-   if(versioned&&kind&&value!==null&&value!==undefined)return writing?versions.encode(kind,value):versions.decode(value,kind,context)
+   if(versioned&&kind&&value!==null&&value!==undefined)return writing?versions.encode(kind,value,before):versions.decode(value,kind,context)
    return writing?resources.save(value,{metadata:field==='runtimePresetSnapshot'?['createdAt','digest']:[]}):contentReference(value)?resources.load(value,new Set(),context?.objects):value
   }
   if(!object(value))return value

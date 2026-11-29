@@ -2,7 +2,21 @@ import {analyzeMvuInitialization} from './mvu-companion-plan.js'
 import {createHash} from 'node:crypto'
 import {finishJsonDraft} from './json-draft.js'
 import {isFrozenJson} from './readonly-json.js'
-function describeScript(content){const startup=analyzeMvuInitialization(content);Object.freeze(startup.unknown);Object.freeze(startup);return Object.freeze({mvuInitialization:startup,requiresNativePresetApi:!content.includes('tavernOriginalUi: extension-github')&&(/\bgetPresetManager\b/.test(content)||(!content.includes('tavernOriginalUi')&&/\bimport\s*\(/.test(content))),requiresPresetApi:/\b(getPreset|getPresetNames|replacePreset|createOrReplacePreset|updatePresetWith|getLoadedPresetName|loadPreset)\b/.test(content),originalUi:content.includes('tavernOriginalUi'),uiKind:content.includes('tavernOriginalUi: extension-github')?'extension-github':content.includes('tavernOriginalUi: extension-sp-database')?'extension-sp-database':content.includes('tavernOriginalUi: izumi')?'preset':content.includes('tavernOriginalUi: database-visualizer')?'database-visualizer':content.includes('tavernOriginalUi')?'companion':''})}
+const recognizedUi = new Set(['extension-github','extension-sp-database','database-visualizer','worldbook-plus','preset-comparison','preset-regex-binding'])
+function describeScript(content) {
+ const startup = analyzeMvuInitialization(content)
+ Object.freeze(startup.unknown)
+ Object.freeze(startup)
+ const kind = content.match(/tavernOriginalUi:\s*([\w-]+)/)?.[1]
+ const originalUi = content.includes('tavernOriginalUi')
+ const uiKind = recognizedUi.has(kind) ? kind : kind === 'izumi' ? 'preset' : originalUi ? 'companion' : ''
+ const requiresNativePresetApi = kind === 'preset-comparison' || kind !== 'extension-github' &&
+   (/\bgetPresetManager\b/.test(content) || !originalUi && /\bimport\s*\(/.test(content))
+ const cocktailChat = content.startsWith('/* tavernOriginalUi: extension-github cocktail-chat */')
+  return Object.freeze({...(cocktailChat ? {cocktailChat:true} : {}),mvuInitialization:startup,requiresNativePresetApi,
+   requiresPresetApi:/\b(getPreset|getPresetNames|replacePreset|createOrReplacePreset|updatePresetWith|getLoadedPresetName|loadPreset)\b/.test(content),
+   originalUi, uiKind})
+}
 /** Immutable sources are fetched through the existing authenticated session RPC. */
 export function createTavernScriptAssetCache({maxBytes=64*1024*1024,maxOwners=256}={}){
  const entries=new Map(),byContent=new Map(),objects=new WeakMap(),owners=new Map(),scriptOwners=new Map();let bytes=0,digests=0,analyses=0

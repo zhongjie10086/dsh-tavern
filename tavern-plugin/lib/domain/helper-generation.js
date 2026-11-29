@@ -6,8 +6,9 @@ export function compileHelperGeneration(config, { history = [], prompts = {}, pr
   assertScriptPromptBudget(scriptPrompts,promptLimits)
   assertScriptPromptBudget(config.injects || [],promptLimits)
   assertScriptPromptBudget([...scriptPrompts, ...(config.injects || [])],promptLimits)
-  const allowed = new Set(['ordered_prompts', 'user_input', 'max_chat_history', 'should_stream', 'should_silence', 'overrides', 'custom_api', 'generation_id', 'injects', 'image', 'tools', 'tool_choice', 'json_schema'])
+  const allowed = new Set(['ordered_prompts', 'user_input', 'max_chat_history', 'should_stream', 'should_return_reasoning', 'should_silence', 'overrides', 'custom_api', 'generation_id', 'injects', 'image', 'tools', 'tool_choice', 'json_schema'])
   for (const key of Object.keys(config)) if (!allowed.has(key)) throw new Error('未知生成参数：' + key)
+  if (config.should_return_reasoning !== undefined && typeof config.should_return_reasoning !== 'boolean') throw Error('should_return_reasoning 必须为布尔值')
   if (config.tools && config.json_schema) throw new Error('tools 与 json_schema 不能同时使用')
   const limit = config.max_chat_history ?? 'all'
   if (limit !== 'all' && (!Number.isSafeInteger(limit) || limit < 0)) throw new Error('max_chat_history 必须是非负整数或 all')
@@ -49,7 +50,8 @@ export function compileHelperGeneration(config, { history = [], prompts = {}, pr
 }
 export async function generateHelperRaw(config, context) {
   const compiled = compileHelperGeneration(config, context)
-  return await context.callModel(Object.fromEntries(Object.entries({ ...compiled, sessionId: context.sessionId || '', signal: context.signal, onDelta: context.onDelta }).filter(([, value]) => value !== undefined)))
+  const result = await context.callModel(Object.fromEntries(Object.entries({ ...compiled, ...(config.should_return_reasoning ? {returnReasoning:true} : {}), sessionId: context.sessionId || '', signal: context.signal, onDelta: context.onDelta }).filter(([, value]) => value !== undefined)))
+  return config.should_return_reasoning && typeof result === 'string' ? {content:result} : result
 }
 
 /** Translate existing native helper blocks back to the independent OpenAI wire. */

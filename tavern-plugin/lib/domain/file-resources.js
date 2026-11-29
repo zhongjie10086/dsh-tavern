@@ -2,6 +2,7 @@ import { access, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'n
 import path from 'node:path'
 import {createHash,randomUUID} from 'node:crypto'
 import { createDurableFilePromotion } from '../durable-file-promotion.js'
+import { resourceTextPage } from './resource-text-page.js'
 import { createResourceMutationJournal } from './resource-mutation-journal.js'
 import { inspectPreset } from './preset-reading.js'
 import {createVersionedJsonCache} from './versioned-json-cache.js'
@@ -338,6 +339,10 @@ export function createFileResourceStore(options = {}) {
   }
 
   async function version(relative,options){return durableFiles.version(absolute(await canonicalPath(relative)),options)}
+  async function readSourcePage(relative,page,revision) {
+    const canonical = await canonicalPath(relative,'source')
+    return {path:canonical,...await resourceTextPage((start,count)=>durableFiles.readWindow(absolute(canonical),start,count),page,revision)}
+  }
   async function readText(relative) {
     const target = absolute(await canonicalPath(relative))
     const value = await durableFiles.read(target)
@@ -371,16 +376,32 @@ export function createFileResourceStore(options = {}) {
     }))
   }
 
-  async function scanFiles(folder, prefix) {
+  async function scanFiles(folder, prefix, stamps) {
     const result = []
     if (!await exists(folder)) return result
     for (const entry of await readdir(folder, { withFileTypes: true })) {
       const nextPrefix = prefix === '' ? entry.name : prefix + '/' + entry.name
       const target = path.join(folder, entry.name)
-      if (entry.isDirectory()) result.push.apply(result, await scanFiles(target, nextPrefix))
-      else if (entry.isFile() && !isInternalFile(entry.name)) result.push(nextPrefix.normalize('NFC'))
+      if (entry.isDirectory()) result.push.apply(result, await scanFiles(target, nextPrefix, stamps))
+      else if (entry.isFile()) {
+        if (stamps) {
+          // Include pending promotions so a recovering writer also invalidates the list.
+          try {
+            const info = await stat(target, {bigint:true})
+            stamps.push([nextPrefix, String(info.ino), String(info.size), String(info.ctimeNs), String(info.mtimeNs)])
+          } catch (error) { if (error.code !== 'ENOENT') throw error }
+        }
+        if (!isInternalFile(entry.name)) result.push(nextPrefix.normalize('NFC'))
+      }
     }
     return result.sort(function (a, b) { return a.localeCompare(b, 'zh-CN') })
+  }
+
+  async function cardCatalogRevision() {
+    const stamps = []
+    await scanFiles(path.join(resourcesRoot, KIND_DIR.card), '', stamps)
+    stamps.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    return createHash('sha256').update(JSON.stringify(stamps)).digest('hex')
   }
 
   async function list(kind) {
@@ -1087,5 +1108,5 @@ export function createFileResourceStore(options = {}) {
     return result
   }
 
-  return Object.freeze({ archiveScriptState, writeArchiveScript, archiveDirectory, assertEmbeddedSourceRetained, readDurableFile:durableFiles.read, runResourceMutation:mutations.run, readMvuDefinition,saveMvuDefinition,inspectMvuDestination,saveMvuCard,absolute, canonicalPath, version, withEditLock, bindMaterial, bindWorldBook, bindWorldBooks, cardsForMaterial, ensure, ensureCardWorkspace, hasCardImage, importCard, importText, importWorldBook, list, metadata, migrateLegacy, readCard, readCardImage, restoreOriginal, readText, remove, rename: renameResource, replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial, unbindWorldBook, worldBookBindingForCard, writeWorking })
+  return Object.freeze({ archiveScriptState, writeArchiveScript, archiveDirectory, assertEmbeddedSourceRetained, readDurableFile:durableFiles.read, runResourceMutation:mutations.run, readMvuDefinition,saveMvuDefinition,inspectMvuDestination,saveMvuCard,absolute, canonicalPath, version, withEditLock, bindMaterial, bindWorldBook, bindWorldBooks, cardsForMaterial, ensure, ensureCardWorkspace, hasCardImage, cardCatalogRevision, importCard, importText, importWorldBook, list, metadata, migrateLegacy, readCard, readCardImage, restoreOriginal, readText, readSourcePage, remove, rename: renameResource, replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial, unbindWorldBook, worldBookBindingForCard, writeWorking })
 }

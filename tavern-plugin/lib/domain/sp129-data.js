@@ -19,6 +19,11 @@ function rewrite(ctx, fn, action) {
  const edit=(node,text)=>edits.push({start:node.start,end:node.end,text});
  const insert=(offset,text)=>edits.push({start:offset,end:offset,text});
  action(edit,insert);
+ if(ctx.version==='1.4.2'){
+  // Reconciliation is inlined inside the commit function in this bundle.
+  for(const e of edits)ctx.replace(e.start,e.end,e.text)
+  return
+ }
  let result=ctx.text(fn),last=fn.end;
  for(const e of edits.sort((a,b)=>b.start-a.start||b.end-a.end)) {
   if(e.end>last)throw Error('SP 1.2.9 数据适配范围重叠');
@@ -76,8 +81,10 @@ export function adaptSp129Data(ctx) {
  const scopeCommit=ctx.function('commitCurrentFloorTemplateScopeOnly_ACU');
  const comparator=one(find(scopeCommit,n=>n.type==='FunctionExpression'&&n.id?.name==='templatePersistentProjectionMatches_ACU'),'持久化投影比较器');
  const comparatorName='__dshTemplatePersistentProjectionMatches_ACU';
- ctx.insert(ctx.function('reconcileChatTemplate_ACU').start,ctx.text(comparator).replace('function '+comparator.id.name+'(', 'function '+comparatorName+'(')+';');
- const reconcile=ctx.function('reconcileChatTemplate_ACU');
+ const reconcile=ctx.version==='1.4.2'
+  ? one(find(ctx.function('applyChatTemplateSnapshotWithReconciliationInternal_ACU'),n=>n.type==='FunctionExpression'&&n.id?.name==='reconcileChatTemplate_ACU'),'模板协调入口')
+  : ctx.function('reconcileChatTemplate_ACU');
+ ctx.insert(ctx.root.start+1,ctx.text(comparator).replace('function '+comparator.id.name+'(', 'function '+comparatorName+'(')+';');
  rewrite(ctx,reconcile,(edit,insert)=>{
   const input=ctx.text(reconcile.params[0]);
   const baseline=one(find(reconcile,n=>n.type==='VariableDeclarator'&&n.init?.type==='CallExpression'&&n.init.arguments.some(a=>prop(a,'baselineData'))),'模板基线');
@@ -88,10 +95,13 @@ export function adaptSp129Data(ctx) {
   const sheetKey=ctx.text(result.properties.find(p=>key(p)==='sheetKey').value),sheet=ctx.text(result.properties.find(p=>key(p)==='sheetData').value);
   edit(rebase.left,'('+ctx.text(rebase.left)+' || !__dshTemplatePersistentProjectionMatches_ACU({['+sheetKey+']:'+ctx.text(baseline.id)+'['+sheetKey+']},{['+sheetKey+']:'+sheet+'}))');
   insert(reconcile.body.start+1,'let __dshStrictRetainedSchema=false;');
-  const match=one(find(reconcile,n=>call(n,'reconcileMatchedSheet_ACU')),'匹配表协调');
+  const matches=find(reconcile,n=>call(n,'reconcileMatchedSheet_ACU'));
+  if(matches.length!==(ctx.version==='1.4.2'?2:1))throw Error('匹配表协调入口数量改变');
+  for(const match of matches){
   const previous=ctx.text(match.arguments[0]);
   // Evaluate before reconciliation; failures still follow the official blocker path.
   edit(match,'(__dshStrictRetainedSchema ||= '+input+'.storageMode !== "native" && parseDDLColumnInfos_ACU(String('+previous+'.sourceData?.ddl || "")).length !== headers_ACU('+previous+').length, '+ctx.text(match)+')');
+  }
   const hydrate=one(find(reconcile,n=>call(n,'hydrateTableDataStrict_ACU')),'严格水合');
   const fallback=one(hydrate.arguments[1].properties.filter(p=>key(p)==='allowRuntimeDdlFallback'),'水合 fallback');
   edit(fallback.value,'!__dshStrictRetainedSchema');
@@ -107,6 +117,9 @@ export function adaptSp129Data(ctx) {
  ctx.insert(projectionWriter.body.start+1,'const __dshHostMessageAlias=Object.prototype.hasOwnProperty.call('+projectionRow+',"message_id")&&'+projectionRow+'.message===readWorldSimulationMessageContent_ACU('+projectionRow+');');
  ctx.insert(projectionWriter.body.end-1,';if(__dshHostMessageAlias)'+projectionRow+'.message='+projectionText+';');
  const finalCommit=one(find(ctx.function('commitWithinQueue_ACU'),node=>node.type==='FunctionExpression'&&node.id?.name==='persistHostFinalCommit_ACU'),'推演联合提交');
+ if(ctx.version==='1.4.2'){
+  one(find(finalCommit,n=>call(n,'stageWorldSimulationRunWriteProof_ACU')),'推演联合提交写入证明')
+ }else{
  const cursorBackups=one(find(finalCommit,node=>node.type==='ArrayExpression'&&ctx.text(node).includes('target:i,key:gl')),'推演联合提交回滚字段');
  const finalChat=finalCommit.params[1].name,finalAnchor=finalCommit.params[2].name,finalRow=finalCommit.params[4].name,finalIdentity=finalCommit.params[0].name+'.identity';
  ctx.insert(cursorBackups.end-1,',{target:'+finalRow+',key:Dc,existed:Object.prototype.hasOwnProperty.call('+finalRow+',Dc),value:'+finalRow+'[Dc]}');
@@ -124,12 +137,13 @@ export function adaptSp129Data(ctx) {
   const keys=Object.keys(bucket.entries).filter(key=>bucket.entries[key]===entry);if(keys.length!==1)return false;
   const entries={...bucket.entries};delete entries[keys[0]];message[Dc]={...bucket,entries};return true;
  }`);
+ }
  // Repeated exit recovery compares the same complete host chat as strict save.
  // Keep its full durable-field comparison while recognizing verified facade aliases.
  const exitStore=one(find(ctx.root,node=>node.type==='ClassDeclaration'&&node.id?.name==='ZeroLayerStore_ACU'),'零层存储类');
  const exitLoad=one(exitStore.body.body.filter(node=>key(node)==='loadPersisted'),'退出存档回读');
- const exitComparison=one(find(exitLoad,node=>node.type==='BinaryExpression'&&node.operator==='==='&&ctx.text(node)==='JSON.stringify(s)===JSON.stringify(n.chat)'),'退出完整聊天比较');
- ctx.replace(exitComparison,'__dshComparableHostChat_ACU(s)===__dshComparableHostChat_ACU(n.chat)');
+ const exitComparison=one(find(exitLoad,node=>node.type==='BinaryExpression'&&node.operator==='==='&&node.left.callee?.property?.name==='stringify'&&node.right.callee?.property?.name==='stringify'&&prop(node.right.arguments[0],'chat')),'退出完整聊天比较');
+ ctx.replace(exitComparison,'__dshComparableHostChat_ACU('+ctx.text(exitComparison.left.arguments[0])+')===__dshComparableHostChat_ACU('+ctx.text(exitComparison.right.arguments[0])+')');
  const exitRuntime=one(find(ctx.root,node=>node.type==='ClassDeclaration'&&node.id?.name==='ZeroLayerRuntime_ACU'),'零层运行时类');
  for(const name of ['exitToOrdinary','recoverExit']){
   const method=one(exitRuntime.body.body.filter(node=>key(node)===name),'零层退出刷新 '+name);
@@ -160,7 +174,7 @@ export function adaptSp129Data(ctx) {
   const hostSave=one(find(strictSave,n=>n.type==='CallExpression'&&prop(n.callee,'saveChat')),'strict host save');
   if(hostSave.arguments.length)throw Error('SP strict host save arguments mismatch');
   edit(hostSave,ctx.text(hostSave.callee)+'(__dshOwnedRecoveryCall)');
-  const comparison=one(find(strictSave,n=>n.type==='BinaryExpression'&&n.operator==='!=='&&n.left.type==='CallExpression'&&prop(n.left.callee,'stringify')&&n.right.type==='CallExpression'&&prop(n.right.callee,'stringify')),'严格聊天回读比较');
+  const comparison=one(find(strictSave,n=>n.type==='BinaryExpression'&&n.operator==='!=='&&n.left.type==='CallExpression'&&prop(n.left.callee,'stringify')&&n.right.type==='CallExpression'&&prop(n.right.callee,'stringify')&&prop(n.right.arguments[0],'chat')),'严格聊天回读比较');
   edit(comparison,'__dshComparableHostChat_ACU('+ctx.text(comparison.left.arguments[0])+')!==__dshComparableHostChat_ACU('+ctx.text(comparison.right.arguments[0])+')');
  });
  ctx.insert(ctx.root.start+1,`function __dshComparableHostChat_ACU(messages){

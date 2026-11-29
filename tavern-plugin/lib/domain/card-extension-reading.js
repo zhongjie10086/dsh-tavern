@@ -162,12 +162,16 @@ export function inspectCardExtensions(value) {
 }
 
 /** Add Profile-owned global regexes without losing their scope identity. */
-export function withGlobalRegexScripts(extensions, settings) {
+export function withGlobalRegexScripts(extensions, settings,sourceAvatar) {
   const source = object(extensions) ? extensions : {}
-  const characterRegexScripts = Array.isArray(source.regexScripts) ? source.regexScripts : []
+  const bindings=settings?.stScopeBindings
+  const characterRegexesEnabled=!sourceAvatar||!Array.isArray(bindings?.regexCharacters)||bindings.regexCharacters.includes(sourceAvatar)
+  const characterHelperEnabled=!sourceAvatar||!Array.isArray(bindings?.helperCharacters)||bindings.helperCharacters.includes(sourceAvatar)
+  const characterRegexScripts = (Array.isArray(source.regexScripts) ? source.regexScripts : []).map(rule=>characterRegexesEnabled?rule:{...rule,enabled:false})
   const globalRegexScripts = regexScriptsOf({ regex_scripts: Array.isArray(settings && settings.regex) ? settings.regex : [] })
   return Object.assign({}, source, {
-    characterRegexScripts,
+    characterRegexScripts,characterRegexesEnabled,
+    ...(!characterHelperEnabled&&source.helperScripts?{helperScripts:source.helperScripts.map(script=>({...script,enabled:false}))}:{}),
     globalRegexScripts,
     regexScripts: globalRegexScripts.concat(characterRegexScripts)
   })

@@ -5,7 +5,8 @@ import {seededTavernRandom} from './tavern-macro-engine.js'
 
 const str = value => typeof value === 'string' ? value : ''
 const textOf = message => (Array.isArray(message?.content) ? message.content : []).filter(block => block?.type === 'text').map(block => str(block.text)).join('')
-const hasTools = message => message?.role === 'tool' || message?.tool_call_id || message?.tool_calls?.length
+const hasTools = message => message?.role === 'tool' || message?.tool_call_id || message?.tool_calls?.length ||
+  Array.isArray(message?.content) && message.content.some(block => block?.type === 'tool-call' || block?.type === 'tool-result')
 
 /** Reproject only authoritative story messages, before role normalization merges frames. */
 export function projectStoryRegexRequest(request, context = {}) {

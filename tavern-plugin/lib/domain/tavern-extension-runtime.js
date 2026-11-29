@@ -2,7 +2,7 @@ import {fetchOriginalExtension,validateOriginalExtension,originalExtensionScript
 import {createHash} from 'node:crypto'
 import {parse} from 'acorn'
 import {safeOutboundFetch} from './outbound-network-policy.js'
-import {projectOriginalSp129} from './tavern-original-extension-129.js'
+import {projectOriginalSp129,ownedOriginalSpVersion} from './tavern-original-extension-129.js'
 import {immutableJsonSnapshot,mutableJsonDraft} from './json-draft.js'
 const clone=structuredClone,hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const SP_EXTENSION_PACKAGE=Object.freeze({format:'dsh-tavern-extension',formatVersion:1,id:'sp-database',name:'SP·数据库',version:'9.2.4-dsh.5',hostApi:'sp-database/1',description:'数据库、填表工作台、召回推进、模板、隔离空间和数据管理。',serverCode:'export default function(host) { return host.createDatabase(); }',updateUrl:''})
@@ -19,7 +19,7 @@ export function validateTavernExtension(document){
  const value={...(original?{original}:{}),format:document.format,formatVersion:1,id:document.id,name:String(document.name||'SP·数据库').slice(0,100),version:document.version,hostApi:document.hostApi,description:String(document.description||'').slice(0,2000),serverCode:document.serverCode,updateUrl};return {...value,digest:hash(value)}
 }
 /** Installed package code is a server plugin, selected independently from the application release. */
-export async function createTavernExtensionRuntime({store,createDatabase,externalBusy=()=>false,assertNativeWrite=null,assertOriginalWrite=()=>{throw Error('当前表格由原版 SP 管理，请使用原版窗口')}}){
+export async function createTavernExtensionRuntime({store,createDatabase,externalBusy=()=>false,withOriginalChange,assertNativeWrite=null,assertOriginalWrite=()=>{throw Error('当前表格由原版 SP 管理，请使用原版窗口')}}){
  const file='tavern-extensions.json',methods=Object.keys(createDatabase()).filter(key=>!['isActive','prepareMutation'].includes(key)),mutating=new Set(['update','fill','maintenance','inspire','preparePlot','previewPlot','beforeTurn','afterCommit']);let active=0,tail=Promise.resolve(),current,registry,currentOriginal=null
  const builtin=validateTavernExtension(SP_EXTENSION_PACKAGE)
  async function persistPackage(pkg){await store.updateJson('extension-packages/'+pkg.digest+'.json',existing=>existing||pkg)}
@@ -38,14 +38,28 @@ export async function createTavernExtensionRuntime({store,createDatabase,externa
  function preview(document){const pkg=validateTavernExtension(document);return {package:pkg,preview:{id:pkg.id,name:pkg.name,version:pkg.version,digest:pkg.digest,hostApi:pkg.hostApi,description:pkg.description,codeBytes:Buffer.byteLength(pkg.serverCode)+(pkg.original?Object.values(pkg.original.files).reduce((n,f)=>n+Buffer.byteLength(f.text),0):0),...(pkg.original?{source:'sillytavern',repository:pkg.original.repository,commit:pkg.original.commit,files:Object.entries(pkg.original.files).map(([path,f])=>({path,bytes:Buffer.byteLength(f.text),sha256:f.sha256}))}:{}),previousVersion:registry.installed?.version||'',unchanged:pkg.digest===registry.installed?.digest,updateUrl:pkg.updateUrl}}}
  async function change(command,expectedRevision){const work=tail.catch(()=>{}).then(async()=>{
   if(Number(expectedRevision)!==registry.revision)throw new Error('扩展列表已变化，请刷新');if(busy())throw new Error('数据库任务正在执行，请等待结束后更新扩展')
-  const previous=registry.installed;let next=clone(registry),candidate=current,candidateOriginal=currentOriginal
-  if(command.kind==='install'||command.kind==='restore'){const document=command.kind==='restore'?await store.readJson('extension-packages/'+command.digest+'.json'):command.package,pkg=validateTavernExtension(document);if(command.digest&&pkg.digest!==command.digest)throw new Error('扩展包与预览不一致');if(pkg.original?.manifest.version==='1.2.9')projectOriginalSp129(pkg.original);candidate=await instantiate(pkg);candidateOriginal=pkg.original||null;if(busy())throw new Error('数据库任务已开始，请稍后重试');await persistPackage(pkg);next.installed={id:pkg.id,name:pkg.name,version:pkg.version,digest:pkg.digest,enabled:true,installedAt:Date.now(),updateUrl:pkg.updateUrl,...(pkg.original?{source:'sillytavern',repository:pkg.original.repository,commit:pkg.original.commit,scopeSessionId:String(command.scopeSessionId??previous?.scopeSessionId??'')}: {})}}
+  const previous=registry.installed;let next=clone(registry),candidate=current,candidateOriginal=currentOriginal,packageToStore=null
+  if(command.kind==='install'||command.kind==='restore'){const document=command.kind==='restore'?await store.readJson('extension-packages/'+command.digest+'.json'):command.package,pkg=validateTavernExtension(document);if(command.digest&&pkg.digest!==command.digest)throw new Error('扩展包与预览不一致');if(ownedOriginalSpVersion(pkg.original?.manifest.version))projectOriginalSp129(pkg.original);candidate=await instantiate(pkg);candidateOriginal=pkg.original||null;if(busy())throw new Error('数据库任务已开始，请稍后重试');packageToStore=pkg;next.installed={id:pkg.id,name:pkg.name,version:pkg.version,digest:pkg.digest,enabled:true,installedAt:Date.now(),updateUrl:pkg.updateUrl,...(pkg.original?{source:'sillytavern',repository:pkg.original.repository,commit:pkg.original.commit,scopeSessionId:String(command.scopeSessionId??previous?.scopeSessionId??'')}: {})}}
   else if(command.kind==='scope'){if(!previous||!currentOriginal)throw new Error('只有已安装的原仓库扩展可以切换试用范围');if(typeof command.scopeSessionId!=='string'||command.scopeSessionId.length>200)throw new Error('扩展试用范围无效');next.installed.scopeSessionId=command.scopeSessionId}
   else if(command.kind==='uninstall'){next.installed=null;candidate=null;candidateOriginal=null}
   else if(command.kind==='toggle'){if(!previous)throw new Error('扩展未安装');if(command.enabled===true&&!current)candidate=await instantiate(validateTavernExtension(await store.readJson('extension-packages/'+previous.digest+'.json')));next.installed.enabled=command.enabled===true}
   else throw new Error('未知扩展管理操作')
   if(previous&&previous.digest!==next.installed?.digest)next.history=[...(registry.history||[]),{...previous,removedAt:Date.now()}].slice(-20)
-  delete next.error;next.revision++;await store.updateJson(file,latest=>{if((latest?.revision??0)!==registry.revision)throw new Error('扩展版本已被其他操作修改');return next});registry=next;current=candidate;currentOriginal=candidateOriginal;return {extensions:status()}
+  delete next.error;next.revision++
+  const publish=async()=>{
+   if(busy())throw new Error('数据库任务已开始，请稍后重试')
+   if(packageToStore)await persistPackage(packageToStore)
+   await store.updateJson(file,latest=>{if((latest?.revision??0)!==registry.revision)throw new Error('扩展版本已被其他操作修改');return next})
+   registry=next;current=candidate;currentOriginal=candidateOriginal;return {extensions:status()}
+  }
+  const installed=next.installed
+  if(withOriginalChange&&previous?.enabled&&ownedOriginalSpVersion(currentOriginal?.manifest.version)&&
+     (!installed?.enabled||installed.digest!==previous.digest||installed.scopeSessionId!==previous.scopeSessionId)){
+   const affected=id=>(!previous.scopeSessionId||previous.scopeSessionId===id)&&
+    (!installed?.enabled||installed.digest!==previous.digest||Boolean(installed.scopeSessionId&&installed.scopeSessionId!==id))
+   return withOriginalChange(affected,publish)
+  }
+  return publish()
  });tail=work;return work}
  async function check(){if(!registry.installed?.updateUrl)return {available:false,message:'此扩展未配置发布者更新地址。可导入新版 DSH 扩展包，或安装当前随附版本。'};const response=await safeOutboundFetch(registry.installed.updateUrl,{redirect:'error',signal:AbortSignal.timeout(30000)});if(!response.ok)throw new Error('检查更新失败：HTTP '+response.status);let text='',size=0;const decoder=new TextDecoder();for await(const chunk of response.body){size+=chunk.length;if(size>2500000)throw new Error('更新包超过大小限制');text+=decoder.decode(chunk,{stream:true})}text+=decoder.decode();const result=preview(JSON.parse(text));return {available:!result.preview.unchanged,...result}}
  async function checkOriginal(ref='main'){const original=await fetchOriginalExtension(SP_ORIGINAL_REPOSITORY,ref);const result=preview({...SP_EXTENSION_PACKAGE,name:original.manifest.display_name,version:original.manifest.version,description:'从原仓库加载 SP·数据库，通过统一兼容层提供宿主接口。',original});return {available:!result.preview.unchanged,...result}}

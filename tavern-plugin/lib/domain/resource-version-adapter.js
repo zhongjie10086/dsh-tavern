@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {createResourceVersionPanelReader} from './resource-version-panel.js'
 const copy=structuredClone,hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
-const cardFields=['cardContextSnapshot','cardContentDigest','cardContextSnapshotVersion','cardContextRevision','userProfileContextSnapshot']
+const cardFields=['cardContextSnapshot','cardPlayerBindings','cardContentDigest','cardContextSnapshotVersion','cardContextRevision','userProfileContextSnapshot']
 const cardValue=chat=>Object.fromEntries(cardFields.filter(key=>Object.hasOwn(chat,key)).map(key=>[key,copy(chat[key])]))
 const stamp=chat=>hash([chat.playConfigRevision||0,chat.tavernHelperLifecycleRevision||0,chat.tavernScriptTreeRevision||0,chat.cardContextRevision||0,chat.runtimePresetSnapshot,chat.resourceBindings,chat.presetControls,chat.resourceVersionHistory])
 /** IM5 references reuse the existing preset-history object directory. F can migrate
@@ -37,7 +37,7 @@ export function createResourceVersionAdapter({chats,store,presets,scriptLibrary,
    const recovery={key:row.key,id:randomUUID(),at:Date.now(),archive:await archive({kind:row.kind,value:before})};
    const rows=(current.resourceVersionHistory||[]).concat(recovery),counts=new Map();current.resourceVersionHistory=rows.slice().reverse().filter(item=>{const n=counts.get(item.key)||0;counts.set(item.key,n+1);return n<3}).reverse();
    if(row.kind==='preset'){current.runtimePresetSnapshot=copy(request.value);current.runtimePresetPath=request.value?.presetPath||'';current.resourceBindings={...current.resourceBindings,preset:{...current.resourceBindings?.preset,path:current.runtimePresetPath,revision:row.sharedResourceRevision,mode:request.mode}}}
-   else {Object.assign(current,copy(request.value));current.cardContextRevision=Number(current.cardContextRevision||0)+1}
+   else {delete current.cardPlayerBindings;Object.assign(current,copy(request.value));current.cardContextRevision=Number(current.cardContextRevision||0)+1}
    current.playConfigRevision=Number(current.playConfigRevision||0)+1;current.tavernHelperLifecycleRevision=Number(current.tavernHelperLifecycleRevision||0)+1;delete current.resolvedRuntimePreset;delete current.preparedForegroundFrame;return current;
   },{source:'resource-versions.apply'}));return {applied:true};
  }
@@ -52,7 +52,10 @@ export function createResourceVersionAdapter({chats,store,presets,scriptLibrary,
     const previous=String(saved.value.userProfileContextSnapshot||''),active=String(current.userProfileContextSnapshot||'');let text=String(saved.value.cardContextSnapshot||'');
     if(previous){if(text===previous)text='';else if(text.startsWith(previous+'\n\n'))text=text.slice(previous.length+2);else throw Error('归档画像前缀无法分离，未恢复人物卡背景')}
     for(const key of cardFields)if(!['cardContextRevision','userProfileContextSnapshot','cardContextSnapshot'].includes(key)){if(Object.hasOwn(saved.value,key))current[key]=copy(saved.value[key]);else delete current[key]}
-    current.cardContextSnapshot=[active,text].filter(Boolean).join('\n\n');current.cardContextRevision=Number(current.cardContextRevision||0)+1;
+    current.cardContextSnapshot=[active,text].filter(Boolean).join('\n\n')
+    const activeName=current.macroState?.userName||'你'
+    if(current.cardPlayerBindings?.name && current.cardPlayerBindings.name!==activeName)await playCardSnapshots.renamePlayer(current,activeName)
+    else current.cardContextRevision=Number(current.cardContextRevision||0)+1;
    }
    current.playConfigRevision=Number(current.playConfigRevision||0)+1;current.tavernHelperLifecycleRevision=Number(current.tavernHelperLifecycleRevision||0)+1;delete current.resolvedRuntimePreset;delete current.preparedForegroundFrame;return current;
   },{source:'resource-versions.restore'});return {restored:true};

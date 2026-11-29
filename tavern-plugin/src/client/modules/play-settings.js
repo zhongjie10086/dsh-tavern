@@ -27,7 +27,7 @@ function TavernPlaySettings(props) {
  const h=React.createElement,dirty=React.useRef(new Map());
  function report(key,value){dirty.current.set(key,value);props.onDirty?.([...dirty.current.values()].some(Boolean))}
  React.useEffect(()=>()=>props.onDirty?.(false),[]);
- return h('section',{className:'dsh-play-settings','data-tavern-owned-ui':true,'aria-label':'本局设置'},h('h2',null,'本局设置'),h(TavernPlayRuntimeSettings,props),h(TavernWritingSkills,props),h(TavernToolWorkbench,props),h('details',null,h('summary',null,'玩家身份'),h(TavernPersonaManager,{...props,onDirty:v=>report('persona',v)})),h('details',null,h('summary',null,'本局预设与正则'),h(TavernPresetManager,{...props,onDirty:v=>report('preset',v)})),h('button',{className:'dsh-tavern-btn',onClick:()=>tavernFloatingWindows.open(props.sessionId,'user-profile','用户画像','user-profile')},'用户画像'),h('button',{className:'dsh-tavern-btn',onClick:()=>tavernFloatingWindows.open(props.sessionId,'prompt-template','提示词模板','prompt-template')},'提示词模板'));
+ return h('section',{className:'dsh-play-settings','data-tavern-owned-ui':true,'aria-label':'本局设置'},h('h2',null,'本局设置'),h(TavernPlayRuntimeSettings,props),h(TavernWritingSkills,props),h(GameLoreDetails,{title:'随卡文风',component:GameCardStyle,sessionId:props.sessionId}),h(GameLoreDetails,{title:'检索本局历史正文',component:GameHistorySearch,sessionId:props.sessionId}),h(TavernToolWorkbench,props),h('details',null,h('summary',null,'玩家身份'),h(TavernPersonaManager,{...props,onDirty:v=>report('persona',v)})),h('details',null,h('summary',null,'本局预设与正则'),h(TavernPresetManager,{...props,onDirty:v=>report('preset',v)})),h('button',{className:'dsh-tavern-btn',onClick:()=>tavernFloatingWindows.open(props.sessionId,'user-profile','用户画像','user-profile')},'用户画像'),h('button',{className:'dsh-tavern-btn',onClick:()=>tavernFloatingWindows.open(props.sessionId,'prompt-template','提示词模板','prompt-template')},'提示词模板'));
 }
 
 function TavernWritingSkills(props={}) {
@@ -38,4 +38,61 @@ function TavernWritingSkills(props={}) {
  const disabled=local?state?.runtimeSettings?.disabledWritingSkills:state?.defaultDisabledWritingSkills;
  async function toggle(name,enabled){const id=generation.current;setBusy(true);setError('');setNotice('');try{const next=new Set(Array.isArray(disabled)?disabled:skills.map(skill=>skill.name));enabled?next.delete(name):next.add(name);if(local){const value=await props.api('applyPlayConfiguration',{expectedRevision:state.configRevision,operation:{kind:'runtime',patch:{disabledWritingSkills:[...next]}}});if(id===generation.current)setState(value);liveTavernView.invalidate(props.sessionId)}else{const value=await rpc('updateTavernSettings',{patch:{defaultDisabledWritingSkills:[...next]}});if(id===generation.current)setState(value.settings)}if(id===generation.current)setNotice(local?'已保存，下一次请求生效。':'已保存新局默认写作技能。');notifyTavernDataChanged([local?'sessions':'settings'],'writing-skills')}catch(e){if(id===generation.current){setError(e.message);await reload()}}finally{if(id===generation.current)setBusy(false)}}
  return h('section',{className:'dsh-tavern-settings-group','aria-label':local?'本局写作技能':'新局默认写作技能'},h('h3',null,local?'本局写作技能':'新局默认写作技能'),h('p',{className:'dsh-tavern-settings-desc'},local?'仅当前游戏 · 开关自动保存。开关在下一次请求生效。未保存过开关的旧局继承默认值；已保存的本局选择保留。':'新局默认 · 开关自动保存。新局会保存这里的选择。默认值不会覆盖已保存的本局选择；未保存过开关的旧局按当前默认值读取。'),h('p',null,'切换会在下一次请求追加当前状态通知，保留已有历史前缀。停用后不再沿用该技能，已经加载的旧技能说明仍留在历史里，以最新状态为准。'),error?h('p',{role:'alert',className:'dsh-tavern-settings-error'},error):null,notice?h('p',{role:'status',className:'dsh-tavern-settings-desc'},notice):null,!state?h('p',null,'正在读取写作技能…'):!skills.length?h('p',null,'暂无写作技能。可在创作工作台提炼文风并保存为写作技能。'):h('fieldset',{disabled:busy},skills.map(skill=>h('label',{key:skill.name,className:'dsh-tavern-settings-row'},h('span',{className:'dsh-tavern-settings-copy'},h('span',{className:'dsh-tavern-settings-title'},skill.name),h('small',{className:'dsh-tavern-settings-desc'},skill.description)),h('span',{className:'dsh-tavern-settings-switch'},h('input',{type:'checkbox',role:'switch','aria-label':(local?'本局写作技能 ':'新局默认写作技能 ')+skill.name,checked:Array.isArray(disabled)&&!disabled.includes(skill.name),onChange:e=>toggle(skill.name,e.target.checked)}),h('span',{className:'dsh-tavern-settings-track','aria-hidden':'true'}))))))
+}
+
+function GameCardStyle({sessionId}) {
+  const h = React.createElement, {run,busy,error} = useGameLore(sessionId), sourceText = React.useRef(null)
+  const [state,setState] = React.useState(null), [excerpt,setExcerpt] = React.useState(''), [notice,setNotice] = React.useState('')
+  function load(page=0) {
+    run(async api => {const value=await api('getGameStyle',{page});setState(value);setExcerpt(value.reference?.text.slice(0,1200)||'');setNotice('')})
+  }
+  React.useEffect(()=>{load()},[sessionId])
+  const ref=state?.reference, chosen=state?.selection
+  function save(enabled) {
+    run(async api => {
+      const result=await api('setGameStyle',{enabled,excerpt,stamp:state.stamp,hash:ref?.hash,page:ref?.page})
+      setState({...state,...result});setNotice(enabled?'已选择片段，下一次正文请求使用。':'本局文风已关闭。')
+    })
+  }
+  return h('section',{className:'dsh-tavern-settings-group','aria-label':'随卡文风'},
+    h('p',null,chosen?'当前使用「'+chosen.name+'」第 '+(chosen.page+1)+' 页的片段。':'本局随卡文风已关闭。'),
+    chosen && h('details',null,h('summary',null,'查看正在使用的片段'),h('pre',null,chosen.text)),
+    chosen && h('button',{className:'dsh-tavern-btn',disabled:busy,onClick:()=>save(false)},'关闭本局文风'),
+    h('button',{className:'dsh-tavern-btn',disabled:busy,onClick:()=>load()},'刷新随卡文风'),
+    error && h('p',{role:'alert'},error), notice && h('p',{role:'status'},notice),
+    state?.sourceError && h('p',{role:'alert'},state.sourceError),
+    state && !ref && !state.sourceError && h('p',null,'本卡当前没有可选的 DSHCARD 文风素材。'),
+    ref && h('fieldset',{disabled:busy},h('legend',null,ref.name+' · 第 '+(ref.page+1)+' / '+ref.pages+' 页'),
+      h('label',null,'文风原文',h('textarea',{readOnly:true,ref:sourceText,value:ref.text,rows:6})),
+      h('button',{className:'dsh-tavern-btn',onClick:()=>{
+        const field=sourceText.current
+        if(field.selectionEnd>field.selectionStart)setExcerpt(field.value.slice(field.selectionStart,field.selectionEnd))
+      }},'使用选中的原文'),
+      ref.pages>1 && h(React.Fragment,null,h('button',{disabled:!ref.page,onClick:()=>load(ref.page-1)},'上一页'),
+        h('button',{disabled:ref.page+1>=ref.pages,onClick:()=>load(ref.page+1)},'下一页')),
+      h('label',null,'送入正文的原文片段',h('textarea',{value:excerpt,rows:4,maxLength:6000,onChange:e=>setExcerpt(e.target.value)})),
+      h('button',{className:'dsh-tavern-btn',disabled:!excerpt.trim()||!ref.text.includes(excerpt.trim()),
+        onClick:()=>save(true)},'本局使用此片段')))
+}
+
+function GameHistorySearch({sessionId}) {
+  const h=React.createElement, {busy,error,run}=useGameLore(sessionId)
+  const [query,setQuery]=React.useState(''), [order,setOrder]=React.useState('relevance'), [result,setResult]=React.useState(null)
+  const [page,setPage]=React.useState(null)
+  function search(e) {
+    e.preventDefault()
+    run(async api=>{setPage(null);setResult(null);setResult(await api('getGameHistoryRecall',{query,order}))})
+  }
+  function read(turn,offset=1) {
+    run(async api=>{setPage(null);setPage(await api('getGameHistoryRecall',{turn,offset,expectedRevision:result.revision}))})
+  }
+  return h('section',{className:'dsh-tavern-settings-group','aria-label':'本局历史正文检索'},
+    h('form',{onSubmit:search},h('label',null,'人物、别名或旧事件',h('input',{type:'search',value:query,maxLength:512,onChange:e=>setQuery(e.target.value)})),
+      h('label',null,'排序',h('select',{'aria-label':'排序',value:order,onChange:e=>setOrder(e.target.value)},h('option',{value:'relevance'},'相关程度'),h('option',{value:'earliest'},'最早发生'))),
+      h('button',{className:'dsh-tavern-btn',disabled:busy||!query.trim()},'检索本局历史')),
+    error && h('p',{role:'alert'},error), result && h('div',null,h('p',null,'「'+result.query+'」 · 存档版本 '+result.revision),
+      h('p',null,(result.terms||[]).map(row=>row.term+'：'+(row.turns.join('、')||'无')).join(' · ')),
+      !result.found && h('p',null,'当前历史没有命中。'),result.matches.map(row=>h('div',{key:row.turn},h('p',null,row.excerpt),
+        h('button',{className:'dsh-tavern-btn',disabled:busy,onClick:()=>read(row.turn)},'读取第 '+row.turn+' 轮原文')))),
+    page && h('div',null,h('pre',null,page.text),!page.done && h('button',{className:'dsh-tavern-btn',disabled:busy,onClick:()=>read(page.requestedTurn,page.to+1)},'读取下一页')))
 }
