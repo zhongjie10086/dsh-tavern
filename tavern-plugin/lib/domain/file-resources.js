@@ -148,6 +148,36 @@ export function createFileResourceStore(options = {}) {
     return result.join('/')
   }
 
+  function archiveDirectory(cardPath) {
+    return path.join(dataRoot, 'card-archives', createHash('sha256').update(normalizeResourcePath(cardPath, 'card')).digest('hex'))
+  }
+
+  async function assertEmbeddedSourceRetained(cardPath, before, after) {
+    const source = value => value?.raw?.data || value?.raw || value?.data || value
+    if (!source(before)?.character_book || source(after)?.character_book) return
+    const bindings = await readWorldBookBindings()
+    for (const [other, binding] of Object.entries(bindings)) {
+      if (other === cardPath) continue
+      const sources = binding?.version === 2 ? binding.sources : [binding]
+      if (sources?.some(row => row?.kind === 'embedded' && row.cardPath === cardPath))
+        throw Error('这次变更会移除其他人物卡引用的内置世界书：' + other)
+    }
+  }
+
+  async function transferCardArchive(plan, from, to) {
+    for (const name of ['current.zip','current.json','previous.zip','undo.json','style-reference.txt','previous-style-reference.txt']) {
+      const source = path.join(archiveDirectory(from),name)
+      const data = await durableFiles.read(source)
+      if (data === undefined) continue
+      if (to) {
+        const dest = path.join(archiveDirectory(to),name)
+        if (await durableFiles.read(dest) !== undefined) throw Error('目标人物卡已有素材归档')
+        await plan.write(dest,data)
+      }
+      await plan.remove(source)
+    }
+  }
+
   async function withEditLock(relative, operation) {
     return durableFiles.withLock(absolute(await canonicalPath(relative)) + '.editing', operation, { waitMs: 10000 })
   }
@@ -475,10 +505,44 @@ export function createFileResourceStore(options = {}) {
     return (await list('script')).find(function (item) { return item.startsWith(prefix) })
   }
 
+  // Archive publication shares the native library and its binding document. Keep
+  // unrelated cards' bindings and user-created materials outside the undo receipt.
+  async function archiveScriptState(cardPath,target) {
+    const bindings=await readBindings()
+    const binding=Object.hasOwn(bindings,cardPath) ? [bindings[cardPath]] : []
+    const legacy=await legacyScriptForCard(cardPath) ?? null
+    if (!target) return {binding,legacy,target:null,working:null,original:null}
+    const name=normalizeResourcePath(target,'source')
+    const files=await Promise.all([false,true].map(copy=>durableFiles.read(absolute(name,copy))))
+    const [working,original]=files.map(file=>file===undefined ? null : createHash('sha256').update(file).digest('hex'))
+    return {binding,legacy,target:name,working,original}
+  }
+
+  async function writeArchiveScript(plan,cardPath,before,after,bytes) {
+    if (after.target) {
+      const name=normalizeResourcePath(after.target,'source')
+      for (const [key,original] of [['working',false],['original',true]]) {
+        if (after[key]===before[key]) continue
+        if (after[key]===null) await plan.remove(absolute(name,original))
+        else {
+          if (bytes===undefined) throw Error('缺少已校验的剧本正文')
+          await plan.write(absolute(name,original),bytes)
+        }
+      }
+    }
+    if (JSON.stringify(before.binding)!==JSON.stringify(after.binding)) {
+      const bindings=await readBindings()
+      if (!after.binding.length) delete bindings[cardPath]
+      else bindings[cardPath]=after.binding[0]
+      await plan.write(bindingsPath,JSON.stringify(bindings,null,2))
+    }
+  }
+
   async function scriptForCard(cardPath) {
     const normalized = await canonicalPath(cardPath, 'card')
     const bindings = await readBindings()
     const materialPath = bindings[normalized]
+    if (materialPath===null) return undefined
     if (typeof materialPath === 'string' && await exists(absolute(materialPath))) return await canonicalPath(materialPath, 'source')
     return await legacyScriptForCard(normalized)
   }
@@ -491,6 +555,7 @@ export function createFileResourceStore(options = {}) {
     const result = {}
     for (const cardPath of cards) {
       const materialPath = bindings[cardPath]
+      if (materialPath===null) continue
       if (typeof materialPath === 'string') {
         try {
           const normalizedMaterial = await canonicalPath(materialPath, 'source')
@@ -505,26 +570,36 @@ export function createFileResourceStore(options = {}) {
     return result
   }
 
+  // A manual script import may publish a library file and its card binding in
+  // one journal. Source creation and binding changes share the same write lock.
+  function withMaterialEdit(operation) {
+    return durableFiles.withLock(bindingsPath+'.editing',operation,{waitMs:10000})
+  }
+
   async function bindMaterial(cardPath, materialPath) {
     const card = await canonicalPath(cardPath, 'card')
     const material = await canonicalPath(materialPath, 'source')
-    if (!await exists(absolute(card))) throw new Error('人物卡不存在: ' + card)
-    if (!await exists(absolute(material))) throw new Error('剧本不存在: ' + material)
-    const bindings = await readBindings()
-    const boundCard = Object.keys(bindings).find(function (candidate) { return candidate !== card && bindings[candidate] === material })
-    if (boundCard !== undefined) throw new Error('剧本已绑定人物卡：' + boundCard)
-    bindings[card] = material
-    await writeBindings(bindings)
-    return material
+    return withMaterialEdit(async()=>{
+      if (!await exists(absolute(card))) throw new Error('人物卡不存在: ' + card)
+      if (!await exists(absolute(material))) throw new Error('剧本不存在: ' + material)
+      const bindings = await readBindings()
+      const boundCard = Object.keys(bindings).find(function (candidate) { return candidate !== card && bindings[candidate] === material })
+      if (boundCard !== undefined) throw new Error('剧本已绑定人物卡：' + boundCard)
+      bindings[card] = material
+      await writeBindings(bindings)
+      return material
+    })
   }
 
   async function unbindMaterial(cardPath) {
     const card = await canonicalPath(cardPath, 'card')
-    const bindings = await readBindings()
-    const materialPath = bindings[card]
-    delete bindings[card]
-    await writeBindings(bindings)
-    return typeof materialPath === 'string' ? materialPath : null
+    return withMaterialEdit(async()=>{
+      const bindings = await readBindings()
+      const materialPath = bindings[card]
+      delete bindings[card]
+      await writeBindings(bindings)
+      return typeof materialPath === 'string' ? materialPath : null
+    })
   }
 
   async function cardsForMaterial(materialPath) {
@@ -549,7 +624,17 @@ export function createFileResourceStore(options = {}) {
     return relative
   }
 
-  async function importText(kind, payload, cardPath) {
+  async function assertNewMaterial(relative) {
+    const versions=await Promise.all([false,true].map(original=>durableFiles.version(absolute(relative,original))))
+    if (versions.some(Boolean)) throw Error('文件已存在: '+relative)
+  }
+
+  function importText(kind,payload,cardPath) {
+    const run=()=>importTextFiles(kind,payload,cardPath)
+    return kind==='source' || kind==='script' ? withMaterialEdit(run) : run()
+  }
+
+  async function importTextFiles(kind, payload, cardPath) {
     await ensure()
     if (kind !== 'source' && kind !== 'preset' && kind !== 'script') throw new Error('文本资源类型不合法: ' + kind)
     const text = str(payload && payload.text).replace(/\r\n?/g, '\n').trim()
@@ -560,12 +645,30 @@ export function createFileResourceStore(options = {}) {
       ? Buffer.from(payload.fileB64, 'base64')
       : (typeof (payload && payload.originalText) === 'string' ? payload.originalText : text)
     let relative
-    if (kind === 'source') relative = 'materials/' + name
+    if (kind === 'source') {
+      relative = 'materials/' + name
+      await assertNewMaterial(relative)
+    }
     else if (kind === 'preset') relative = 'presets/' + name
     else {
       const normalizedCard = await canonicalPath(cardPath, 'card')
       const stem = path.posix.basename(normalizedCard, path.posix.extname(normalizedCard))
       if (await scriptForCard(normalizedCard)) throw new Error('人物卡已经绑定剧本，请先删除原剧本')
+      // An explicit package unbind can hide an older legacy script. A subsequent
+      // user import becomes the active library material without replacing that file.
+      const bindings=await readBindings()
+      if (bindings[normalizedCard]===null) {
+        relative='materials/'+name
+        await mutations.run('import-script:'+normalizedCard,async plan=>{
+          const latest=await readBindings()
+          if (latest[normalizedCard]!==null) throw Error('本卡剧本绑定已变化，请重新导入')
+          await assertNewMaterial(relative)
+          await plan.write(absolute(relative,true),originalData)
+          await plan.write(absolute(relative),text)
+          await plan.write(bindingsPath,JSON.stringify({...latest,[normalizedCard]:relative},null,2))
+        })
+        return relative
+      }
       relative = 'scripts/' + stem + '/' + name
     }
     await writeNew(absolute(relative, true), originalData)
@@ -664,6 +767,7 @@ export function createFileResourceStore(options = {}) {
     }
     await mutations.run('remove-resource:' + normalized, async function (plan) {
       await plan.remove(absolute(normalized))
+      if (kind === 'card') await transferCardArchive(plan,normalized)
       for (const target of originals.concat(recoveries)) await plan.remove(target)
       if (worldBookBindingsChanged) await plan.write(worldBookBindingsPath, JSON.stringify(worldBookBindings, null, 2))
       if (kind === 'card') {
@@ -775,6 +879,7 @@ export function createFileResourceStore(options = {}) {
       }
     }
     await mutations.run('rename-resource:' + oldPath, async function (plan) {
+      if (kind === 'card') await transferCardArchive(plan,oldPath,newPath)
       for (const move of moves) {
         if (move.from !== move.to) await plan.move(move.from, move.to)
       }
@@ -982,5 +1087,5 @@ export function createFileResourceStore(options = {}) {
     return result
   }
 
-  return Object.freeze({ readMvuDefinition,saveMvuDefinition,inspectMvuDestination,saveMvuCard,absolute, canonicalPath, version, withEditLock, bindMaterial, bindWorldBook, bindWorldBooks, cardsForMaterial, ensure, ensureCardWorkspace, hasCardImage, importCard, importText, importWorldBook, list, metadata, migrateLegacy, readCard, readCardImage, restoreOriginal, readText, remove, rename: renameResource, replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial, unbindWorldBook, worldBookBindingForCard, writeWorking })
+  return Object.freeze({ archiveScriptState, writeArchiveScript, archiveDirectory, assertEmbeddedSourceRetained, readDurableFile:durableFiles.read, runResourceMutation:mutations.run, readMvuDefinition,saveMvuDefinition,inspectMvuDestination,saveMvuCard,absolute, canonicalPath, version, withEditLock, bindMaterial, bindWorldBook, bindWorldBooks, cardsForMaterial, ensure, ensureCardWorkspace, hasCardImage, importCard, importText, importWorldBook, list, metadata, migrateLegacy, readCard, readCardImage, restoreOriginal, readText, remove, rename: renameResource, replaceScript, restoreCard, scriptBindingsForCards, scriptForCard, unbindMaterial, unbindWorldBook, worldBookBindingForCard, writeWorking })
 }

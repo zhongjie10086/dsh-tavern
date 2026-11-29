@@ -173,10 +173,7 @@ export function locateRegenerationSurface(input) {
   return null
 }
 
-/** Preflight may cover genuine empty rollback receipts, never later content. */
-export function planRegenerationPreview(input){
- const events=input.events||[],nodes=input.nodes||[],start=nodes.indexOf(input.oldAssistantSeq)
- if(start<0)throw new Error('旧正文已经不在当前模型消息面中')
+function rollbackReceipts(events) {
  const projection=[],ranges=new Map(),bySeq=new Map(events.filter(Boolean).map(event=>[event.seq,event]))
  for(const event of events){
   if(!event)continue
@@ -207,6 +204,50 @@ export function planRegenerationPreview(input){
     &&isDeepStrictEqual(body.data?.message?.source,message.source)&&Array.isArray(body.data?.message?.content)&&body.data.message.content.length>0
   })
  }
+ return {ranges,bySeq,validRollback}
+}
+
+function shadowedSaveRound(chat, events, nodes) {
+ const reply = chat?.messages?.at(-1)
+ const turn = Number(reply?.turn)
+ if (reply?.role !== 'assistant' || reply.greeting || reply.placeholder || reply.incomplete ||
+     !(turn > 1) || Number(chat.timeline?.checkpoints?.at(-1)?.turn) !== turn) return null
+ const requestId = chat.nativeCommits?.[turn]?.requestId
+ const body = String(reply.sourceText ?? reply.text ?? '').trim()
+ const player = chat.messages.at(-2)
+ if (!body || player?.role !== 'user') return null
+ const last = nodes.findLast(seq => !isHelperContext(eventAt(events, seq)))
+ if (!isRollbackAssistantTombstone(eventAt(events, last), events)) return null
+ const {bySeq, ranges, validRollback} = rollbackReceipts(events)
+ for (let index = nodes.length - 1; index >= 0; index--) {
+   const marker = bySeq.get(nodes[index])
+   if (isHelperContext(marker)) continue
+   if (!validRollback(marker)) return null
+   const owned = ranges.get(marker.seq)
+   const input = bySeq.get(owned[0])
+   if (requestId) {
+     if (input.data.source?.rpcId !== requestId) continue
+   } else {
+     // Older saves lack a request ID. Both the native input's host turn and its text must match.
+     const boundary = events.findLast(event => event?.seq < input.seq && (event.type === 'turn/start' || event.type === 'turn/end'))
+     const inputTurn = input.data.turn ?? (boundary?.type === 'turn/start' ? boundary.data.turn : null)
+     const inputText = (input.data.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n')
+     if (Number(inputTurn) !== turn || !inputText || inputText !== (player.sourceText ?? player.text)) continue
+   }
+   if (owned.some(seq => {
+     const event = bySeq.get(seq)
+     return modelSourceOf(event) && tavernAssistantTurn(event, events) === turn &&
+       event.data.message.content?.filter(block => block.type === 'text').map(block => block.text).join('\n').trim() === body
+   })) return {turn, alreadyShadowed:true}
+ }
+ return null
+}
+
+/** Preflight may cover genuine empty rollback receipts, never later content. */
+export function planRegenerationPreview(input){
+ const events=input.events||[],nodes=input.nodes||[],start=nodes.indexOf(input.oldAssistantSeq)
+ if(start<0)throw new Error('旧正文已经不在当前模型消息面中')
+ const {ranges,bySeq,validRollback}=rollbackReceipts(events)
  function validAbort(event){
   const source=event?.data?.source,shadowed=ranges.get(event?.seq)
   if(event?.type!=='user/message'||source?.kind!=='plugin'||source.plugin!=='dsh-tavern-regeneration-abort'||event.data.role!=='user'
@@ -243,6 +284,8 @@ export function planRegenerationPreview(input){
 export function locateRollbackSurface(input) {
   const events = Array.isArray(input && input.events) ? input.events : []
   const nodes = Array.isArray(input && input.nodes) ? input.nodes : []
+  const shadowed = shadowedSaveRound(input?.chat, events, nodes)
+  if (shadowed) return shadowed
   let userIndex = -1
   for (let index = nodes.length - 1; index >= 0; index -= 1) {
     const event = eventAt(events, nodes[index])

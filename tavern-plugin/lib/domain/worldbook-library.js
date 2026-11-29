@@ -266,8 +266,8 @@ export function createWorldBookLibrary(options = {}) {
     const sources=localSources??(current.kind==='multiple'?current.books.map(row=>row.source):current.source?[current.source]:[])
     const records=(await Promise.all(sources.map(source=>chat?getForChat(chat,source):readRecord(source)))).filter(Boolean)
     if(!records.length)return null
-    if(chat)return mergeForChat(records,chat)
     if(records.length===1)return records[0]
+    if(chat)return mergeForChat(records,chat)
     const merged=mergeWorldBooks(records);return {source:records[0].source,document:merged.document,mergedSources:merged.sources,view:inspectWorldBookDocument(merged.document)}
   }
 

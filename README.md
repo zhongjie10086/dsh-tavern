@@ -1,12 +1,12 @@
 # DSH Tavern · 社区修复版
 
-基于 DSH 的文字游戏项目，支持导入 SillyTavern 人物卡、世界书、预设、正则和已兼容的脚本。此分支提供安装与游玩所需的代码和资源，适配的 DSH 内核为 **0.2.0-rc.2**。
+基于 DSH 的文字游戏项目，支持导入 SillyTavern 人物卡、世界书、预设、正则和已兼容的脚本。此分支提供安装与游玩所需的代码和资源，适配的 DSH 内核为 **0.2.2-rc.5**。
 
 本分支维护于 [zhongjie10086/dsh-tavern](https://github.com/zhongjie10086/dsh-tavern/tree/release-r15-clean)，源自 [flizzywine/dsh-tavern](https://github.com/flizzywine/dsh-tavern)。第三方组件保留各自的来源和许可证。
 
 ## 安装
 
-命令行安装需要 Node.js 22.19 或更新版本。安装器会准备独立的 DSH 运行环境，无需更改全局 DSH。当前修复版主要在 Windows 命令行环境验证；macOS、Linux、Desktop 与手机端未完成本轮实机验收。
+命令行安装需要 Node.js 24.9 或更新版本。安装器会准备独立的 DSH 运行环境，无需更改全局 DSH。当前修复版主要在 Windows 命令行环境验证；macOS、Linux、Desktop 与手机端未完成本轮实机验收。
 
 Windows PowerShell：
 

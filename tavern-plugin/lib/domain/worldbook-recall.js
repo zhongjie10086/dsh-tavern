@@ -1,3 +1,4 @@
+import { bm25Scores, buildBm25Index, tokenizeBigram } from './worldbook-bm25.js'
 import {BoundedRegExp} from './bounded-regex.js'
 import { projectAgentContent } from './runtime-content-projection.js'
 import { lastTavernHelperVariables } from './tavern-helper-context.js'
@@ -94,6 +95,28 @@ function tavernOrder(entries) {
     const display = (Number(left.entry.displayIndex) || 0) - (Number(right.entry.displayIndex) || 0)
     return display !== 0 ? display : left.index - right.index
   }).map(function (item) { return item.entry })
+}
+
+// Rescore only the author-priority group competing for the final slots.
+function selectKeywordEntries(ordered, limit, body) {
+  if (ordered.length <= limit) return ordered
+  const priority = entry => Number(entry.order) || 0
+  const cutoff = priority(ordered[limit - 1])
+  if (priority(ordered[limit]) !== cutoff) return ordered.slice(0, limit)
+  const first = ordered.findIndex(entry => priority(entry) === cutoff)
+  let end = limit + 1
+  while (end < ordered.length && priority(ordered[end]) === cutoff) end++
+  const tied = ordered.slice(first, end)
+  const documents = tied.map(entry => [
+    entry.title || entry.comment, ...(entry.primaryKeys || []), ...(entry.secondaryKeys || []),
+    isWorldBookTemplateEntry(entry) ? '' : entry.content
+  ].join('\n'))
+  const scores = bm25Scores(new Set(tokenizeBigram(body)), buildBm25Index(documents))
+  const highest = tied.map((entry, index) => ({ entry, score: scores[index] }))
+    .sort((a, b) => b.score - a.score).slice(0, limit - first)
+  const chosen = new Set(highest.map(row => row.entry))
+  // Ranking decides admission. Deliver admitted entries in their existing Tavern order.
+  return [...ordered.slice(0, first), ...tied.filter(entry => chosen.has(entry))]
 }
 
 function latestBody(chat) {
@@ -264,9 +287,10 @@ export function prepareWorldBookRecall(input = {}) {
   }
   const totalChars = all.reduce(function (total, entry) { return total + charCount(entry.content) }, 0)
   const body = str(input.latestBody) || latestBody(input.chat)
-  const selected = tavernOrder(all.filter(function (entry) {
+  const matched = tavernOrder(all.filter(function (entry) {
     return entry.constant !== true && !isCoolingDown(input.chat, entry, input.turn) && keywordMatch(entry, body)
-  })).slice(0, worldBookRecallLimit(input.limit))
+  }))
+  const selected = selectKeywordEntries(matched, worldBookRecallLimit(input.limit), body)
   return {
     kind: 'keywords',
     context: selected.map(function (entry) { return str(entry.content).trim() }).filter(Boolean).join('\n\n'),

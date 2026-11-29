@@ -198,17 +198,21 @@ export function createConversationInitialization(options) {
     }), chat.sceneOpeningWorldbook))
     if (preparation && groupOfMode(chatMode) === 'play') {
       chat.variables = structuredClone(preparation.variables || {});
+      chat.tavernPluginMetadata = structuredClone(preparation.pluginMetadata || {});
       const opening = chat.messages.find(message => message.greeting);
-      if (usesMvu && opening) {
+      if (opening) {
+        const prepared = preparation.preparedMessages?.find(message => message.greeting)
+        if (prepared?.tavernPluginData) opening.tavernPluginData = structuredClone(prepared.tavernPluginData)
         if (preparation.openingVariables) {
           opening.variables = openingChoices.map(choice => structuredClone(preparation.openingVariables[choice.id] || {}));
         }
         if (preparation.messageVariables) opening.variables[opening.swipeId || 0] = structuredClone(preparation.messageVariables);
         // Preserve completion only when every opening carries real MVU data.
-        if (opening.variables.length && opening.variables.every(value => value && typeof value === 'object' && !Array.isArray(value) && value.stat_data !== undefined && value.schema !== undefined)) {
+        if (usesMvu && opening.variables.length && opening.variables.every(value => value && typeof value === 'object' && !Array.isArray(value) && value.stat_data !== undefined && value.schema !== undefined)) {
           chat.mvu.openingInitialization = { version: 2, status: 'complete', completedAt: Date.now() };
         }
       }
+      if (preparation.preparedMessages?.some(message => !message.greeting)) chat.pendingOpeningMessages = structuredClone(preparation.preparedMessages)
     }
     delete chat.sceneOpeningWorldbook
     const hasSession = typeof sessionId === 'string' && sessionId !== ''
@@ -346,6 +350,13 @@ export function createConversationInitialization(options) {
       target.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
       if (target.agent?.phase?.kind === 'idle') target.agent.phase.lastTurn = Math.max(Number(target.agent.phase.lastTurn) || 0, 1)
       await native.flush(target.session)
+    }
+    // Replayable draft floors use the existing history transaction. The pending
+    // payload stays in Chat until both native history and Chat commit succeed.
+    if (chat.pendingOpeningMessages) {
+      if (!options.commitOpeningMessages) throw new Error('开场预写消息的历史存储未连接')
+      Object.assign(chat, await options.commitOpeningMessages(chat))
+      delete chat.pendingOpeningMessages
     }
     // Publish the marker in memory only after durable save succeeds.
     const draft = Object.assign({}, chat, { nativeOpeningAppended: true })

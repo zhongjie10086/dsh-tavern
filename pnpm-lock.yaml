@@ -5,8 +5,8 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  dsh-better-sidebar@0.17.1: cc3af4b97e14e26c379770fa342a0dd06da3765ac0aaa214e3bbe0a47be74d60
-  dsh-web-mobile@2.3.0: 7f5400f69418c97b9572cc4880a4cf1997a0a40ad659a3dcbdf02031269f73ce
+  dsh-better-sidebar@0.17.1: 5e616150b251b64029e1d38a3ddf62605e45d5eb7620a26869165d439507df83
+  dsh-web-mobile@2.3.0: 2989285ab05d840151bd2667dbab4b95c29708d22e54c198c4f721264f1582f9
   playwright-core@1.62.1: d63b94f6b1719b0dab92a3f64671eb7ece52f2f6320da1da8e5151f02eb81ab4
 
 importers:
@@ -27,7 +27,7 @@ importers:
         version: 11.2.0
       dsh-better-sidebar:
         specifier: 0.17.1
-        version: 0.17.1(patch_hash=cc3af4b97e14e26c379770fa342a0dd06da3765ac0aaa214e3bbe0a47be74d60)
+        version: 0.17.1(patch_hash=5e616150b251b64029e1d38a3ddf62605e45d5eb7620a26869165d439507df83)
       dsh-tavern-plugin:
         specifier: link:./tavern-plugin
         version: link:tavern-plugin
@@ -36,7 +36,7 @@ importers:
         version: link:tavern-plugin/packages/dsh-tavern-remote
       dsh-web-mobile:
         specifier: 2.3.0
-        version: 2.3.0(patch_hash=7f5400f69418c97b9572cc4880a4cf1997a0a40ad659a3dcbdf02031269f73ce)
+        version: 2.3.0(patch_hash=2989285ab05d840151bd2667dbab4b95c29708d22e54c198c4f721264f1582f9)
       ejs:
         specifier: 3.1.9
         version: 3.1.9
@@ -1498,7 +1498,7 @@ snapshots:
     optionalDependencies:
       '@types/trusted-types': 2.0.7
 
-  dsh-better-sidebar@0.17.1(patch_hash=cc3af4b97e14e26c379770fa342a0dd06da3765ac0aaa214e3bbe0a47be74d60):
+  dsh-better-sidebar@0.17.1(patch_hash=5e616150b251b64029e1d38a3ddf62605e45d5eb7620a26869165d439507df83):
     dependencies:
       '@codemirror/commands': 6.11.0
       '@codemirror/lang-cpp': 6.0.3
@@ -1534,7 +1534,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  dsh-web-mobile@2.3.0(patch_hash=7f5400f69418c97b9572cc4880a4cf1997a0a40ad659a3dcbdf02031269f73ce): {}
+  dsh-web-mobile@2.3.0(patch_hash=2989285ab05d840151bd2667dbab4b95c29708d22e54c198c4f721264f1582f9): {}
 
   ejs@3.1.9:
     dependencies:

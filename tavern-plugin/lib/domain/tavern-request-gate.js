@@ -7,7 +7,7 @@ const RULES = [
   { matches: method => method.startsWith('gameplay.'), limit: 2 * MiB, message: '游戏 API 请求超过 2 MB' },
   { matches: method => method === 'saveSceneImageSettings', limit: 2 * MiB, message: '无法保存生图配置：工作流与配置数据超过当前 2 MB 请求大小限制。请精简工作流后重试；这不是图片尺寸或显存不足。' },
   { matches: method => SCENE.test(method), limit: 16384, message: '生图请求数据超过当前 16 KB 大小限制，请减少输入数据后重试；这不是图片尺寸或显存不足。' },
-  { matches: method => /^(?:importCard|importWorldbook|importPreset|importConversation|parseTavernScriptImport|changeTavernScriptLibrary|applyTavernScriptLibrary|previewTavernExtension|importTavernExtension|changeTavernExtension)$/.test(method), limit: 32 * MiB, message: '导入或脚本库请求超过 32 MB' },
+  { matches: method => /^(?:importCard|inspectCardArchive|importWorldbook|importPreset|importConversation|parseTavernScriptImport|changeTavernScriptLibrary|applyTavernScriptLibrary|previewTavernExtension|importTavernExtension|changeTavernExtension)$/.test(method), limit: 32 * MiB, message: '导入或脚本库请求超过 32 MB' },
   { matches: () => true, limit: 8 * MiB, message: '请求数据超过 8 MB' }
 ]
 

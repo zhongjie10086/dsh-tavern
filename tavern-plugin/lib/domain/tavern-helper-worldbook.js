@@ -1,4 +1,61 @@
 import { isDeepStrictEqual } from 'node:util'
+import { createHash } from 'node:crypto'
+
+export function worldbookContentVersion(identity, value) {
+  return createHash('sha256').update(identity).update('\0').update(JSON.stringify(value)).digest('hex')
+}
+
+/** Wire patches describe complete changed entries, never a second persistence format. */
+export function applyWorldbookEntryPatch(current, patch, native = false) {
+  if (!patch || typeof patch !== 'object' || Object.keys(patch).some(key => !['format','expectedVersion','upserts','deletedUids'].includes(key))
+      || typeof patch.expectedVersion !== 'string' || !Array.isArray(patch.upserts) || !Array.isArray(patch.deletedUids)) throw new Error('世界书增量请求无效')
+  const rows = native ? Object.values(current.entries) : current.entries
+  const deleted = new Set(), replacements = new Map(), additions = []
+  const uid = value => { const id = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value; if (!Number.isSafeInteger(id) || id < 0) throw new Error('世界书条目编号无效或重复'); return id }
+  for (const value of patch.deletedUids) { const id = uid(value); if (deleted.has(id)) throw new Error('世界书删除编号重复'); deleted.add(id) }
+  for (const value of patch.upserts) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('世界书条目必须是对象')
+    if (value.uid === undefined && !native) { additions.push(structuredClone(value)); continue }
+    const id = uid(value.uid)
+    if (replacements.has(id) || deleted.has(id)) throw new Error('世界书条目编号无效或重复')
+    replacements.set(id, { ...structuredClone(value), uid: id })
+  }
+  const result = []
+  for (const row of rows) {
+    const id = uid(row.uid)
+    if (!deleted.has(id)) result.push(replacements.get(id) || row)
+    replacements.delete(id)
+  }
+  result.push(...replacements.values(), ...additions)
+  return native ? { ...current, entries: Object.fromEntries(result.map(row => [row.uid, row])) } : result
+}
+
+export function worldbookEntryDelta(before, after, native = false) {
+  const old = new Map((native ? Object.values(before.entries) : before.entries).map(row => [String(row.uid), row]))
+  const rows = native ? Object.values(after.entries) : after.entries
+  return { name: after.name, ...(native ? { metadata: Object.fromEntries(Object.entries(after).filter(([key]) => key !== 'entries')) } : {}), order: rows.map(row => row.uid),
+    entries: rows.filter(row => !isDeepStrictEqual(old.get(String(row.uid)), row)) }
+}
+
+/** Native documents retain unknown root/entry fields; independent edits merge by UID. */
+export function mergeNativeWorldbookDocument(base, current, desired) {
+  const object = value => value && typeof value === 'object' && !Array.isArray(value)
+  if (![base, current, desired].every(value => object(value) && object(value.entries))) throw new Error('原生世界书需要 entries 对象')
+  const own = (value, key) => Object.hasOwn(value, key)
+  const merge = (before, latest, wanted, label) => {
+    const result = structuredClone(latest)
+    for (const key of new Set([...Object.keys(before), ...Object.keys(wanted)])) {
+      const same = (a, b) => own(a, key) === own(b, key) && isDeepStrictEqual(a[key], b[key])
+      if (same(before, wanted)) continue
+      if (!same(before, latest) && !same(wanted, latest)) throw new Error('世界书已被其他操作修改：' + label + key + ' 存在并发冲突，请重新读取后重试')
+      if (own(wanted, key)) Object.defineProperty(result, key, { value: structuredClone(wanted[key]), enumerable: true, writable: true, configurable: true })
+      else delete result[key]
+    }
+    return result
+  }
+  const metadata = value => Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'entries'))
+  return { ...merge(metadata(base), metadata(current), metadata(desired), '元数据 '), entries: merge(base.entries, current.entries, desired.entries, '条目 ') }
+}
 
 function str(value) {
   return typeof value === 'string' ? value : (value === undefined || value === null ? '' : String(value))

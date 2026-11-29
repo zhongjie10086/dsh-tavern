@@ -17,12 +17,15 @@ export function cardExecutableIdentity({cardPath, card, scripts = [], regexScrip
   return {cardPath:String(cardPath || ''), digest:hash({cardCode,scriptCode,regexScripts,presetCode})}
 }
 
+export const cardPermissionKey = cardPath => hash(cardPath)
+export function cardPermissionDocument(value) {
+  if (value && ![1,2].includes(value.version)) throw new Error('资源权限记录版本不受支持')
+  return value || {version:2,cards:{},resources:{}}
+}
+
 export function createCardPermissions({store, now = Date.now}) {
   const file = 'card-permissions.json'
-  function document(value) {
-    if (value && ![1,2].includes(value.version)) throw new Error('资源权限记录版本不受支持')
-    return value || {version:2,cards:{},resources:{}}
-  }
+  const document = cardPermissionDocument
   async function read(identity) {
     const saved = document(await store.readJson(file)).cards?.[hash(identity.cardPath)]
     const grants = saved?.cardPath === identity.cardPath ? (saved.capabilities || []).filter(value => capabilities.has(value)) : []
@@ -104,7 +107,7 @@ export async function authorizeScriptOperation(method, args, {assertOwner, chatF
   const permission = await policy(chat,args.scriptId), grants = new Set(permission.capabilities || [])
   function deny(capability,message){onDenied?.({sessionId:args.sessionId,scriptId:args.scriptId,capability,method});throw new Error(message)}
   const shared = grants.has('shared-resources')
-  if (['replaceTavernHelperWorldbook','saveTavernWorldInfo'].includes(method) && args.name && args.name !== 'current' && !shared && !(await isBoundWorldbook?.(chat,args.name))) deny('shared-resources','修改其他世界书需要共享资源写权限')
+  if (['patchTavernHelperWorldbook','replaceTavernHelperWorldbook','saveTavernWorldInfo'].includes(method) && args.name && args.name !== 'current' && !shared && !(await isBoundWorldbook?.(chat,args.name))) deny('shared-resources','修改其他世界书需要共享资源写权限')
   const ownMetadata = method === 'editTavernRuntimeScripts' && args.command?.kind === 'metadata'
   const currentPresetRead = method === 'tavernHelperPresets' && ['read','native-catalog','native-read','native-read-all'].includes(args.command?.kind)
   const libraryRead = method === 'tavernHelperWorldbookLibrary' && ['list','read','catalog'].includes(args.operation?.kind)

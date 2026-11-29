@@ -132,10 +132,12 @@ function createLiveTavernViewModule(options) {
 		if (record.retired || record.listeners.size === 0) return;
 		if (record.loading) { record.reloadRequested = true; return; }
 		if (record.retryAt > Date.now()) { if (record.timer === null) schedule(record, 0); return; }
+		const firstRequest = record.state.phase === "idle" && timeoutRetryDelayMs > 0;
 		const operation = {}; record.operation = operation;
 		record.loading = true;
 		if (record.state.view === null) publish(record, Object.assign({}, record.state, { phase: "loading", error: "" }));
 		let deadlineExpired = false;
+		let firstRetryAt = 0;
 		try {
 			if (record.operation !== operation) return;
 			let deadlineTimer = null;
@@ -147,10 +149,18 @@ function createLiveTavernViewModule(options) {
 				load = Promise.race([
 					Promise.resolve(options.load(record.id, { signal: controller.signal, ifVersion:record.version, viewProtocol:5 })),
 					new Promise(function (_resolve, reject) {
-						deadlineTimer = scheduleTimer(function () {
+						function expire() {
 							deadlineExpired = true;
 							controller.abort();
 							reject(new Error("Tavern 状态同步超时"));
+						}
+						deadlineTimer = scheduleTimer(function () {
+							if (!firstRequest || record.retired || record.operation !== operation) { expire(); return; }
+							// The retry still starts at its original deadline. Until then
+							// the initial read is the only request and can deliver its view.
+							firstRetryAt = Date.now() + timeoutRetryDelayMs;
+							deadlineTimer = scheduleTimer(expire, timeoutRetryDelayMs);
+							publish(record, { phase: "retrying", view: null, error: "", updatedAt: record.state.updatedAt });
 						}, loadTimeoutMs);
 					})
 				]);
@@ -196,7 +206,8 @@ function createLiveTavernViewModule(options) {
 			else {
 				publish(record, { phase: "retrying", view: record.state.view, error: deadlineExpired ? "" : String(error && error.message || error || ""), updatedAt: record.state.updatedAt });
 				if (record.retired || record.operation !== operation) return;
-				const retryDelay = deadlineExpired && timeoutRetryDelayMs > 0
+				const retryDelay = firstRetryAt ? (deadlineExpired ? 0 : Math.max(0, firstRetryAt - Date.now()))
+					: deadlineExpired && timeoutRetryDelayMs > 0
 					? timeoutRetryDelayMs
 					: (pollWhileBusy && shouldPoll(record.state.view) ? 300 : (idlePollIntervalMs > 0 ? Math.min(1500, idlePollIntervalMs) : 1500));
 				record.retryAt = Date.now() + retryDelay;
@@ -244,11 +255,12 @@ function createLiveTavernViewModule(options) {
 				invalidate(sessionId);
 			};
 		},
-		subscribe: function (sessionId, listener) {
+		subscribe: function (sessionId, listener, options) {
 			const record = recordFor(sessionId);
+			const needsLoad = !options?.reuseCurrent || (!record.listeners.size && !record.loading && record.state.phase === "idle");
 			record.listeners.add(listener);
 			listener(record.state);
-			schedule(record, 0);
+			if (needsLoad) schedule(record, 0);
 			if (record.watchdog === null) {
 				record.watchdog = startWatchdog(function () {
 					if (record.listeners.size > 0 && record.state.phase !== "unavailable" && ((pollWhileBusy && shouldPoll(record.state.view)) || idlePollIntervalMs > 0)) void refresh(record);

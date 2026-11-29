@@ -86,7 +86,11 @@ export function createResourceMutationJournal(options = {}) {
       const key = path.resolve(target)
       if (!desired.has(key)) {
         const current = await files.read(key)
-        const info = current === undefined ? null : await stat(key)
+        const info = current === undefined ? null : await stat(key).catch(error => {
+          // The durable store may have only a pending revision on Windows.
+          if (error.code === 'ENOENT') return null
+          throw error
+        })
         const beforeTimes = info ? { atimeMs: info.atimeMs, mtimeMs: info.mtimeMs } : null
         desired.set(key, { before: current, after: current, beforeTimes, afterTimes: null })
       }

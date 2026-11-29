@@ -3,6 +3,7 @@ function installOpeningPreviewBridge(token, preview) {
   const original = preview.runtime ? {
     host: window.SillyTavern, helper: window.TavernHelper,
     getChatMessages: window.getChatMessages, setChatMessages: window.setChatMessages,
+    getWorldbook: window.getWorldbook, updateWorldbookWith: window.updateWorldbookWith,
     waitGlobalInitialized: window.waitGlobalInitialized
   } : null;
   const swipes = preview.swipes.slice();
@@ -52,6 +53,7 @@ function installOpeningPreviewBridge(token, preview) {
   };
   window.getCharWorldbookNames = function () { return { primary: worldbook ? worldbook.name : null, additional: [] }; };
   window.getWorldbook = async function (name) {
+    if (original) return original.getWorldbook(name);
     if (preview.preparationId) {
       const result = await request('dsh-tavern-opening-read', {});
       worldbook = result.worldbook;
@@ -60,6 +62,7 @@ function installOpeningPreviewBridge(token, preview) {
     return copy(worldbook.entries);
   };
   window.updateWorldbookWith = async function (name, updater) {
+    if (original) return original.updateWorldbookWith(name, updater);
     const previous = await window.getWorldbook(name);
     const draft = copy(previous);
     const updated = await updater(draft);
@@ -81,21 +84,35 @@ function installOpeningPreviewBridge(token, preview) {
   if (!window.toastr) window.toastr = { info: console.info, success: console.info, warning: console.warn, error: console.error };
   window.SillyTavern = Object.assign({}, original && original.host, {
     chat, swipe,
-    getContext: function () { return Object.assign({}, original && original.host.getContext(), { chat, swipe, extensionSettings: original ? original.host.getContext().extensionSettings : {} }); },
+    getContext: function () { return window.SillyTavern; },
     saveChat: async function () {
-      const message = chat[0];
+      const message = original ? original.host.getContext().chat.find(row => row.id === 'opening:' + preview.preparationId) : chat[0];
       const index = Number(message && message.swipe_id);
-      if (chat.length !== 1 || !Number.isInteger(index) || !preview.openingIds[index] || message.mes !== swipes[index]) {
+      if ((!original && chat.length !== 1) || !Number.isInteger(index) || !preview.openingIds[index] || message.mes !== swipes[index] || JSON.stringify(message.swipes) !== JSON.stringify(swipes)) {
         throw new Error('开场准备只能选择人物卡已有开场');
+      }
+      if (original) {
+        // The ordinary save API owns plugin fields; selection is a separate
+        // operation, so its protected prose fields must retain their baseline.
+        const selectedText = message.mes, selectedSwipe = message.swipe_id;
+        message.mes = swipes[savedIndex]; message.swipe_id = savedIndex;
+        try { await original.host.saveChat(); }
+        finally { message.mes = selectedText; message.swipe_id = selectedSwipe; }
       }
       // Persist selection before acknowledging save, without unmounting its caller.
       await request('dsh-tavern-opening-save', { swipeId: index });
       savedIndex = index;
+      if (original) await original.host.reloadCurrentChat();
     },
     reloadCurrentChat: async function () {
       await window.setChatMessages([{ message_id: 0, swipe_id: savedIndex }]);
     }
   });
+  if (original) Object.defineProperties(window.SillyTavern, {
+    chat: { enumerable: true, get: () => original.host.getContext().chat },
+    chatMetadata: { enumerable: true, get: () => original.host.getContext().chatMetadata }
+  });
+  window.getContext = window.SillyTavern.getContext;
   window.getCurrentMessageId = window.getLastMessageId = function () { return 0; };
   window.getChatMessages = function (id, options) {
     if (original) return original.getChatMessages(id, options);

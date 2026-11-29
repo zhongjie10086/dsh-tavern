@@ -78,13 +78,16 @@ export function createCandidateTasks({ chats, generator, backgroundTasks, sessio
     const synced = await taskMailbox.sync(initialChat.id, selector)
     const chat = synced.chat || await readChatReadonly(initialChat.id) || initialChat
     let task = synced.task
-    if (task === null && str(selector.kind) === 'candidate' && chat.candidates && typeof chat.candidates === 'object') {
+    const latestCandidate = str(selector.kind) === 'candidate' && !str(selector.requestId) && !str(selector.taskId)
+    const candidates = chat.regenInProgress ? null : chat.candidates
+    if (latestCandidate && task?.status === 'succeeded' && (!candidates || task.requestId !== str(candidates.requestId))) task = null
+    if (task === null && latestCandidate && candidates && typeof candidates === 'object') {
       task = {
-        taskId: 'legacy-' + str(chat.candidates.operationId || chat.candidates.requestId),
-        requestId: str(chat.candidates.requestId), kind: 'candidate', status: 'succeeded', stage: 'completed', busy: false, terminal: true,
-        input: { sessionId: str(sessionId), messageId: str(chat.candidates.messageId), guidance: '' },
-        operationId: str(chat.candidates.operationId), result: { candidates: chat.candidates }, error: '', version: 0,
-        createdAt: Number(chat.candidates.generatedAt) || 0, updatedAt: Number(chat.candidates.generatedAt) || 0
+        taskId: 'legacy-' + str(candidates.operationId || candidates.requestId),
+        requestId: str(candidates.requestId), kind: 'candidate', status: 'succeeded', stage: 'completed', busy: false, terminal: true,
+        input: { sessionId: str(sessionId), messageId: str(candidates.messageId), guidance: '' },
+        operationId: str(candidates.operationId), result: { candidates }, error: '', version: 0,
+        createdAt: Number(candidates.generatedAt) || 0, updatedAt: Number(candidates.generatedAt) || 0
       }
     }
     const activity = backgroundTasks.activity(chat)

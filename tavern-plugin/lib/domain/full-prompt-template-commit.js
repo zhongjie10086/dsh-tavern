@@ -94,7 +94,7 @@ export function createFullPromptTemplateCommitter({ execute, rpc, chats, project
     const environment=structuredClone(envelope.environment)
     const baselines=new Map([[draft._storageRevision,immutableJsonSnapshot(draft)]]),effects=new Map()
     const stagedRpc=async(method,args)=>{
-      if(method==='loadFullPromptTemplateWorldInfo') {if(!readWorldbook)throw new Error('模板世界书读取器未连接');return readWorldbook(args.name,draft)}
+      if(method==='loadFullPromptTemplateWorldInfo') {if(!readWorldbook)throw new Error('模板世界书读取器未连接');return readWorldbook(args.name,draft,args.knownVersion)}
       if(method==='getFullPromptTemplateState')return {state:projectFullPromptTemplateState(draft),environment:structuredClone(environment)}
       if(method==='saveFullPromptTemplateState') {
         draft=applyFullPromptTemplateState(draft,baselines.get(args.state.stateRevision),args.state,{allowMessageBodyChanges:new Set(bodyIds)})

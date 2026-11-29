@@ -74,11 +74,13 @@ export function applyFullPromptTemplateState(current, baseline, request, { allow
     || (current.tavernHelperLifecycleRevision || 0) !== request.lifecycleRevision
     || (baseline.tavernHelperLifecycleRevision || 0) !== request.lifecycleRevision) conflict('模板读取版本已过期或聊天已切换')
   const base = projectFullPromptTemplateState(baseline), latest = projectFullPromptTemplateState(current)
-  if (request.chat.length !== base.chat.length || latest.chat.length !== base.chat.length) conflict('聊天楼层已变化，模板存档未保存')
+  // A later append is outside this draft. Keep those rows, while validating the
+  // entire original prefix before publishing any of its changes.
+  if (request.chat.length !== base.chat.length || latest.chat.length < base.chat.length) conflict('聊天楼层已变化，模板存档未保存')
   const next = mutableJsonDraft(immutableJsonSnapshot(current))
   for (let index=0; index<base.chat.length; index++) {
     const before=base.chat[index], now=latest.chat[index], desired=request.chat[index]
-    if (!isDeepStrictEqual(identity(before),identity(now))) conflict('聊天正文或 swipe 已变化，模板存档未保存')
+    if (before.__dsh_message_key !== now.__dsh_message_key || !isDeepStrictEqual(identity(before),identity(now))) conflict('聊天正文或 swipe 已变化，模板存档未保存')
     if (!isDeepStrictEqual(identity(before),identity(desired))) {
       const permitted = allowMessageBodyChanges.has(index) && typeof desired.mes === 'string'
         && isDeepStrictEqual({ ...identity(before), mes: desired.mes }, identity(desired))

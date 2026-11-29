@@ -1,5 +1,14 @@
 import { normalizeBackgroundModel } from './background-model-selection.js'
 
+/** Select on this Session without updating the host-wide default model. */
+export function selectSessionModel(agent, selection, controller) {
+  if (typeof agent?.model?.select === 'function') return agent.model.select(selection)
+  if (typeof controller?.agents?.selectForNextRequest === 'function') {
+    return controller.agents.selectForNextRequest(agent, selection)
+  }
+  throw new Error('DSH 不支持独立会话模型选择')
+}
+
 export function foregroundModelRevision(settings) {
   const revision = settings?.foregroundModelRevision
   return Number.isSafeInteger(revision) && revision > 0 ? revision : 0

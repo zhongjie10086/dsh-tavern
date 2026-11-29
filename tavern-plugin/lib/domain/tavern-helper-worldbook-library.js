@@ -116,6 +116,18 @@ export function createHelperWorldbookLibrary({worldBooks,store,chats,readCard,as
       return {updated:true,catalog:await catalog(chat)}
     })
   }
+  async function libraryScopes(chat, readBinding) {
+    const global = chat?.worldbookState?.bindings?.global ?? (await bindings()).global
+    let character = chat?.worldbookState?.bindings?.character
+    if (!character && chat?.cardPath) {
+      const binding = await readBinding(chat.cardPath)
+      const sources = binding.kind === 'multiple' ? binding.sources : [binding]
+      character = sources.filter(source => source.kind !== 'none').map(source => source.kind === 'standalone'
+        ? { kind: 'standalone', path: source.path }
+        : { kind: 'card', cardPath: source.cardPath || chat.cardPath })
+    }
+    return { global, character: character || [] }
+  }
   async function globalCatalog(){const saved=await worldBooks.catalog(),state=await bindings();return {revision:state.revision,enabled:clone(state.global),books:[...saved.standalone.map(b=>({...b,source:{kind:'standalone',path:b.path}})),...saved.embedded.map(b=>({...b,source:{kind:'card',cardPath:b.cardPath}}))]}}
   async function setGlobal(sources,expectedRevision){return serialize(async()=>{
     if(!Array.isArray(sources)||sources.length>200)throw new Error('全局世界书列表无效');
@@ -124,5 +136,5 @@ export function createHelperWorldbookLibrary({worldBooks,store,chats,readCard,as
     if(new Set(selected.map(sourceKey)).size!==selected.length)throw new Error('不能重复启用同一本世界书');
     await store.updateJson(file,value=>{const current=value||empty();if(current.revision!==expectedRevision)throw new Error('全局世界书已变化，请刷新');return {...current,revision:current.revision+1,global:clone(selected)}});return globalCatalog();
   })}
-  return {globalCatalog,setGlobal,catalog,locate,mutate,additionalSources,stamp,projectReferences,recover:()=>serialize(recoverPending)}
+  return {libraryScopes,globalCatalog,setGlobal,catalog,locate,mutate,additionalSources,stamp,projectReferences,recover:()=>serialize(recoverPending)}
 }

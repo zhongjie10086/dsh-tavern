@@ -1,6 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { selectSessionModel } from './domain/foreground-model-selection.js'
 import { selectCandidate } from './domain/candidate-selection.js'
 
 // A transport facade over the production conversation and native Session services.
@@ -33,10 +34,7 @@ export function createGameplayApi(deps) {
         cardPath = matches[0].path
       }
       if (!cardPath && args.mode !== 'card') throw new Error('需要正式人物卡文件名')
-      // rc.1 selectModel also saves the global default. Reuse its native selection
-      // controller below without that side effect; fail closed on incompatible hosts.
       const host = controller()
-      if (typeof host?.agents?.selectForNextRequest !== 'function') throw new Error('DSH 不支持独立会话模型选择')
       if (!args.model?.provider || !args.model?.model) throw new Error('需要 provider 和 model')
       const resolved = await llm.resolveCallConfig(args.model)
       const selected = { provider: resolved.provider, model: resolved.model, ...(resolved.reasoningEffort ? { reasoningEffort: resolved.reasoningEffort } : {}) }
@@ -45,7 +43,7 @@ export function createGameplayApi(deps) {
       await store.writeJson('automation/' + sessionId + '.json', owner)
       try {
         await host.create({ sessionId, cwd: path.join(deps.dataRoot, 'resources'), agentPreset: 'tavern' })
-        host.agents.selectForNextRequest(registry.get(sessionId), selected)
+        selectSessionModel(registry.get(sessionId), selected, host)
         await dispatch('preparePlayStart', {})
         await dispatch('startChat', { foregroundModel: selected, path: cardPath, sessionId, mode: args.mode || 'story', userName: args.userName || '你', requestMode, openingId:args.openingId, cardTask: args.mode === 'card' ? (cardPath ? 'edit' : 'create') : undefined })
         const chat = await chatForSession(sessionId)

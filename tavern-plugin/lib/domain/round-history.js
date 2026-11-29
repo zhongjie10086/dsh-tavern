@@ -404,8 +404,9 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
     if (agent === undefined || agent.session === undefined) throw new Error('无法访问 DSH 会话: ' + chat.sessionId)
     const session = agent.session
     const events = sessionEvents(session)
-    const nodes = session.surface !== undefined && Array.isArray(session.surface.nodes) ? session.surface.nodes : []
-    const rollbackSurface = locateRollbackSurface({ events, nodes })
+    const nodes = [...(session.surface?.nodes || [])]
+    const eventCount = events.length
+    const rollbackSurface = locateRollbackSurface({ events, nodes, chat })
     if (rollbackSurface === null) throw new Error('原生消息流中找不到可回退的用户输入与正文组合')
     const hiddenTurn = rollbackSurface.turn
     const shadowedSeqs = rollbackSurface.shadowedSeqs
@@ -439,7 +440,7 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
       const keys = Object.keys(chat.nativeCommits).map(Number).filter(Number.isFinite).sort(function (a, b) { return b - a })
       for (const key of keys) {
         const commit = chat.nativeCommits[String(key)]
-        if (commit !== null && typeof commit === 'object' && (inputKind==='trigger'?key===expectedTurn:str(commit.userText).trim() === removedUserText)) {
+        if (commit !== null && typeof commit === 'object' && (inputKind==='trigger'||rollbackSurface.alreadyShadowed?key===expectedTurn:str(commit.userText).trim() === removedUserText)) {
           rollbackCommit = commit
           rollbackCommitKey = String(key)
           break
@@ -461,6 +462,15 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
     let rollbackWarning = ''
     let rollbackIntent = await prepareRollbackIntent(chat, { kind: 'turn.rollback', turn: hiddenTurn, legacyBefore })
     storyTimeline.rollbackPreview({ chat, intent: rollbackIntent }) // Reject incomplete character history before SP or cancellation.
+    const shadowed = rollbackSurface.alreadyShadowed === true
+    if (shadowed) {
+      const checkpoint = chat.timeline.checkpoints.at(-1)
+      const beforeMessages = (checkpoint.before ?? rollbackIntent.beforeChat)?.messages
+      if (!Array.isArray(beforeMessages) || !isDeepStrictEqual(rollbackBodyMessages({messages:beforeMessages}),
+          rollbackBodyMessages({messages:msgs.slice(0, assistantIndex - 1)}))) {
+        throw new Error('回退快照与当前剧情不一致，请保留原存档')
+      }
+    }
     rollbackIntent = await prepareOriginalSpDeletion(chat, rollbackIntent)
     await stopRollbackGeneration(chat)
     if (typeof cancelSettlement === 'function') {
@@ -473,7 +483,7 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
         try { worker.cancel({ kind: 'parent' }) } catch { /* Old results are rejected by the new branch. */ }
       }
     }
-    const record = historyRecoveryRecord(originalChat, { kind: 'rollback', phase: 'adopted', surface: {
+    const record = shadowed ? null : historyRecoveryRecord(originalChat, { kind: 'rollback', phase: 'adopted', surface: {
       data: { turn: rollbackSurface.turn, step: rollbackSurface.step,
         message: { id: randomUUID(), role: 'assistant', content: [], source: rollbackSurface.source } },
       intent: { surfaceOp: { op: 'replace', startSeq: rollbackSurface.userSeq, endSeq: rollbackSurface.endSeq }, sourceEventSeqs: shadowedSeqs }
@@ -489,29 +499,36 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
         ...(Number.isSafeInteger(regeneratedVisibleTurn) && regeneratedVisibleTurn > 0 ? [regeneratedVisibleTurn] : [])])].sort((a, b) => a - b)
       next.regeneratedDshTurns = { ...next.regeneratedDshTurns }
       delete next.regeneratedDshTurns[String(hiddenTurn)]
-      next.pendingSurfaceRollback = record
+      if (shadowed) {
+        if (!isDeepStrictEqual(session.surface.nodes, nodes) || sessionEvents(session).length !== eventCount ||
+            !isDeepStrictEqual(current.timeline?.checkpoints?.at(-1), originalChat.timeline?.checkpoints?.at(-1))) {
+          throw new Error('回退期间模型上下文或剧情快照已变化，请刷新后重试')
+        }
+      } else next.pendingSurfaceRollback = record
       next.updatedAt = Date.now()
       return next
     }, { source: 'rollback' })
-    try { appendAssistantEvent(session, record.surface.data, record.surface.intent) }
-    catch (error) {
-      if (pendingAssistantEdit(session, record.surface.data.message.id)) throw error
-      try {
-        await updateChat(chat.id, current => {
-          assertRollbackSnapshot(current, chat)
-          return restoreHistoryChat(current, record, storyTimeline)
-        }, { source: 'rollback.abort' })
-      } catch (restoreError) {
-        throw new Error('回退失败且剧情恢复未完成：' + str(error?.message || error) + '；' + str(restoreError?.message || restoreError), { cause: error })
+    if (!shadowed) {
+      try { appendAssistantEvent(session, record.surface.data, record.surface.intent) }
+      catch (error) {
+        if (pendingAssistantEdit(session, record.surface.data.message.id)) throw error
+        try {
+          await updateChat(chat.id, current => {
+            assertRollbackSnapshot(current, chat)
+            return restoreHistoryChat(current, record, storyTimeline)
+          }, { source: 'rollback.abort' })
+        } catch (restoreError) {
+          throw new Error('回退失败且剧情恢复未完成：' + str(error?.message || error) + '；' + str(restoreError?.message || restoreError), { cause: error })
+        }
+        throw error
       }
-      throw error
+      if (sessions.flush) await sessions.flush(session)
+      chat = await updateChat(chat.id, current => {
+        if (current.pendingSurfaceRollback?.id !== record.id) throw new Error('回退提交记录已变化')
+        delete current.pendingSurfaceRollback
+        return current
+      }, { source: 'rollback.surface-saved' })
     }
-    if (sessions.flush) await sessions.flush(session)
-    chat = await updateChat(chat.id, current => {
-      if (current.pendingSurfaceRollback?.id !== record.id) throw new Error('回退提交记录已变化')
-      delete current.pendingSurfaceRollback
-      return current
-    }, { source: 'rollback.surface-saved' })
     // Rewind immediately after the foreground commit; retain the timeline's retry
     // boundary so the next task can safely retry if this best-effort step fails.
     for (const participant of Object.values(storyTimeline.inspect({ chat }).participants || {})) {

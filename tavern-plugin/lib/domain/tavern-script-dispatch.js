@@ -421,7 +421,7 @@ export function createTavernScriptDispatch(options = {}) {
     return function () { settledListeners.delete(listener) }
   }
 
-  function waitForIdle(sessionId, { signal, timeoutMs = executionTimeoutMs } = {}) {
+  function waitForIdle(sessionId, { signal, timeoutMs = executionTimeoutMs, requireReady = false } = {}) {
     const id = str(sessionId)
     return new Promise((resolve, reject) => {
       let done = false, timer = null
@@ -438,7 +438,8 @@ export function createTavernScriptDispatch(options = {}) {
       function check() {
         const state = status(id)
         if (!state.present) finish(new Error('脚本执行窗口已释放，未执行事件仍保留'))
-        else if (!state.busy) finish(null, state)
+        else if (requireReady && state.initializationError) finish(new Error(state.initializationError))
+        else if (!state.busy && (!requireReady || state.ready)) finish(null, state)
       }
       if (signal?.aborted) { aborted(); return }
       idleWaiters.add(waiter)

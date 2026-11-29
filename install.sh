@@ -77,7 +77,7 @@ RUNTIME_BIN=${RUNTIME_ROOT}/bin
 PNPM_VERSION=11.25.0
 COMMAND_BIN=${HOME}/.local/bin
 SOURCE_CACHE=${DSH_ROOT}/source-cache/dsh-tavern.git
-RUNTIME_PATHS='dsh-tavern-runtime.json package.json pnpm-lock.yaml pnpm-workspace.yaml cordis.patch.yml install.ps1 install.sh bin config presets tavern-plugin patches'
+RUNTIME_PATHS='dsh-tavern-runtime.json package.json pnpm-lock.yaml pnpm-workspace.yaml cordis.patch.yml install.ps1 install.sh bin config presets tavern-plugin patches scripts/lib/r16-page-home-rehearsal.mjs scripts/lib/r5-recovery-tools.mjs scripts/lib/r5-candidate-tools.mjs scripts/r5-recovery-preflight.mjs scripts/r5-recovery-rehearsal.mjs scripts/lib/r16-page-home-verification.mjs'
 TMP_BASE=${TMPDIR:-/tmp}
 TMP_BASE=${TMP_BASE%/}
 TEMP_DIR=$(mktemp -d "${TMP_BASE}/dsh-tavern-install.XXXXXX")
@@ -97,14 +97,16 @@ fail() {
   exit 1
 }
 
+MIN_NODE=22.19
+if [ "${INSTALL_HOST}" = "cli" ]; then MIN_NODE=24.9; fi
 if ! command -v node >/dev/null 2>&1; then
-  echo "需要先安装 Node.js 22.19 或更高版本：https://nodejs.org/" >&2
+  echo "需要先安装 Node.js ${MIN_NODE} 或更高版本：https://nodejs.org/" >&2
   if command -v open >/dev/null 2>&1; then open https://nodejs.org/ >/dev/null 2>&1 || true; fi
   fail "未找到 Node.js。安装后重新运行本命令。"
 fi
 
-if ! node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=19)?0:1)' >/dev/null 2>&1; then
-  fail "Node.js 版本过低，需要 22.19 或更高版本（当前：$(node --version)）。"
+if ! node -e 'const [a,b]=process.versions.node.split(".").map(Number);const [m,n]=process.argv[1].split(".").map(Number);process.exit(a>m||(a===m&&b>=n)?0:1)' "${MIN_NODE}" >/dev/null 2>&1; then
+  fail "Node.js 版本过低，需要 ${MIN_NODE} 或更高版本（当前：$(node --version)）。"
 fi
 
 if [ "${INSTALL_HOST}" = "cli" ] && ! command -v npm >/dev/null 2>&1; then

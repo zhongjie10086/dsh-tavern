@@ -25,3 +25,36 @@ function TavernPrivateWorldbookChanges(props){
  h('div',{className:'dsh-private-worldbook-rows'},rows.map(row=>h('div',{key:row.id},h('label',null,h('input',{type:'checkbox','aria-label':'选择条目 '+row.uid+' '+row.title,checked:selected.includes(row.id),disabled:busy||!row.different,onChange:e=>setSelected(e.target.checked?[...selected,row.id]:selected.filter(id=>id!==row.id))}),row.title+' · '+(row.different?labels[row.status]:'与公共一致（保留本局覆盖）')),h('details',null,h('summary',null,'查看差异'),h('div',{className:'dsh-private-worldbook-diff'},h('div',null,h('b',null,'公共当前值'),h('pre',null,row.before===undefined?'（不存在）':JSON.stringify(row.before,null,2))),h('div',null,h('b',null,'本局值'),h('pre',null,row.after===undefined?'（已删除）':JSON.stringify(row.after,null,2)))))))),
  h('button',{className:'dsh-tavern-btn',disabled:busy||!book.publicExists||!selected.length,onClick:()=>publish(false)},'推送所选到公共'),h('label',null,'新公共副本名称',h('input',{'aria-label':'新公共副本名称',value:newName,disabled:busy,maxLength:100,onChange:e=>setNewName(e.target.value)})),h('button',{className:'dsh-tavern-btn',disabled:busy||!newName.trim()||!selected.length,onClick:()=>publish(true)},'保存所选为新的公共世界书')):null));
 }
+function worldbookLibraryGroups(catalog, sortMode) {
+  const key = source => source.kind === 'card' ? 'card:' + source.cardPath : 'standalone:' + source.path
+  const global = new Set((catalog.scopes?.global || []).map(key))
+  const character = new Set((catalog.scopes?.character || []).map(key))
+  const books = orderWorldBookCatalogItems([...(catalog.standalone || []), ...(catalog.embedded || [])], sortMode)
+  return [
+    { title: '全局启用', items: books.filter(book => global.has(key(book))) },
+    { title: '本卡绑定', items: books.filter(book => character.has(key(book))) },
+    { title: '其他世界书', items: books.filter(book => !global.has(key(book)) && !character.has(key(book))) }
+  ]
+}
+
+function WorldbookResidentPreview({ entries }) {
+  const h = React.createElement
+  const [open, setOpen] = React.useState(false)
+  const rows = React.useMemo(() => {
+    if (!open) return []
+    const positions = ['角色定义前', '角色定义后', '作者注释前', '作者注释后', '指定深度', '示例消息前', '示例消息后', '输出位置']
+    return entries.filter(entry => entry.constant && entry.enabled !== false && entry.content?.trim()
+      && !/^\s*\[mvu_update\]/i.test(entry.comment || entry.title || '')).map(entry => {
+      const position = entry.position === 'before_char' ? positions[0] : entry.position === 'after_char' ? positions[1]
+        : positions[entry.position] || String(entry.position ?? '未指定')
+      return { ref: entry.ref, title: entry.comment || entry.title || entry.ref,
+        position: position === '指定深度' ? position + ' ' + entry.depth : position,
+        chars: Array.from(entry.content.trim()).length }
+    })
+  }, [entries, open])
+  return h('details', { onToggle: event => setOpen(event.currentTarget.open) },
+    h('summary', null, '常驻位置与占用预览'),
+    open && h('div', { className: 'dsh-tavern-worldbook-note' },
+      h('p', null, rows.length + ' 条启用 · 源文本 ' + rows.reduce((total, row) => total + row.chars, 0) + ' 字符。位置按条目声明显示，模板展开和实际模型用量随本局变化。'),
+      h('ul', null, rows.map(row => h('li', { key: row.ref }, row.title + ' · ' + row.position + ' · ' + row.chars + ' 字符')))))
+}

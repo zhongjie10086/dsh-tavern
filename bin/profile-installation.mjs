@@ -216,7 +216,7 @@ export async function installProfile(host = RUNTIME_HOST) {
     const key = Object.keys(process.env).find(key => key.toLowerCase() === 'path') || 'PATH'
     process.env[key] = packageManager.bin + path.delimiter + (process.env[key] || '')
   }
-  requireCommand('node', '请安装 Node.js 22.19 或更高版本')
+  requireCommand('node', host === 'cli' ? '请安装 Node.js 24.9 或更高版本' : '请安装 Node.js 22.19 或更高版本')
   requireCommand('pnpm', '请运行 npm install -g pnpm')
   verifySource()
   if (host === 'cli' && existsSync(path.join(LOG_DIR, 'tavern.pid.json'))) await stopService()

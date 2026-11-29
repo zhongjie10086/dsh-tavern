@@ -1,0 +1,6 @@
+Asset-pack implementation derived from this AGPL-3.0-only Tavern fork.
+
+No builtin media, Live2D Core, model weights, private voices or personal cards
+are included in this package.
+
+Sources: flizzywine/dsh-tavern 18fff5e5c18a1268ad533f3db7c993d4f00fb0d6. The ZIP reader rejects ambiguous archive paths and accepts committed in-memory snapshots. The card-cover helper is adapted from lib/domain/card-assets.js. Pack hashing, portable JSON, references and media validation are from packages/dsh-asset-library/src.

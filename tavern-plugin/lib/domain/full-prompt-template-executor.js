@@ -4,6 +4,7 @@ import { TAVERN_RUNTIME_ASSET_PREFIX, readTavernRuntimeAsset } from './tavern-ru
 import { packTemplateRpcResult, unpackTemplateRpcResult } from './template-rpc-wire.js'
 import {installTemplateOperationTimers} from './template-operation-timers.js'
 import { isRenderableHtmlCodeBlock } from './reply-presentation.js'
+import createTavernWorldbookTransfer from '../../src/client/modules/worldbook-transfer.cjs'
 
 const ORIGIN = 'http://dsh-template.localhost'
 const methods = new Set(['loadFullPromptTemplateWorldInfo','getFullPromptTemplateState', 'saveFullPromptTemplateState', 'saveFullPromptTemplateGlobals', 'saveFullPromptTemplateSettings'])
@@ -51,6 +52,9 @@ export function createFullPromptTemplateExecutor({ rpc, launch = launchBackgroun
         if (pathname === '/template-rpc-wire.js') {
           await route.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: 'export '+packTemplateRpcResult.toString()+'\nexport '+unpackTemplateRpcResult.toString() }); return
         }
+        if (pathname === '/worldbook-transfer.js') {
+          await route.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: 'export default ' + createTavernWorldbookTransfer.toString() }); return
+        }
         // The server's fenced-HTML rule, so both renderers promote the same code blocks (Z92).
         if (pathname === '/template-code-blocks.js') {
           await route.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: 'export '+isRenderableHtmlCodeBlock.toString() }); return
@@ -77,6 +81,7 @@ export function createFullPromptTemplateExecutor({ rpc, launch = launchBackgroun
       await page.evaluate(installTemplateOperationTimers)
       await page.evaluate(async ({ sessionId, prefix, runtime }) => {
         const { packTemplateRpcResult, unpackTemplateRpcResult } = await import('/template-rpc-wire.js')
+        const { default: createBooks } = await import('/worldbook-transfer.js')
         const { isRenderableHtmlCodeBlock } = await import('/template-code-blocks.js')
         const YAML = await import(runtime + 'yaml/index.mjs')
         const { connectTemplateSession, createTemplateBrowserServices } = await import(prefix + 'index.js')
@@ -87,7 +92,9 @@ export function createFullPromptTemplateExecutor({ rpc, launch = launchBackgroun
         window.SillyTavern = { getContext: () => plugin?.context }
         const escape = value => { const n = document.createElement('div'); n.textContent = String(value ?? ''); return n.innerHTML }
         const services = createTemplateBrowserServices({context:()=>plugin.context, environment:()=>window.__dshEnvironment||{}, command:(...args)=>plugin.commandFromTemplate(...args), reportError:message=>pendingErrors.push(message)})
-        const templateRpc = async (method, args) => unpackTemplateRpcResult(await window.__dshTemplateRpc(method, packTemplateRpcResult(args),window.__dshTemplateEpoch))
+        const rawRpc = async (method, args) => unpackTemplateRpcResult(await window.__dshTemplateRpc(method, packTemplateRpcResult(args),window.__dshTemplateEpoch))
+        const books = createBooks({ native: true, call: (_method, args) => rawRpc('loadFullPromptTemplateWorldInfo', { ...args, sessionId }) })
+        const templateRpc = (method, args) => method === 'loadFullPromptTemplateWorldInfo' ? books.read(args.name) : rawRpc(method, args)
         plugin = await connectTemplateSession({ sessionId, rpc: templateRpc, services, settingsHtml, libraries: { yaml: YAML } })
         const renderedRows=[]
         function renderHistory() {

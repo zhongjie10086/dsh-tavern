@@ -51,6 +51,17 @@ export function lastTavernHelperVariables(messages) {
   return undefined
 }
 
+/** Match the official updater's prior-floor scan and the host's current-floor fallback. */
+export function mvuSettlementBaseline(messages, messageId) {
+  for (let id = messageId - 1; id >= 0; id--) {
+    const row = messages[id]
+    const value = row?.variables?.[selectedSwipe(row)]
+    if (value?.stat_data !== undefined && value.schema !== undefined) return clone(value)
+  }
+  const target = messages[messageId]
+  return clone(target?.variables?.[selectedSwipe(target)] || {})
+}
+
 /** Read one projected floor without projecting unrelated message payloads. */
 export function projectTavernHelperMessageVariables(chat, messageId) {
   const messages = (Array.isArray(chat?.messages) ? chat.messages : [])

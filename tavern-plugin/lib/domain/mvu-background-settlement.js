@@ -457,7 +457,7 @@ export function createMvuSettlementModule(options = {}) {
     })
     if (applied.deferred === true || applied.stale === true) return { applied }
     const projected = applied.context?.messages?.[input.messageId]
-    const after = clone(projected?.variables || {})
+    const after = clone(applied.rejected && applied.baseline ? applied.baseline : projected?.variables || {})
     const audit = applied.validation || auditMvuSettlement(input.currentVariables, after, submission.operations)
     const rolledBack = applied.rejected === true
     const changes = rolledBack ? [] : audit.changes
@@ -533,17 +533,17 @@ export function createMvuSettlementModule(options = {}) {
       if (attempt >= maxAttempts) return JSON.stringify({ ...feedback, ok: false, retryable: false })
       attempt++
       diagnosticId = frame.frameId + ':attempt-' + attempt
-      await record('start', { variables: variableDiagnosticSummary(input.currentVariables) })
+      await record('start', { variables: variableDiagnosticSummary(runtimeInput.currentVariables) })
       let submission
       try {
         if (!call || call.name !== MVU_SUBMIT_UPDATE_TOOL_NAME) throw new Error('后台 Agent 调用了未授权的变量工具')
         submission = resolveMvuSubmissionMacros(normalizeMvuToolSubmission(call.arguments), input)
-        assertMvuValueKinds(submission.operations, input.currentVariables)
+        assertMvuValueKinds(submission.operations, runtimeInput.currentVariables)
         if (feedback && submission.operations.length === 0) throw new Error('上一批更新未通过校验，请修正完整 operations，不能用空数组跳过失败')
       } catch (error) {
         await record('submission-rejected', { error: error.message, argumentKeys: Object.keys(object(call?.arguments)), operations: object(call?.arguments).operations })
-        feedback = { ok: false, retryable: attempt < maxAttempts, rolledBack: true, error: error.message, currentVariables: promptVariables(input.currentVariables), attemptsRemaining: maxAttempts - attempt }
-        result = { variables: clone(input.currentVariables), receipt: { version: 1, status: 'error',
+        feedback = { ok: false, retryable: attempt < maxAttempts, rolledBack: true, error: error.message, currentVariables: promptVariables(runtimeInput.currentVariables), attemptsRemaining: maxAttempts - attempt }
+        result = { variables: clone(runtimeInput.currentVariables), receipt: { version: 1, status: 'error',
           summary: feedback.error, diagnosticId, changes: [], sideEffects: [], failures: [{ message: feedback.error }] } }
         return JSON.stringify(feedback)
       }
@@ -577,7 +577,7 @@ export function createMvuSettlementModule(options = {}) {
       const audit = applied.audit
       const rolledBack = applied.rolledBack
       if (rolledBack && applied.applied.retryable === true && Number.isSafeInteger(applied.applied.retryLifecycleRevision)) {
-        runtimeInput = { ...runtimeInput, expectedLifecycleRevision: applied.applied.retryLifecycleRevision }
+        runtimeInput = { ...runtimeInput, expectedLifecycleRevision: applied.applied.retryLifecycleRevision, currentVariables: after }
       }
       retryNotBefore = rolledBack ? Date.now() + Math.max(0, Math.min(3100, Number(applied.applied.retryAfterMs) || 0)) : 0
       const changes = applied.changes

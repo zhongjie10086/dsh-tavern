@@ -105,7 +105,13 @@ $RuntimePaths = @(
   'config',
   'presets',
   'tavern-plugin',
-  'patches'
+  'patches',
+  'scripts/lib/r16-page-home-rehearsal.mjs',
+  'scripts/lib/r5-recovery-tools.mjs',
+  'scripts/lib/r5-candidate-tools.mjs',
+  'scripts/r5-recovery-preflight.mjs',
+  'scripts/r5-recovery-rehearsal.mjs',
+  'scripts/lib/r16-page-home-verification.mjs'
 )
 
 function Test-Command([string]$Name) {
@@ -140,15 +146,16 @@ try {
   $env:npm_config_registry = if ($env:DSH_TAVERN_NPM_REGISTRY) { $env:DSH_TAVERN_NPM_REGISTRY } else { 'https://registry.npmmirror.com' }
   # pnpm 11 reads pnpm_config_* instead of npm_config_*.
   $env:pnpm_config_registry = $env:npm_config_registry
+  $MinimumNode = if ($InstallHost -eq 'cli') { '24.9.0' } else { '22.19.0' }
   if (-not (Test-Command 'node')) {
     Start-Process 'https://nodejs.org/'
-    throw '未找到 Node.js。请安装 Node.js 22.19 或更高版本，然后重新运行本命令。'
+    throw "未找到 Node.js。请安装 Node.js $MinimumNode 或更高版本，然后重新运行本命令。"
   }
 
   $NodeVersionText = (& node --version).Trim()
   $NodeVersion = [version]$NodeVersionText.TrimStart('v')
-  if ($NodeVersion -lt [version]'22.19.0') {
-    throw "Node.js 版本过低，需要 22.19 或更高版本（当前：$NodeVersionText）。"
+  if ($NodeVersion -lt [version]$MinimumNode) {
+    throw "Node.js 版本过低，需要 $MinimumNode 或更高版本（当前：$NodeVersionText）。"
   }
   $GitCommand = Resolve-Command 'git'
   $NpmCommand = Resolve-Command 'npm'

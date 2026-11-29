@@ -72,6 +72,12 @@ export function createForegroundHandoff(options = {}) {
       const target = { sessionId: input.sessionId, turn: input.turn }
       const chat = await store.chatForSession(input.sessionId)
       if (chat?.nativeCommits?.[String(input.turn)]) return
+      // Some host failures end without agent/error. Save the cause before cleanup,
+      // without overwriting a more detailed failure already recorded for this turn.
+      if (reason === 'error' && Number(chat?.foregroundError?.turn) !== Number(input.turn) && typeof turns.recordFailure === 'function') {
+        await turns.recordFailure({ ...target, code: str(input.error?.code) || 'foreground-failed',
+          message: str(input.error?.message || input.error) || '这一轮没有生成正文，请重试。' })
+      }
       await turns.discard(target)
       if (cleanupFailedTurn !== null) await cleanupFailedTurn(target)
       if (['aborted', 'interrupted'].includes(reason)) await options.onInterrupted?.(input, chat)
