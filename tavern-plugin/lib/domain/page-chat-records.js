@@ -1,5 +1,6 @@
 import path from 'node:path'
 import {createHash,randomUUID} from 'node:crypto'
+import {isProxy} from 'node:util/types'
 import {readFile,rename,mkdir} from 'node:fs/promises'
 import {createB5ShadowPageStore,HISTORY_PAGE_SIZE} from './b5-shadow-page-store.js'
 import {createBufferedJsonRecords} from './b5-buffered-json-records.js'
@@ -16,6 +17,32 @@ const failure=(message,code='DSH_TAVERN_PAGE_CORRUPT')=>Object.assign(Error(mess
 const own=(object,key,value)=>Object.defineProperty(object,key,{value,enumerable:true,writable:true,configurable:true})
 const clone=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value))
 const summaryPageLimit=256,summaryRecordLimit=32768
+// A verified base is already a deep-frozen JSON tree. Let JSON.stringify
+// visit the actual input (including getters and toJSON) in native order.
+// Only omit a data property at its original path, never a similar-looking
+// object or a reference copied to another position. Null holds its key order.
+function normalizeUpdate(base,input){
+ if(!input||typeof input!=='object'||isProxy(input)||Array.isArray(input)||'toJSON' in input)return clone(input)
+ const positions=new WeakMap([[input,{base,path:[]}]]),retained=[]
+ const json=JSON.stringify(input,function(key,child){
+  if(!child||typeof child!=='object'||child===input||isProxy(child))return child
+  const parent=positions.get(this)
+  positions.delete(child) // An input object can occur at several JSON paths.
+  if(!parent||!Object.hasOwn(parent.base,key))return child
+  const previous=parent.base[key]
+  if(!previous||typeof previous!=='object'||Object.getOwnPropertyDescriptor(this,key)?.value!==child)return child
+  if(previous===child){retained.push({path:parent.path,key,child});return null}
+  if(Array.isArray(previous)===Array.isArray(child))positions.set(child,{base:previous,path:parent.path.concat(key)})
+  return child
+ })
+ const value=JSON.parse(json)
+ for(const {path,key,child} of retained){
+  let target=value
+  for(const part of path)target=target[part]
+  target[key]=child
+ }
+ return value
+}
 // Both trees here are storage-owned JSON. Unlike a structural equality
 // check, this also verifies the order used by JSON serialization.
 function sameOrderedJson(left,right){
@@ -29,6 +56,23 @@ function sameOrderedJson(left,right){
   if(key!==expected[i]||!sameOrderedJson(left[key],right[key]))return false
  }
  return true
+}
+// Reuse only after full resource decoding. A timeline edit can leave all
+// checkpoint bodies intact even when the list grows or its metadata changes.
+function retainHeader(chat,base){
+ for(const key of Object.keys(chat)){
+  if(key==='messages'||!chat[key]||typeof chat[key]!=='object'||!Object.hasOwn(base,key))continue
+  if(key==='timeline'&&Array.isArray(chat.timeline.checkpoints)&&Array.isArray(base.timeline?.checkpoints)){
+   const current=chat.timeline.checkpoints,previous=base.timeline.checkpoints
+   for(let i=0;i<current.length;i++){
+    const entry=current[i],prior=previous[i]
+    if(entry?.before&&sameOrderedJson(entry.before,prior?.before))entry.before=prior.before
+    if(sameOrderedJson(entry,prior))current[i]=prior
+   }
+   if(sameOrderedJson(current,previous))chat.timeline.checkpoints=previous
+  }
+  if(sameOrderedJson(chat[key],base[key]))chat[key]=base[key]
+ }
 }
 export async function writePageAuthority(files,target,value){
  const bytes=Buffer.from(JSON.stringify(value)+'\n'),result=await files.write(target,bytes)
@@ -113,6 +157,49 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
   onMetric?.({kind:'history-pages',reusedPages,reusedMessages,decodedMessages:refs.length-reusedMessages})
   return summaries
  }
+ // Keep the last digest's message bytes keyed only by private, verified
+ // history pages. Rehash all bytes on every pass, including both readbacks.
+ let pageBytes=new WeakMap()
+ function encodedDigest(encoded,prior,summaries){
+  if(resourceCodec!==undefined||!prior?.summaries.length||prior.encoding!==3||encoded.$dshVersionedChat!==1||
+     Object.keys(encoded).at(-1)!=='value'||'toJSON' in encoded||'toJSON' in Array.prototype)return pageDigest(JSON.stringify(encoded))
+  const body=encoded.value,messages=body.messages,base=prior.body.messages
+  if(!Object.hasOwn(body,'messages')||'toJSON' in body||!Array.isArray(base)||!Array.isArray(messages)||
+     !messages.length||Object.keys(messages).length!==messages.length)return pageDigest(JSON.stringify(encoded))
+  // The built-in v3 envelope ends in value. Split that object's members at
+  // messages and let JSON.stringify handle key order and escaping on both sides.
+  const prefix={},suffix={}
+  let target=prefix
+  for(const key of Object.keys(body)){
+   if(key==='messages'){own(prefix,key,[]);target=suffix}
+   else own(target,key,body[key])
+  }
+  const head=JSON.stringify({...encoded,value:prefix}),tail=JSON.stringify(suffix)
+  const hash=createHash('sha256').update(head.slice(0,-3)) // drop ]}}
+  const next=new WeakMap()
+  let remaining=32*1024*1024
+  for(let start=0;start<messages.length;start+=HISTORY_PAGE_SIZE){
+   const page=start/HISTORY_PAGE_SIZE,end=Math.min(start+HISTORY_PAGE_SIZE,messages.length)
+   const summary=prior.summaries[page]
+   // Reads must have revalidated this exact page's dependencies. On a
+   // normalized incremental write require the same encoded rows in place.
+   const same=summary&&(summaries?summaries[page]===summary:
+    end===Math.min(start+HISTORY_PAGE_SIZE,base.length)&&messages.slice(start,end).every((row,i)=>row===base[start+i]))
+   let bytes=same&&pageBytes.get(summary)
+   if(!bytes)bytes=Buffer.from(JSON.stringify(messages.slice(start,end)).slice(1,-1))
+   // Charge full backing stores, including any pooled buffer space.
+   if(same&&bytes.buffer.byteLength<=remaining){
+    next.set(summary,bytes)
+    remaining-=bytes.buffer.byteLength
+   }
+   if(start)hash.update(',')
+   hash.update(bytes)
+  }
+  hash.update(']')
+  if(tail!=='{}')hash.update(',').update(tail.slice(1,-1))
+  pageBytes=next
+  return hash.update('}}').digest('hex')
+ }
  async function readSnapshot(chatId,snapshotId,baseSnapshot){
   const pinned=await pin(chatId,snapshotId),reader=tree(pinned.id),header=await reader.get(pinned.head.state.headerRef),refs=await messageRefs(pinned),messages=[]
   const source=resourceCodec===undefined?snapshotProofs.get(baseSnapshot):undefined
@@ -121,9 +208,10 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
   const summaries=await readHistory(reader,refs,messages,prior)
   const body={};for(const key of pinned.head.metadata.keys)own(body,key,key==='messages'?messages:header[key])
   const encoded=wrapped(pinned,body)
-  if(pageDigest(JSON.stringify(encoded))!==pinned.head.metadata.encodedSha256)throw failure('Encoded Chat closure hash mismatch')
+  if(encodedDigest(encoded,prior,summaries)!==pinned.head.metadata.encodedSha256)throw failure('Encoded Chat closure hash mismatch')
   const chat=await decode(pinned,body);requiredChatStorageContract(chat)
   if(chat?._storageRevision!==pinned.storageRevision||canonicalChatId(chat.id)!==pinned.id)throw failure('Decoded Chat identity mismatch')
+  if(prior)retainHeader(chat,baseSnapshot)
   let snapshot=freezeJson(chat)
   if(prior&&Array.isArray(snapshot.messages)&&Array.isArray(baseSnapshot.messages)){
    let reusedMessageCount=0
@@ -144,16 +232,11 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
   const token={};changeProofs.set(token,{baseSnapshot,value:immutableJsonSnapshot(value)});return token
  }
  function captureUpdate(baseSnapshot,input){
-  const changes=captureChanges(baseSnapshot,input)
-  if(!changes||resourceCodec!==undefined)return {changes,value:clone(input)}
-  // A complete, untouched array from the verified base already has the
-  // on-disk JSON shape. Keep its key position when normalizing new fields.
-  const share=Array.isArray(baseSnapshot.messages)&&input&&typeof input==='object'&&!Array.isArray(input)&&
-   !('toJSON' in input)&&Object.getOwnPropertyDescriptor(input,'messages')?.value===baseSnapshot.messages&&
-   Object.prototype.propertyIsEnumerable.call(input,'messages')
-  const value=clone(share?{...input,messages:null}:input)
-  if(share)value.messages=baseSnapshot.messages
-  changeProofs.get(changes).normalized=freezeJson(value)
+  if(resourceCodec!==undefined||!snapshotProofs.has(baseSnapshot))return {changes:captureChanges(baseSnapshot,input),value:clone(input)}
+  // Encode and verify the same isolated, normalized value. In particular,
+  // a getter or a toJSON method must not be evaluated again for encoding.
+  const changes={},value=freezeJson(normalizeUpdate(baseSnapshot,input))
+  changeProofs.set(changes,{baseSnapshot,value,normalized:value})
   return {changes,value}
  }
  function sameLogical(snapshot,value,captured){
@@ -194,7 +277,9 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
    else refs.push(await buffered.tree.create(message))
   }
   await buffered.flush([headerRef,...refs])
-  const metadata={kind:'tavern-chat-records-v1',chatId:id,storageRevision:value._storageRevision,keys,resourceEncoding:codec?3:0,encodedSha256:pageDigest(JSON.stringify(encoded))}
+  // Only captureUpdate's normalized, frozen input is safe for byte reuse.
+  const digestBase=incremental&&captured.normalized===value&&baseSnapshot.timeline?.branchId===body.timeline?.branchId?proof:undefined
+  const metadata={kind:'tavern-chat-records-v1',chatId:id,storageRevision:value._storageRevision,keys,resourceEncoding:codec?3:0,encodedSha256:encodedDigest(encoded,digestBase)}
   const previous=await store.readHead(id),verifyBeforePublish=async snapshotId=>{
    const restored=await readSnapshot(id,snapshotId,reuse?baseSnapshot:undefined)
    if(!sameLogical(restored,value,captured))throw failure('Page Chat roundtrip differs')

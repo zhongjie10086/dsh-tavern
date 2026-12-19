@@ -76,11 +76,13 @@ node bin/migrate-page-storage.mjs --recover-data <data-copy> --migration-id <uui
 
 - 在游玩侧栏的「剧情玩法」中预览路线和人物设计，或给本局设置导演与行动检定。精修可先对比句子，再选择采用和撤销。随卡文风也可按局选择。
 - 打开「连续朗读正文」选择本机中文声音。首次使用互动舞台可以只运行一次，也可以信任该卡。发行目录 `examples/lighthouse-stage` 的《灯塔值班》提供可导入的示例及一个更新版本。
-- 在「脚本管理」中选择导入作用域。使用已适配的原版前端扩展时，可用以下命令把本机安装目录打包为 JSON，随后从「导入 JSON / JavaScript」打开，查看预览后保存。已适配的原版数据库 1.4.2 和 2.1.9 打包后生成数据库包，请在数据库扩展管理中导入。酒馆助手的宿主接口与完整提示词模板随程序提供。LittleWhiteBox 的离线变量和任务工具使用同一命令并附加 `--whitebox-offline-tools`。原版全局 Helper 脚本和全局正则分别从脚本管理和迁移设置导入。
+- 在「脚本管理」中选择导入作用域。使用已适配的原版前端扩展时，可用以下命令把本机安装目录打包为 JSON，随后从「导入 JSON / JavaScript」打开，查看预览后保存。[SP 数据库 2.2.0](https://github.com/AlbusKen/shujuku/tree/f34c02b07ffe37cf85d55ee063902d4c02382c85) 打包后生成数据库包，请在数据库扩展管理中导入。酒馆助手的宿主接口与完整提示词模板随程序提供。LittleWhiteBox 的离线变量和任务工具使用同一命令并附加 `--whitebox-offline-tools`。原版全局 Helper 脚本和全局正则分别从脚本管理和迁移设置导入。
 
 ```sh
 node bin/pack-st-extension.mjs "/path/to/installed-extension" "/path/to/extension.json"
 ```
+
+本版还核对了 [Choice 2.3.0](https://github.com/Junwu-Git/choice/tree/9b509114b2e76d2f79effe6fc52fed262ab220e6)。使用 SP 时，原插件负责写入，酒馆保留可读取的副本。若只有缓存保存失败，请用重试保存入口补存，避免重复填表。升级前请备份整个数据目录，并核对已安装的插件版本。
 
 ## 数据与更新
 

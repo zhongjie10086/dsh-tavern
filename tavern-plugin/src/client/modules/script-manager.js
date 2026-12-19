@@ -169,7 +169,7 @@ function TavernScriptManager(props) {
       h('legend',null,'从 GitHub 安装浏览器扩展'),
       field('GitHub 仓库地址',repository,setRepository),field('分支或提交号（留空使用默认分支）',repositoryRef,setRepositoryRef),
       button('读取仓库并预览',()=>run(async()=>{if(draftDirty)throw Error('请先应用数据和按钮编辑');setImportPlan(await props.api('planTavernGithubImport',{repository,ref:repositoryRef,scope,existing:trees}));}),!repository.trim()),
-      h('p',null,'仅安装包含 manifest.json 的浏览器扩展。读取固定提交并检查模块兼容性；预览后保存，不自动更新。已验证 Choice 1.4.0。')),
+      h('p',null,'仅安装包含 manifest.json 的浏览器扩展。读取固定提交并检查模块兼容性；预览后保存，不自动更新。当前适配 Choice 2.3.0。')),
     h('fieldset', { className: 'dsh-migration-toolbar', disabled:busy || !!importPlan },
       h('label', { className: 'dsh-tavern-btn' }, '导入 JSON / JavaScript', h('input', { type: 'file', accept: '.json,.js,.mjs', 'aria-label': '导入脚本', disabled: busy, onChange: function (e) {
         const file = e.target.files[0]; e.target.value = ''; if (!file) return; if(draftDirty) {setError('请先应用数据和按钮编辑，或保存脚本库');return;}

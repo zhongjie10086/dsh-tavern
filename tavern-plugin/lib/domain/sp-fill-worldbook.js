@@ -1,5 +1,6 @@
 import {worldbookSourceKey,privateWorldbookState} from './private-worldbooks.js'
 import { exportSillyTavernWorldBook, inspectWorldBookDocument } from './worldbook-resource.js'
+import { readonlyDraftField } from './json-draft.js'
 const clone=v=>structuredClone(v)
 export function spWorldbookDocument(document,state,owner) {
  const result=exportSillyTavernWorldBook(document||{entries:{}}),entries={...result.entries};let uid=Math.max(-1,...Object.keys(entries).map(Number).filter(Number.isFinite))+1
@@ -10,14 +11,14 @@ export function spWorldbookDocument(document,state,owner) {
  return {...result,entries}
 }
 export function filterSpWorldbookOwner(record,chat) {
- if(!record||!chat)return record;const raw=record.document||record.view?.raw;if(!raw?.entries)return record
+ if(!record||!chat)return record;const raw=readonlyDraftField(record,'document')||record.view?.raw;if(!raw?.entries)return record
  const list=Array.isArray(raw.entries)?raw.entries:Object.values(raw.entries);if(!list.some(e=>e.extensions?.dsh_sp_owner&&e.extensions.dsh_sp_owner!==chat.id))return record
  const data=clone(raw),keep=e=>!e.extensions?.dsh_sp_owner||e.extensions.dsh_sp_owner===chat.id
  data.entries=Array.isArray(data.entries)?data.entries.filter(keep):Object.fromEntries(Object.entries(data.entries).filter(([,e])=>keep(e)))
  return {...record,document:data,view:inspectWorldBookDocument(data,{filename:record.name||record.view?.name||''})}
 }
 export function projectSpWorldbookMirror(record,chat,state) {
- if(!record||!chat?.worldbookState?.spMirrors?.[worldbookSourceKey(record.source)])return record
+ if(!record||!chat?.worldbookState?.spMirrors?.[worldbookSourceKey(readonlyDraftField(record,'source'))])return record
  const document=spWorldbookDocument(record.document,state,chat.id)
  return {...record,document,view:inspectWorldBookDocument(document)}
 }

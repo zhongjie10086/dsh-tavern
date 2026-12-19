@@ -1,4 +1,4 @@
-import {walkSp129} from './sp129-source.js'
+import {walkSp,spRootNodes} from './sp-original-source.js'
 
 // Dormant until the host supplies the complete authenticated task protocol.
 // Functions and promises stay inside their owner realm; RPC payloads are JSON.
@@ -125,7 +125,7 @@ export function createSpOwnedTaskBridge({host,identity,message,settings,execute,
  return {plan,cancelPending,finishPlan,dispatch,run,retrySave,prepareQueued,applyMessage,model,interaction,command,isActive:()=>active!==null,originalDialog,beforeOriginalCommand,afterOriginalCommand,failOriginalDialog};
 }
 
-export function adaptSp129OwnedTask(ctx){
+export function adaptSpOwnedTask(ctx){
  // The published host is a lexical const (m=getHostWindow()), not a hoisted
  // global. Constructing the bridge at root.start reads it inside its TDZ.
  const hostStatements=ctx.root.body.filter(node=>node.type==='VariableDeclaration'&&node.declarations.some(item=>item.id?.name===ctx.hostName));
@@ -133,11 +133,11 @@ export function adaptSp129OwnedTask(ctx){
  const hostStatement=hostStatements[0],hostBinding=hostStatement.declarations.find(item=>item.id?.name===ctx.hostName);
  if(hostBinding.init?.type!=='CallExpression'||hostBinding.init.callee?.name!=='getHostWindow')throw Error('SP owned-task AST contract: host initializer');
 
- const all=[];walkSp129(ctx.root,node=>all.push(node));
+ const functions=spRootNodes(ctx).filter(n=>n.type==='FunctionDeclaration'||n.type==='FunctionExpression');
  const unique=(rows,name)=>{if(rows.length!==1)throw Error('SP owned-task AST contract: '+name);return rows[0]};
- const named=name=>unique(all.filter(n=>['FunctionDeclaration','FunctionExpression'].includes(n.type)&&n.id?.name===name),name);
+ const named=name=>unique(functions.filter(n=>n.id?.name===name),name);
  const handler=named('handleContentOptimizationEvent_ACU'),event=handler.params[0].left?.name||handler.params[0].name,intent=handler.params[1].name;
- const calls=(root,name)=>{const rows=[];walkSp129(root,n=>{if(n.type==='CallExpression'&&n.callee.name===name)rows.push(n)});return rows};
+ const calls=(root,name)=>{const rows=[];walkSp(root,n=>{if(n.type==='CallExpression'&&n.callee.name===name)rows.push(n)});return rows};
  const timer=unique(calls(handler,'setTimeout').filter(n=>n.arguments[1]?.value===500),'500ms content debounce');
  const cancel=unique(calls(handler,'clearTimeout'),'content debounce cancellation');
  const executeCall=unique(calls(timer,'executeContentOptimization_ACU'),'content optimization dispatch');
@@ -146,7 +146,7 @@ export function adaptSp129OwnedTask(ctx){
  ctx.replace(timer.start,timer.start,'(__dshOwnedPlan=__dshSpOwnedBridge.plan('+event+','+intent+'),');ctx.insert(timer.end,')');
  ctx.replace(executeCall,'__dshSpOwnedBridge.dispatch(__dshOwnedPlan,'+ctx.text(executeCall.arguments[0])+')');
  const callback=timer.arguments[0];if(!callback.async||callback.body.type!=='BlockStatement')throw Error('SP owned-task AST contract: async content callback');
- const callbackFailures=[];walkSp129(callback.body,node=>{if(node.type==='CatchClause'&&ctx.text(node.body).includes('ACU 正文事件处理失败:'))callbackFailures.push(node)});
+ const callbackFailures=[];walkSp(callback.body,node=>{if(node.type==='CatchClause'&&ctx.text(node.body).includes('ACU 正文事件处理失败:'))callbackFailures.push(node)});
  const callbackFailure=unique(callbackFailures,'content callback failure');if(callbackFailure.param?.type!=='Identifier')throw Error('SP owned-task AST contract: content callback error binding');
  ctx.insert(callback.body.start+1,'let __dshOwnedCallbackError;try{');
  ctx.insert(callbackFailure.body.start+1,'__dshOwnedCallbackError='+callbackFailure.param.name+';');
@@ -157,7 +157,7 @@ export function adaptSp129OwnedTask(ctx){
  ctx.insert(replacement.body.start+1,`return __dshSpOwnedBridge.applyMessage(${replacement.params[0].name},${replacement.params[1].name},async()=>{`);
  ctx.insert(replacement.body.end-1,'});');
  const confirm=named('executeContentOptimizationWithConfirm_ACU');
- const promises=[];walkSp129(confirm,n=>{if(n.type==='NewExpression'&&n.callee.name==='Promise')promises.push(n)});
+ const promises=[];walkSp(confirm,n=>{if(n.type==='NewExpression'&&n.callee.name==='Promise')promises.push(n)});
  const executor=unique(promises,'manual optimization promise').arguments[0];
  if(executor.params.length!==1||executor.params[0].type!=='Identifier')throw Error('SP owned-task confirmation executor changed');
  ctx.replace(executor.params[0],'('+executor.params[0].name+',__dshOwnedReject)');
@@ -168,13 +168,13 @@ export function adaptSp129OwnedTask(ctx){
   // The published template nests CSS quotes inside a double-quoted HTML
   // style attribute. Encode only those inner quotes; DOM parsing restores the
   // exact CSS values instead of dropping everything after background-image.
-  const templates=[];walkSp129(dialog,node=>{if(node.type==='TemplateLiteral'&&node.quasis[0]?.value.cooked.includes('<div class="acu-optimization-dialog acu-dialog-classic" style="'))templates.push(node)});
+  const templates=[];walkSp(dialog,node=>{if(node.type==='TemplateLiteral'&&node.quasis[0]?.value.cooked.includes('<div class="acu-optimization-dialog acu-dialog-classic" style="'))templates.push(node)});
   const template=unique(templates,dialogName+' original modal template'),quasi=template.quasis[0],raw=ctx.text(quasi),start=raw.indexOf('style="')+7,end=raw.indexOf('">',start);
   if(start<7||end<start)throw Error('SP owned-task modal style boundary changed');
   const style=raw.slice(start,end);if(!style.includes('z-index: 100000')||!style.includes('background-image: url(')||!style.includes('font-family:'))throw Error('SP owned-task original modal CSS changed');
   ctx.replace(quasi,raw.slice(0,start)+style.replaceAll('"','&quot;')+raw.slice(end));
   ctx.insert(dialog.body.start+1,`const __dshOwnedOriginalDialog=__dshSpOwnedBridge.originalDialog({kind:${JSON.stringify(dialogName)},messageIndex:${index},...${payload}},${primary?'__dshOwnedReject':'undefined'});`)
-  const handlers=[];walkSp129(dialog,node=>{if(node.type==='CallExpression'&&node.callee.type==='MemberExpression'&&node.callee.property.name==='on'&&node.arguments[0]?.value==='click'&&node.arguments[1]?.type==='FunctionExpression')handlers.push(node)})
+  const handlers=[];walkSp(dialog,node=>{if(node.type==='CallExpression'&&node.callee.type==='MemberExpression'&&node.callee.property.name==='on'&&node.arguments[0]?.value==='click'&&node.arguments[1]?.type==='FunctionExpression')handlers.push(node)})
   if(handlers.length!==(primary?4:3))throw Error('SP owned-task original dialog handlers changed: '+dialogName)
   for(const handler of handlers){
    const selector=handler.callee.object.arguments?.[0]?.value,fn=handler.arguments[1]
@@ -186,7 +186,7 @@ export function adaptSp129OwnedTask(ctx){
   }
  }
  const chatId=ctx.symbolFromSetter('_set_currentChatFileIdentifier_ACU'),settings=ctx.symbolFromSetter('_set_settings_ACU');
- const bumps=[];walkSp129(named('cancelPendingContentOptimizationEvent_ACU'),n=>{if(n.type==='UpdateExpression'&&n.operator==='++'&&n.argument.type==='Identifier')bumps.push(n.argument.name)});
+ const bumps=[];walkSp(named('cancelPendingContentOptimizationEvent_ACU'),n=>{if(n.type==='UpdateExpression'&&n.operator==='++'&&n.argument.type==='Identifier')bumps.push(n.argument.name)});
  const generation=unique(bumps,'content optimization generation');
  ctx.insert(hostStatement.end,`;const __dshSpOwnedBridge=(${createSpOwnedTaskBridge.toString()})({host:${ctx.hostName},identity:()=>{if(typeof ${ctx.hostName}.__dshSpOwnedTaskIdentity!=='function')throw Error('SP canonical owned-task identity unavailable');return ${ctx.hostName}.__dshSpOwnedTaskIdentity({chatId:String(${chatId}||''),isolationKey:String(getCurrentIsolationKey_ACU()??'')})},message:index=>{const row=getChatArray_ACU()?.[index];return row?{index,messageId:row.message_id,isUser:!!row.is_user,content:String(row.mes||'')}:null},settings:()=>${settings}.contentOptimizationSettings||{},generation:()=>${generation},execute:index=>executeContentOptimization_ACU(index),flush:async recovery=>{await saveChatToHostStrict_ACU({__dshOwnedRecoveryCall:recovery?${ctx.hostName}.__dshSpOwnedSaveCall(recovery):undefined})}});`);
  ctx.atApi(`Object.defineProperty(${ctx.apiName},'__dshPrepareQueuedOwnedTask',{value:task=>__dshSpOwnedBridge.prepareQueued(task)});Object.defineProperty(${ctx.apiName},'__dshRetryOwnedTaskSave',{value:(taskId,recovery)=>__dshSpOwnedBridge.retrySave(taskId,recovery)});Object.defineProperty(${ctx.apiName},'__dshExecuteOwnedTask',{value:task=>__dshSpOwnedBridge.run(task)});Object.defineProperty(${ctx.apiName},'__dshOwnedTaskCommand',{value:command=>__dshSpOwnedBridge.command(command)});`);

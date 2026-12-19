@@ -8,8 +8,8 @@ function installTavernExtensionHost(win, options) {
   // about: URL is not that endpoint; expose the actual authenticated document
   // base as a read-only URL, without granting parent DOM or navigation access.
   const baseUrl=new URL(doc.baseURI),hostLocation=Object.freeze({href:baseUrl.href,origin:baseUrl.origin,protocol:baseUrl.protocol,host:baseUrl.host,hostname:baseUrl.hostname,port:baseUrl.port,pathname:baseUrl.pathname,search:baseUrl.search,hash:baseUrl.hash,toString:()=>baseUrl.href});
-  const nativeRequestLocation=input.id==='sp-database'&&['1.2.9','1.4.2','2.1.9'].includes(input.version);
-  if(nativeRequestLocation&&input.version==='2.1.9')win.__dshSpReadSettings=async()=>{
+  const nativeRequestLocation=input.id==='sp-database'&&input.version==='2.2.0';
+  if(nativeRequestLocation)win.__dshSpReadSettings=async()=>{
    const settings=await options.call('tavernHelperDatabaseTemplates',{operation:{kind:'read-settings-namespace'}});
    if(!settings?.extension_settings?.__userscripts)throw Error('SP 首写核对缺少服务器回执');
    return new win.Response(JSON.stringify({settings}),{headers:{'content-type':'application/json'}});
@@ -48,7 +48,14 @@ function installTavernExtensionHost(win, options) {
    finally{init.signal?.removeEventListener('abort',abort)}
   };
 
-  const bound=new Map();let host;host=new Proxy(win,{get(target,key){if(['window','self','parent','top'].includes(key))return host;if(key==='location'&&nativeRequestLocation)return hostLocation;const value=Reflect.get(target,key,target);if(typeof value==='function'&&!value.prototype){if(!bound.has(value))bound.set(value,value.bind(target));return bound.get(value)}return value},set(target,key,value){if(key==='location'&&nativeRequestLocation)throw Error('扩展不能导航宿主');return Reflect.set(target,key,value,target)}});win.__dshExtensionWindow=host;
+  // An opaque sandbox exposes IDBFactory but denies every open(). SP probes
+  // for its presence before enabling its optional local configuration cache.
+  const opaqueSp=nativeRequestLocation&&win.origin==='null';
+  const bound=new Map();let host;host=new Proxy(win,{get(target,key){
+   if(['window','self','parent','top'].includes(key))return host;
+   if(key==='location'&&nativeRequestLocation)return hostLocation;
+   if(key==='indexedDB'&&opaqueSp)return undefined;
+   const value=Reflect.get(target,key,target);if(typeof value==='function'&&!value.prototype){if(!bound.has(value))bound.set(value,value.bind(target));return bound.get(value)}return value},set(target,key,value){if(key==='location'&&nativeRequestLocation)throw Error('扩展不能导航宿主');return Reflect.set(target,key,value,target)}});win.__dshExtensionWindow=host;
   if(!doc.body)await new Promise(r=>doc.addEventListener('DOMContentLoaded',r,{once:true}));
   if(!win.__dshUiJQuery){await new Promise((resolve,reject)=>{const s=doc.createElement('script');s.src='/api/dsh-tavern/vendor/runtime-assets/jquery/jquery.min.js';s.onload=resolve;s.onerror=()=>reject(Error('扩展 jQuery 加载失败'));doc.head.appendChild(s)});win.__dshUiJQuery=win.jQuery.noConflict(true)}
   win.jQuery=win.$=win.__dshUiJQuery;

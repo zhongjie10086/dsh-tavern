@@ -112,17 +112,57 @@ export function createFullPromptTemplateExecutor({ rpc, launch = launchBackgroun
         const templateRpc = (method, args) => method === 'loadFullPromptTemplateWorldInfo' ? books.read(args.name) : rawRpc(method, args)
         plugin = await connectTemplateSession({ sessionId, rpc: templateRpc, services, settingsHtml, libraries: { yaml: YAML } })
         const renderedRows=[]
+        let formatRevision
+        // Template code can edit settings. Only share formatting when JSON captures
+        // the complete rules, without getters or other dynamic properties.
+        function staticRuleData(value) {
+          if (value === null || typeof value !== 'object') {
+            return value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)
+          }
+          const array = Array.isArray(value)
+          if (Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)) return false
+          const keys = Reflect.ownKeys(value)
+          if (array && keys.length !== value.length + 1) return false
+          return keys.every((key,index) => {
+            if (array && key === 'length') return true
+            if (array && key !== String(index)) return false
+            const field = Object.getOwnPropertyDescriptor(value,key)
+            return typeof key === 'string' && field.enumerable && 'value' in field && staticRuleData(field.value)
+          })
+        }
         function renderHistory() {
           const host=document.querySelector('#chat')
-          const rules=[...(window.__dshEnvironment?.regexScripts||[]),...(plugin.context.extension_settings.regex||[])]
-          const formatRevision=JSON.stringify(rules)
-          const depthSensitive=rules.some(rule=>[rule.minDepth,rule.maxDepth].some(value=>value!==null&&value!==undefined&&value!==''&&Number.isFinite(Number(value))))
+          const env=window.__dshEnvironment||{}, settings=plugin.context.extension_settings
+          const scripts=env.regexScripts||[], globalRules=settings.regex||[]
+          const rules=[...scripts,...globalRules]
+          const revision=JSON.stringify(rules)
+          const reusable=!Object.getOwnPropertyDescriptor(env,'regexScripts')?.get && !Object.getOwnPropertyDescriptor(settings,'regex')?.get &&
+            Array.isArray(scripts) && Array.isArray(globalRules) && staticRuleData(scripts) && staticRuleData(globalRules)
+          if (!reusable || revision!==formatRevision) renderedRows.length=0
+          formatRevision=reusable ? revision : undefined
+          // messageFormatting uses integer depth counted from zero. A rule can
+          // only change eligibility on entering its inclusive min or leaving its
+          // inclusive max. Include even inactive rules as conservative boundaries.
+          const boundaries=new Set()
+          for (const rule of rules) {
+            for (const key of ['minDepth','maxDepth']) {
+              const value=rule[key]
+              const number=Number(value)
+              if (value === null || value === undefined || value === '' || !Number.isFinite(number)) continue
+              const start=key==='minDepth' ? Math.ceil(number) : Math.floor(number)+1
+              if (start>0) boundaries.add(start)
+            }
+          }
+          const starts=[...boundaries].sort((a,b)=>a-b)
+          let band=starts.length
           for (const [id,message] of plugin.context.chat.entries()) {
-            const signature=JSON.stringify([message.mes,message.name,message.is_system,message.is_user,depthSensitive?plugin.context.chat.length-id:0])
+            const depth=plugin.context.chat.length-id-1
+            while (band && depth<starts[band-1]) band--
             let cached=renderedRows[id]
-            if(!cached||cached.signature!==signature||cached.formatRevision!==formatRevision){
+            if(!cached||cached.band!==band||typeof message.mes!=='string'||cached.sourceText!==message.mes||
+              cached.name!==message.name||cached.system!==message.is_system||cached.user!==message.is_user){
               const normalized=document.createElement('template');normalized.innerHTML=services.messageFormatting(message.mes,message.name,message.is_system,message.is_user,id)
-              cached=renderedRows[id]={signature,formatRevision,html:normalized.innerHTML,sourceText:message.mes}
+              cached=renderedRows[id]={band,html:normalized.innerHTML,sourceText:message.mes,name:message.name,system:message.is_system,user:message.is_user}
             }
             let row=host.children[id]
             if(!row||row.getAttribute('mesid')!==String(id)||!row.querySelector('.mes_text')){const replacement=document.createElement('div');replacement.className='mes';replacement.setAttribute('mesid',id);const text=document.createElement('div');text.className='mes_text';replacement.append(text);if(row)row.replaceWith(replacement);else host.append(replacement);row=replacement}

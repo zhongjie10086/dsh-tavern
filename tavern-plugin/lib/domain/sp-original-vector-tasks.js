@@ -1,8 +1,8 @@
-import {sp129RootNodes} from './sp129-source.js';
+import {spRootNodes} from './sp-original-source.js';
 
 // Only the fixed flush-task store moves to the existing owned host storage.
 // Each write performs the original RMW inside the host JSON update lock.
-export function adaptSp129VectorTasks(ctx){
+export function adaptSpVectorTasks(ctx){
  const replacements={
  getSummaryVectorFlushTaskStrict_ACU:`async function getSummaryVectorFlushTaskStrict_ACU(t){const n=normalizeKeyPart_ACU(t);if(!n)throw new Error("读取交火向量 flush task 失败：scopeKey 为空");const rows=await __dshSpVectorTaskSnapshot_ACU();return Object.prototype.hasOwnProperty.call(rows,n)?cloneFlushTask_ACU(JSON.parse(rows[n])):null}`,
  upsertSummaryVectorFlushTask_ACU:`async function upsertSummaryVectorFlushTask_ACU(t){try{const n=normalizeKeyPart_ACU(t.scopeKey),o=normalizeKeyPart_ACU(t.chatKey);if(!n||!o)return null;return await __dshSpUpdateVectorTask_ACU({action:'upsert',scopeKey:n,task:{...t,scopeKey:n}})}catch{return null}}`,
@@ -11,7 +11,7 @@ export function adaptSp129VectorTasks(ctx){
  deleteSummaryVectorFlushTaskStrict_ACU:`async function deleteSummaryVectorFlushTaskStrict_ACU(t){const n=normalizeKeyPart_ACU(t);if(!n)throw new Error("删除交火向量 flush task 失败：scopeKey 为空");await __dshSpUpdateVectorTask_ACU({action:'delete',scopeKey:n});if(await getSummaryVectorFlushTaskStrict_ACU(n))throw new Error('删除交火向量 flush task 后校验失败：scope='+n)}`,
  invalidateSummaryVectorFlushTaskStrict_ACU:`async function invalidateSummaryVectorFlushTaskStrict_ACU(t){const n=normalizeKeyPart_ACU(t.scopeKey),o=normalizeKeyPart_ACU(t.chatKey),s=normalizeKeyPart_ACU(t.sourceTableKey);if(!n||!o||!s)throw new Error("持久化交火向量 flush 失效墓碑失败：scope 不完整");const g=await __dshSpUpdateVectorTask_ACU({action:'invalidate',scopeKey:n,task:{...t,scopeKey:n}}),u=await getSummaryVectorFlushTaskStrict_ACU(n);if(!u||"invalidated"!==u.status||u.generation!==g.generation)throw new Error('持久化交火向量 flush 失效墓碑后校验失败：scope='+n);return u}`,
  };
- const found=new Map();sp129RootNodes(ctx).forEach(node=>{if(['FunctionDeclaration','FunctionExpression'].includes(node.type)&&Object.hasOwn(replacements,node.id?.name)){const name=node.id.name;if(found.has(name))throw Error('SP flush task function ambiguous: '+name);found.set(name,node)}});
+ const found=new Map();spRootNodes(ctx).forEach(node=>{if(['FunctionDeclaration','FunctionExpression'].includes(node.type)&&Object.hasOwn(replacements,node.id?.name)){const name=node.id.name;if(found.has(name))throw Error('SP flush task function ambiguous: '+name);found.set(name,node)}});
  for(const[name,text]of Object.entries(replacements)){const node=found.get(name);if(!node||!ctx.text(node).includes('openDb_ACU$1'))throw Error('SP flush task storage boundary changed: '+name);ctx.replace(node,text)}
  ctx.insert(ctx.root.start+1,vectorTaskHelpers);
 }

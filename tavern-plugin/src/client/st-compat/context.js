@@ -79,22 +79,27 @@ function installTavernHelperFacade(options) {
 		return paths;
 	}
 	function settingsUsePatches(){return context().extensionSettingsProtocol===2&&window.crypto?.subtle&&window.TextEncoder;}
+	// Match the store's canonical setting hash. Most values already have
+	// identical JSON, so only sort keys after a byte-level mismatch.
+	function sameSetting(left,right){
+		return JSON.stringify(left)===JSON.stringify(right)||settingCanonical(left)===settingCanonical(right);
+	}
 	function settingsArePersisted(){
 		if(!settingsUsePatches())return settingCanonical(extensionSettings)===settingCanonical(savedExtensionSettings);
-		return settingPaths().every(path=>JSON.stringify(comparableSetting(settingAt(savedExtensionSettings,path),path))===JSON.stringify(comparableSetting(settingAt(extensionSettings,path),path)));
+		return settingPaths().every(path=>sameSetting(comparableSetting(settingAt(savedExtensionSettings,path),path),comparableSetting(settingAt(extensionSettings,path),path)));
 	}
 	async function saveSettingsPatch(retryCall = call){
 		const patches=[],submitted=new Map();
 		for(const path of settingPaths()){
 			const before=comparableSetting(settingAt(savedExtensionSettings,path),path),after=comparableSetting(settingAt(extensionSettings,path),path);
-			if(JSON.stringify(before)===JSON.stringify(after))continue;
+			if(sameSetting(before,after))continue;
 			const stable=copy(after),hash=Array.from(new Uint8Array(await window.crypto.subtle.digest('SHA-256',new window.TextEncoder().encode(settingCanonical(before))))).map(b=>b.toString(16).padStart(2,'0')).join('');
 			const item={path:path,expectedHash:hash,present:stable[0],...(stable[0]?{value:stable[1]}:{})};patches.push(item);submitted.set(JSON.stringify(path),stable);
 		}
 		if(!patches.length)return copy(savedExtensionSettings);
 		const result=await retryCall('saveTavernExtensionSettings',{settingsPatches:patches});
 		if(!result||!Array.isArray(result.settingsPatches)||result.settingsPatches.length!==patches.length)throw new Error('插件设置未保存');
-		for(const item of result.settingsPatches){const before=submitted.get(JSON.stringify(item.path));if(!before)throw new Error('插件设置回执不匹配');if(JSON.stringify(comparableSetting(settingAt(extensionSettings,item.path),item.path))===JSON.stringify(before))applySetting(extensionSettings,item);applySetting(savedExtensionSettings,item);}
+		for(const item of result.settingsPatches){const before=submitted.get(JSON.stringify(item.path));if(!before)throw new Error('插件设置回执不匹配');if(sameSetting(comparableSetting(settingAt(extensionSettings,item.path),item.path),before))applySetting(extensionSettings,item);applySetting(savedExtensionSettings,item);}
 		window.__dshOriginalDatabaseCatalogChanged?.();return copy(savedExtensionSettings);
 	}
 	// Keep plugin-held object references stable when acknowledging persisted settings.
@@ -166,7 +171,7 @@ function installTavernHelperFacade(options) {
 	}
 	// Both entry points reference the same functions; plugin wrappers stay visible to each other.
 	const helper = {};
-	const helperNames = ["triggerSlash","getIframeName","getMessageId","reloadIframe","errorCatched","formatAsDisplayedMessage","formatAsTavernRegexedString","isCharacterTavernRegexesEnabled","registerMacroLike","unregisterMacroLike","isPresetSystemPrompt","isPresetPlaceholderPrompt","isPresetNormalPrompt","getGlobalWorldbookNames","rebindGlobalWorldbooks","rebindCharWorldbooks","getChatWorldbookName","rebindChatWorldbook","getOrCreateChatWorldbook","createWorldbook","createOrReplaceWorldbook","deleteWorldbook","deleteLorebook","createLorebook","setCurrentCharLorebooks","getChatLorebook","setChatLorebook","getOrCreateChatLorebook","replaceLorebookEntries","updateLorebookEntriesWith","generate", "stopGenerationById", "stopAllGeneration", "getModelList", "getProxyPresetNames", "getScriptTrees", "replaceScriptTrees", "updateScriptTreesWith", "getAllEnabledScriptButtons", "generateRaw", "injectPrompts", "uninjectPrompts", "getScriptId", "getScriptName", "getScriptWorldbookName", "getScriptInfo", "replaceScriptInfo", "getScriptButtons", "replaceScriptButtons", "updateScriptButtonsWith", "appendInexistentScriptButtons", "getButtonEvent", "getCharData", "getCurrentCharacterName", "getCurrentMessageId", "getLastMessageId", "getChatMessages", "setChatMessages", "createChatMessages", "deleteChatMessages", "rotateChatMessages", "getVariables", "getAllVariables", "replaceVariables", "insertOrAssignVariables", "insertVariables", "updateVariablesWith", "deleteVariable", "getTavernRegexes", "replaceTavernRegexes", "updateTavernRegexesWith", "importRawTavernRegex", "replaceWorldbook", "createWorldbookEntries", "deleteWorldbookEntries", "setLorebookEntries", "createLorebookEntries", "deleteLorebookEntries", "getLorebooks", "getWorldbookNames", "getCharWorldbookNames", "getWorldbook", "getLorebookEntries", "getCharLorebooks", "getCurrentCharPrimaryLorebook", "getLorebookSettings", "setLorebookSettings", "updateWorldbookWith", "getTavernHelperVersion", "substitudeMacros"];
+	const helperNames = ["triggerSlash","getIframeName","getMessageId","reloadIframe","errorCatched","formatAsDisplayedMessage","formatAsTavernRegexedString","isCharacterTavernRegexesEnabled","registerMacroLike","unregisterMacroLike","isPresetSystemPrompt","isPresetPlaceholderPrompt","isPresetNormalPrompt","getGlobalWorldbookNames","rebindGlobalWorldbooks","rebindCharWorldbooks","getChatWorldbookName","rebindChatWorldbook","getOrCreateChatWorldbook","createWorldbook","createOrReplaceWorldbook","deleteWorldbook","deleteLorebook","createLorebook","setCurrentCharLorebooks","getChatLorebook","setChatLorebook","getOrCreateChatLorebook","replaceLorebookEntries","updateLorebookEntriesWith","generate", "stopGenerationById", "stopAllGeneration", "getModelList", "getProxyPresetNames", "getScriptTrees", "replaceScriptTrees", "updateScriptTreesWith", "getAllEnabledScriptButtons", "generateRaw", "injectPrompts", "uninjectPrompts", "getScriptId", "getScriptName", "getScriptWorldbookName", "getScriptInfo", "replaceScriptInfo", "getScriptButtons", "replaceScriptButtons", "updateScriptButtonsWith", "appendInexistentScriptButtons", "getButtonEvent", "getCharData", "getCurrentCharacterName", "getCurrentMessageId", "getLastMessageId", "getChatMessages", "setChatMessages", "createChatMessages", "deleteChatMessages", "rotateChatMessages", "getVariables", "getAllVariables", "replaceVariables", "insertOrAssignVariables", "insertVariables", "updateVariablesWith", "deleteVariable", "getTavernRegexes", "replaceTavernRegexes", "updateTavernRegexesWith", "importRawTavernRegex", "replaceWorldbook", "createWorldbookEntries", "deleteWorldbookEntries", "setLorebookEntries", "createLorebookEntries", "deleteLorebookEntries", "getLorebooks", "getWorldbookNames", "getCharWorldbookNames", "getWorldbook", "getLorebookEntries", "getCharLorebooks", "getCurrentCharPrimaryLorebook", "getLorebookSettings", "setLorebookSettings", "updateWorldbookWith", "getTavernHelperVersion", "getFrontendVersion", "substitudeMacros"];
 		helperNames.push('getTavernVersion','placeholder_prompt_default_order','builtin_prompt_default_order','getCurrentCharacterId','getTavernFile','uploadTavernFile','deleteTavernFile');
 	helperNames.push('isInstalledExtension','retrieveDisplayedMessage','getPreset','getPresetNames','getLoadedPresetName','replacePreset','updatePresetWith','createOrReplacePreset','loadPreset');
 	helperNames.push('getAudioList','getAudioSettings','getCurrentAudio','playAudio','pauseAudio','replaceAudioList','appendAudioList','setAudioSettings');
@@ -282,9 +287,14 @@ function installTavernHelperFacade(options) {
 		loadWorldInfo: async function (name) {
 			const result = nativeBooks ? await nativeBooks.read(name) : await call("loadTavernWorldInfo", { name: name });
 			const document = copy(result.worldInfo);
-			nativeWorldInfoSnapshots.set(document, copy(document));
-                    for(const [uid,entry] of Object.entries(document.entries||{}))if(entry&&typeof entry==='object')nativeWorldInfoEntrySnapshots.set(entry,{name:String(name||'current'),uid,value:copy(entry)});
-			nativeWorldInfoByName.set(String(name || "current"), copy(document));
+			// The transfer returns a private JSON copy even on a version hit.
+			// All three indexes can share it because saves clone before merging.
+			const baseline = nativeBooks ? result.worldInfo : copy(document);
+			nativeWorldInfoSnapshots.set(document, baseline);
+			for (const [uid, entry] of Object.entries(document.entries || {})) {
+				if (entry && typeof entry === "object") nativeWorldInfoEntrySnapshots.set(entry, { name: String(name || "current"), uid, value: baseline.entries[uid] });
+			}
+			nativeWorldInfoByName.set(String(name || "current"), baseline);
 			return document;
 		},
 		saveWorldInfo: async function (name, document) {

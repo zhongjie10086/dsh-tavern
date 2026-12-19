@@ -763,7 +763,8 @@
                 }; }
             });
 			// Emulated API family (see the partial compatibility contract in user-extensions.md).
-            window.getTavernHelperVersion = () => '4.12.2';
+            window.getTavernHelperVersion = () => '4.13.1';
+            window.getFrontendVersion = window.getTavernHelperVersion;
             window.getTavernVersion = () => '1.19.0';
             window.placeholder_prompt_default_order = Object.freeze(['world_info_before','persona_description','char_description','char_personality','scenario','world_info_after','dialogue_examples','chat_history','user_input']);
             window.builtin_prompt_default_order = window.placeholder_prompt_default_order;

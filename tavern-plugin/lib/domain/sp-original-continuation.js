@@ -1,13 +1,13 @@
-import {walkSp129} from './sp129-source.js';
+import {walkSp} from './sp-original-source.js';
 
 // The original UI pauses/clears pending before stopping the host. Its STOPPED
 // listener can consequently retain a STARTED claim for the previous attempt.
 // A new ordinary STARTED event may replace only that obsolete attempt claim.
-export function adaptSp129Continuation(ctx){
+export function adaptSpContinuation(ctx){
  // A first logical module write has no prior frame. The original table-data
  // fingerprint cannot hash undefined; preserve both existence and value CAS.
  const storage=ctx.function('createZeroLayerContinuationAgentStorage_ACU'),frameGuards=[];
- walkSp129(storage,node=>{
+ walkSp(storage,node=>{
   if(node.type==='BinaryExpression'&&node.operator==='!=='&&node.left?.type==='CallExpression'&&
     node.right?.callee?.name===node.left.callee.name&&node.left.arguments[0]?.property?.name==='previous'&&
     node.right.arguments[0]?.object?.property?.property?.name==='index')frameGuards.push(node)
@@ -20,7 +20,7 @@ export function adaptSp129Continuation(ctx){
  if(classes.length!==1)throw Error('SP continuation bridge class changed');
  const method=classes[0].body.body.filter(node=>node.key.name==='onGenerationStarted');
  if(method.length!==1)throw Error('SP continuation started method changed');
- const guards=[];walkSp129(method[0].value,node=>{if(node.type==='IfStatement'&&ctx.text(node.test)==='this.startedByChat.has(s)'&&ctx.text(node.consequent)==='return ignored("sequence_conflict");')guards.push(node)});
+ const guards=[];walkSp(method[0].value,node=>{if(node.type==='IfStatement'&&ctx.text(node.test)==='this.startedByChat.has(s)'&&ctx.text(node.consequent)==='return ignored("sequence_conflict");')guards.push(node)});
  if(guards.length!==1)throw Error('SP continuation sequence claim guard changed');
  ctx.replace(guards[0],`if(this.startedByChat.has(s)){
   const prior=this.startedByChat.get(s),pending=i.readPendingHostTurn()?.pending;

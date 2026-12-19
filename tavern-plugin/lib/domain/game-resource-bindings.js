@@ -7,6 +7,7 @@ const signature=chat=>JSON.stringify([chat.worldbookState?.revision,chat.opening
 /** Refresh only at idle/view or the start of a foreground request, never mid-flight. */
 export function createGameResourceBindings({chats,presets,identities,resolveScripts,migrateChat=async()=>false,isBusy=()=>false,mapControls=remapGamePresetControls,onChange=()=>{}}){
  const tails=new Map()
+ const readPresetMetadata=path=>typeof presets.readMetadata==='function'?presets.readMetadata(path):presets.read(path)
  function serialize(id,work){const previous=tails.get(id)||Promise.resolve(),job=previous.catch(()=>{}).then(work);tails.set(id,job);return job.finally(()=>{if(tails.get(id)===job)tails.delete(id)})}
  async function resolve(chat){
   const modes=gameResourceModes(chat),binding=copy(chat.resourceBindings||{version:1,scripts:modes.scripts}),next={...chat},warnings=[]
@@ -16,12 +17,12 @@ export function createGameResourceBindings({chats,presets,identities,resolveScri
   if(path&&!binding.preset?.id){const identity=await identities.claim(path);binding.preset={...binding.preset,id:identity.id,path,mode:modes.preset}}
   if(binding.preset?.id){const identity=await identities.resolve(binding.preset.id);if(identity&&!identity.deleted)path=identity.path;else warnings.push('绑定的共享预设已删除，当前局保留最后可用版本。')}
   if(path&&modes.preset==='follow'&&!warnings.length){
-   let preset;try{preset=await presets.read(path)}catch{preset=null}
+   let preset;try{preset=await readPresetMetadata(path)}catch{preset=null}
    if(!preset?.valid||!preset.recognized)warnings.push('共享预设不存在或不可读，当前局保留最后可用版本。')
    else if(binding.preset?.revision!==preset.revision){
     const value=await presets.runtime.fullSnapshot(path,{omitScriptLibraryDecoration:!!next.tavernScriptTrees})
     // A concurrent resource edit must not publish an incoherent snapshot.
-    if((await presets.read(path))?.revision!==preset.revision)throw Error('预设正在更新，请稍后重试')
+    if((await readPresetMetadata(path))?.revision!==preset.revision)throw Error('预设正在更新，请稍后重试')
     next.runtimePresetSnapshot=value;next.runtimePresetPath=path;presetChanged=true
     binding.preset={...binding.preset,path,revision:preset.revision,mode:'follow'}
    }
@@ -53,9 +54,10 @@ export function createGameResourceBindings({chats,presets,identities,resolveScri
   delete next.resolvedRuntimePreset;delete next.preparedForegroundFrame
   return {changed:true,chat:next}
  }
- async function refresh(sessionId,{requestBoundary=false}={}){return serialize(sessionId,async()=>{
+ async function refresh(sessionId,{requestBoundary=false,onPlayable}={}){return serialize(sessionId,async()=>{
   for(let attempt=0;attempt<3;attempt++){
    const chat=await chats.forSession(sessionId);if(!chat||!['story','script'].includes(chat.mode||'story')||!requestBoundary&&isBusy(chat))return chat
+   if(attempt===0&&chat.sessionId===sessionId&&chat.cardPath)onPlayable?.(sessionId)
    const before=signature(chat),result=await resolve(chat);if(!result.changed)return chat
    let retried=false
    const saved=await chats.update(chat.id,current=>{

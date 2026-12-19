@@ -1,5 +1,5 @@
 import { projectTavernOriginalDocument, projectTavernHostScript, projectTavernRemoteImports } from './tavern-host-script-projection.js'
-import { inspectCardMvuDeclaration, selectMvuRuntime } from './mvu-runtime-selection.js'
+import { inspectCardMvuDeclaration, referencesMvuRepository, selectMvuRuntime } from './mvu-runtime-selection.js'
 
 // Only immutable executable text is shared. Each game still receives fresh
 // variables/buttons, and the owner ID is part of the remote-import identity.
@@ -33,17 +33,8 @@ function object(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-const mvuSourceChecks=new Map();let mvuSourceBytes=0
 export function isHostOwnedMvu(script) {
-  if(/^mvu$/i.test(str(script && script.name).trim()))return true
-  const content=str(script&&script.content)
-  if(mvuSourceChecks.has(content))return mvuSourceChecks.get(content).value
-  const value=/MagicalAstrogy\/MagVarUpdate/i.test(content),bytes=Buffer.byteLength(content)
-  if(bytes<=16*1024*1024){
-    while(mvuSourceChecks.size&&(mvuSourceChecks.size>=128||mvuSourceBytes+bytes>16*1024*1024)){const key=mvuSourceChecks.keys().next().value;mvuSourceBytes-=mvuSourceChecks.get(key).bytes;mvuSourceChecks.delete(key)}
-    mvuSourceChecks.set(content,{value,bytes});mvuSourceBytes+=bytes
-  }
-  return value
+  return /^mvu$/i.test(str(script && script.name).trim()) || referencesMvuRepository(str(script && script.content))
 }
 
 /** Select card-owned scripts that can run beside the Host-owned MVU core. */

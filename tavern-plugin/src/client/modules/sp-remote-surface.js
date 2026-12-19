@@ -1,7 +1,7 @@
 // Fixed SP owner surface: pixels and real browser input; no mirrored scripts.
 function createTavernSpRemoteSurface({window:win,document:doc,container,frame,sessionId,identity,command,retrySave,externalRecovery=false,onClose=()=>{},onNativeDialogPending=()=>{},report=()=>{}}){
  let disposed=false,opened=false,recovering=false,timer=null,polling=false,revision=0,viewport=null,tail=Promise.resolve(),composing=false,signature='',epoch=0,lastSize='',moving=false,clickCount=0,lastDown=0,lastPoint=null;
- let saveRecoveryRequired=false,recoverySnapshot=null;const toolbarButtons=[];
+ let saveRecoveryRequired=false,saveRecoveryMessage='',retrying=false,recoverySnapshot=null,cacheReconnected=false;const toolbarButtons=[];
  const notices=new Map(),urls=new Set(),downloads=new Map(),listeners=[];
  const panel=doc.createElement('section'),toolbar=doc.createElement('div'),image=doc.createElement('img'),keyboard=doc.createElement('textarea'),status=doc.createElement('div'),noticeBox=doc.createElement('div');
  panel.setAttribute('aria-label','SP 原插件界面');panel.hidden=true;panel.style.cssText='position:relative;width:100%;height:100%;overflow:auto;background:#24221f;color:#ddd';
@@ -55,7 +55,19 @@ function createTavernSpRemoteSurface({window:win,document:doc,container,frame,se
  }
  button('复制选中文字',copySelection);button('粘贴文字',async()=>{const text=await win.navigator.clipboard.readText();await input([{type:'insertText',text}])});
  button('关闭界面',close);button('刷新画面',()=>capture({manual:true}));
- if(typeof retrySave==='function')button('仅重试保存',async()=>{const result=await serial(()=>retrySave());if(result?.saved!==true)throw Error('SP 仅重试保存未获持久化确认');status.textContent='SP 保存已确认';return result});
+ function updateButtons(){
+  for(const button of toolbarButtons)button.disabled=button.textContent==='仅重试保存'?retrying:saveRecoveryRequired&&button.textContent!=='关闭界面';
+ }
+ if(typeof retrySave==='function')button('仅重试保存',async()=>{
+  if(retrying)return;
+  retrying=true;updateButtons();
+  try{
+   const result=await serial(()=>retrySave());
+   if(result?.cacheAvailable===true)return result;
+   if(result?.saved!==true)throw Error('SP 仅重试保存未获持久化确认');
+   status.textContent=saveRecoveryRequired?'SP 保存已确认，正在重新连接原实例':'SP 保存已确认';return result;
+  }finally{retrying=false;updateButtons()}
+ });
  async function filesToJson(files){const rows=[];for(const file of files){const data=await new Promise((resolve,reject)=>{const reader=new win.FileReader();reader.onerror=()=>reject(reader.error||Error('文件读取失败'));reader.onload=()=>resolve(String(reader.result).split(',')[1]||'');reader.readAsDataURL(file)});rows.push({name:file.name,mimeType:file.type||'application/octet-stream',data})}return rows}
  async function download(notice){let progress=downloads.get(notice.id);if(!progress){progress={offset:0,done:false,name:notice.name||'SP-export',mimeType:'application/octet-stream',parts:[]};downloads.set(notice.id,progress)}
   while(!progress.done){const result=await rpc({operation:'download',id:notice.id,offset:progress.offset});if(typeof result?.data!=='string'||!Number.isSafeInteger(result.offset)||result.offset<progress.offset||!result.done&&result.offset===progress.offset)throw Error('SP 下载分块回执无效');const text=win.atob(result.data),bytes=new Uint8Array(text.length);for(let i=0;i<text.length;i++)bytes[i]=text.charCodeAt(i);if(result.offset!==progress.offset+bytes.length)throw Error('SP 下载分块位置不一致');progress.parts.push(bytes);progress.offset=result.offset;progress.done=result.done===true;progress.name=result.name||progress.name;progress.mimeType=result.mimeType||progress.mimeType}
@@ -94,11 +106,24 @@ function createTavernSpRemoteSurface({window:win,document:doc,container,frame,se
   try{apply(await rpc({operation:recovering?'recover':'capture'}))}catch(error){fail(error)}finally{polling=false;schedule()}}
  function schedule(){if(timer!==null)win.clearTimeout(timer);timer=null;if(!disposed&&opened&&visible()&&!(recovering&&externalRecovery))timer=win.setTimeout(()=>{timer=null;void capture()},400)}
  async function resize(){if(!opened||disposed||recovering)return;const box=panel.getBoundingClientRect(),width=Math.max(240,Math.min(4096,Math.round(box.width||940))),height=Math.max(160,Math.min(4096,Math.round(box.height||700)));const size=width+'x'+height;if(size===lastSize)return;apply(await serial(()=>rpc({operation:'resize',width,height})));lastSize=size}
- async function open({recover=false}={}){if(disposed)throw Error('SP 界面已退出');recovering=recover;opened=true;panel.hidden=false;if(frame)frame.hidden=true;status.textContent=saveRecoveryRequired?'SP 保存失败，原实例保留；请仅重试保存':recover?'正在恢复原 SP 确认，初始化尚未完成':'正在连接原 SP 界面';schedule();
+ async function open({recover=false}={}){if(disposed)throw Error('SP 界面已退出');recovering=recover;opened=true;panel.hidden=false;if(frame)frame.hidden=true;status.textContent=saveRecoveryRequired?saveRecoveryMessage:recover?'正在恢复原 SP 确认，初始化尚未完成':'正在连接原 SP 界面';schedule();
   if(recover&&externalRecovery){if(recoverySnapshot)apply(recoverySnapshot);return}
-  try{const result=await serial(()=>rpc({operation:recover?'recover':'open'}));apply(result);if(!recover&&!result.notices?.some(item=>item.kind==='dialog')){await resize();status.textContent='';keyboard.focus({preventScroll:true})}schedule()}catch(error){fail(error);throw error}}
+  try{const result=await serial(()=>rpc({operation:recover?'recover':'open'}));apply(result);if(!recover&&!result.notices?.some(item=>item.kind==='dialog')){await resize();status.textContent=cacheReconnected?'SP 已重新连接，缓存可用':'';cacheReconnected=false;keyboard.focus({preventScroll:true})}schedule()}catch(error){fail(error);throw error}}
  async function close({notify=true}={}){opened=false;panel.hidden=true;if(timer!==null)win.clearTimeout(timer);timer=null;try{const result=await rpc({operation:'close'});if(result?.detached!==true)throw Error('SP 原界面关闭未获确认')}finally{if(notify)onClose()}}
  listen(doc,'visibilitychange',()=>{if(doc.visibilityState==='hidden'){if(timer!==null)win.clearTimeout(timer);timer=null}else if(opened)void capture()});
  const observer=win.ResizeObserver?new win.ResizeObserver(()=>{if(opened)void resize().catch(fail)}):null;observer?.observe(container);
- return {observeRecovery(result){if(disposed)return;recoverySnapshot=result;if(opened&&recovering)apply(result)},sync(state){if(state?.recoveryError)fail(Error(state.recoveryError));if(state?.ready===true)recovering=false;if(state?.recoveryRequired!==undefined||state?.ready===true)saveRecoveryRequired=state?.recoveryRequired===true;for(const button of toolbarButtons)button.disabled=saveRecoveryRequired&&!['仅重试保存','关闭界面'].includes(button.textContent);if(saveRecoveryRequired)status.textContent=String(state.error||'SP 保存失败，原实例保留；请仅重试保存');const next=current();if(signature&&signature!==next){epoch++;opened=false;panel.hidden=true;if(timer!==null)win.clearTimeout(timer);timer=null;notices.clear();onNativeDialogPending(false);downloads.clear();recoverySnapshot=null;revision=0;viewport=null}signature=next;if(opened)schedule()},open,close,dispose({close=true}={}){if(disposed)return;if(close)try{Promise.resolve(command({kind:'ui',command:{operation:'close'}})).catch(error=>report(error))}catch(error){report(error)}disposed=true;onNativeDialogPending(false);epoch++;opened=false;if(timer!==null)win.clearTimeout(timer);if(moveFrame!==null)win.cancelAnimationFrame(moveFrame);observer?.disconnect();for(const remove of listeners)remove();for(const url of urls)win.URL.revokeObjectURL(url);downloads.clear();panel.remove()}};
+ return {observeRecovery(result){if(disposed)return;recoverySnapshot=result;if(opened&&recovering)apply(result)},sync(state){
+  if(state?.recoveryError)fail(Error(state.recoveryError));
+  if(state?.ready===true)recovering=false;
+  if(state?.recoveryRequired!==undefined||state?.ready===true){
+   if(state?.recoveryRequired===true)cacheReconnected=false;
+   else if(state?.ready===true&&state.cacheReconnected===true)cacheReconnected=true;
+   saveRecoveryRequired=state?.recoveryRequired===true;
+   if(saveRecoveryRequired){
+    recovering=true;
+    status.textContent=saveRecoveryMessage=String(state.error||'SP 保存失败，原实例保留；请仅重试保存');
+   }else if(saveRecoveryMessage){saveRecoveryMessage='';status.textContent=''}
+   updateButtons();
+  }
+  const next=current();if(signature&&signature!==next){epoch++;opened=false;panel.hidden=true;if(timer!==null)win.clearTimeout(timer);timer=null;notices.clear();onNativeDialogPending(false);downloads.clear();recoverySnapshot=null;revision=0;viewport=null}signature=next;if(opened)schedule()},open,close,dispose({close=true}={}){if(disposed)return;if(close)try{Promise.resolve(command({kind:'ui',command:{operation:'close'}})).catch(error=>report(error))}catch(error){report(error)}disposed=true;onNativeDialogPending(false);epoch++;opened=false;if(timer!==null)win.clearTimeout(timer);if(moveFrame!==null)win.cancelAnimationFrame(moveFrame);observer?.disconnect();for(const remove of listeners)remove();for(const url of urls)win.URL.revokeObjectURL(url);downloads.clear();panel.remove()}};
 }

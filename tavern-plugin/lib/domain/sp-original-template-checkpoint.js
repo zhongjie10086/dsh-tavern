@@ -1,14 +1,29 @@
-import {walkSp129} from './sp129-source.js'
+import {walkSp} from './sp-original-source.js'
 
 // The upstream hard-delete writer creates a second full root. Reuse its
 // covered-checkpoint downgrade only after strict replay proves every retained
 // assistant boundary unchanged. Keep the original transaction's rollback/save.
-export function adaptSp129TemplateCheckpoint(ctx) {
- if(ctx.since142)adaptInitialSeedNotification(ctx)
+export function adaptSpTemplateCheckpoint(ctx) {
+ adaptInitialSeedNotification(ctx)
  const fn=ctx.function('commitCurrentFloorTemplateChanges_ACU'),matches=[]
- walkSp129(fn,node=>{if(node.type==='LogicalExpression'&&node.left.type==='Identifier'&&node.right.type==='AssignmentExpression'&&node.right.right.type==='CallExpression'&&node.right.right.callee.name==='beginMaterialCheckpointSync_ACU')matches.push(node)})
- if(matches.length!==1||ctx.text(matches[0])!=='N&&(F=beginMaterialCheckpointSync_ACU(C,m.index))')throw Error('SP 1.2.9 hard-delete checkpoint boundary changed')
- ctx.replace(matches[0],'(N&&B&&B.index<m.index&&await __dshConvergeHardDeleteCheckpoint_ACU(C,g,B.index,m.index),'+'assertTemplateCommitChatContext_ACU(C,t),'+ctx.text(matches[0])+')')
+ walkSp(fn,node=>{if(node.type==='LogicalExpression'&&node.left.type==='Identifier'&&node.right.type==='AssignmentExpression'&&node.right.right.type==='CallExpression'&&node.right.right.callee.name==='beginMaterialCheckpointSync_ACU')matches.push(node)})
+ if(matches.length!==1||ctx.text(matches[0])!=='N&&(F=beginMaterialCheckpointSync_ACU(C,m.index))')throw Error('SP hard-delete checkpoint boundary changed')
+ // The existing full root and the target message's isolated data are
+ // distinct objects. Resolve the root in the enclosing commit block.
+ const sync=matches[0],roots=[]
+ walkSp(fn,node=>{
+  if(node.start>sync.start||node.end<sync.end)return false
+  if(node.type!=='BlockStatement')return
+  for(const stmt of node.body){
+   if(stmt.start>=sync.start)break
+   if(stmt.type!=='VariableDeclaration'||stmt.kind!=='const')continue
+   for(const binding of stmt.declarations)
+    if(binding.id.type==='Identifier'&&binding.init&&ctx.text(binding.init)==='"existing_full_checkpoint"===E.kind?E.checkpoint:null')roots.push(binding.id.name)
+  }
+ })
+ if(roots.length!==1)throw Error('SP hard-delete existing checkpoint binding changed')
+ const [root]=roots
+ ctx.replace(sync,`(N&&${root}&&${root}.index<m.index&&await __dshConvergeHardDeleteCheckpoint_ACU(C,g,${root}.index,m.index),assertTemplateCommitChatContext_ACU(C,t),${ctx.text(sync)})`)
  ctx.insert(ctx.root.start+1,hardDeleteCheckpointProof)
 }
 
@@ -16,13 +31,13 @@ export function adaptSp129TemplateCheckpoint(ctx) {
 // the header-only view. SQLite may replace the export during its subsequent reload.
 function adaptInitialSeedNotification(ctx) {
  const hooks=ctx.rootNodes.filter(node=>node.type==='FunctionDeclaration'&&node.id?.name==='ensureInitialSeedCheckpointBeforeGeneration_ACU')
- if(hooks.length!==1)throw Error('SP 1.4.2 首楼初始化入口不唯一')
+ if(hooks.length!==1)throw Error('SP 首楼初始化入口不唯一')
  const block=hooks[0].body.body[0]?.block
  const [write,ret]=block?.body.slice(-2)||[]
  const result=write?.declarations?.[0]
- if(result?.init?.argument?.callee?.name!=='ensureInitialSeedCheckpoint_ACU'||result.id.type!=='Identifier'||ret?.type!=='ReturnStatement')throw Error('SP 1.4.2 首楼初始化回执形态改变')
+ if(result?.init?.argument?.callee?.name!=='ensureInitialSeedCheckpoint_ACU'||result.id.type!=='Identifier'||ret?.type!=='ReturnStatement')throw Error('SP 首楼初始化回执形态改变')
  const name=result.id.name
- if(ctx.text(ret.argument)!==name+'?.success&&isSqliteMode()&&await reloadStorageProvider(),'+name)throw Error('SP 1.4.2 首楼 provider 重载边界改变')
+ if(ctx.text(ret.argument)!==name+'?.success&&isSqliteMode()&&await reloadStorageProvider(),'+name)throw Error('SP 首楼 provider 重载边界改变')
  ctx.insert(write.start,'const __dshSeedChat=currentChatKey_ACU(),__dshSeedKey=getCurrentIsolationKey_ACU();')
  ctx.replace(ret,`if(${name}?.success){
    const loaded=!isSqliteMode()||(await reloadStorageProvider())?.ok===true;

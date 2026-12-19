@@ -34,11 +34,12 @@ export function createPresetLibrary({ resources: fileResources, state: profileDa
     }
     return row
   }
-  async function readPreset(presetPath) {
+  // The inspection belongs to the source cache. Only return copies to callers.
+  async function inspectedPreset(presetPath) {
     const normalized = await normalizePath(presetPath, 'preset')
     const row=await source(normalized),{text,document}=row
     if (text === undefined) return undefined
-    if(row.inspected)return structuredClone(row.inspected)
+    if(row.inspected)return row.inspected
     const inspected = inspectPreset(text, normalized)
     const conversion = previewPresetConversion(text, normalized)
     let compatibility = null
@@ -52,7 +53,17 @@ export function createPresetLibrary({ resources: fileResources, state: profileDa
       conversionStatus: conversion && conversion.status || 'unrecognized',
       conversionDiagnostics: conversion && conversion.diagnostics || []
     }, inspected)
-    return structuredClone(row.inspected)
+    return row.inspected
+  }
+  async function readPreset(presetPath) {
+    const preset = await inspectedPreset(presetPath)
+    return preset && structuredClone(preset)
+  }
+  async function readMetadata(presetPath) {
+    const preset = await inspectedPreset(presetPath)
+    if (!preset) return undefined
+    const { valid, recognized, revision } = preset
+    return { valid, recognized, revision }
   }
   async function readPresetDocument(presetPath) {
     const normalized = await normalizePath(presetPath, 'preset')
@@ -314,7 +325,7 @@ export function createPresetLibrary({ resources: fileResources, state: profileDa
     await migrateLegacyPresetPlans()
     await migrateActivePresetSelection()
   }
-  return Object.freeze({ read: readPreset, readDocument: readPresetDocument, detail, snapshotDocument, replaceDocument,
+  return Object.freeze({ read: readPreset, readMetadata, readDocument: readPresetDocument, detail, snapshotDocument, replaceDocument,
     catalog, nativeCatalog, select, import: importPreset, export: exportPreset, preview: previewPreset,
     updateEntry, updateRegex, moveEntry, migrate, migrateChat: migrateLegacyChatPreset,
     editor: presetEditor, runtime: runtimePresets, plans: bypassPlans })

@@ -12,24 +12,34 @@ const unsupported=()=>Object.assign(new Error('存档格式版本或必需执行
 const hash=text=>createHash('sha256').update(text).digest('hex')
 const own=(value,key)=>value!==null&&typeof value==='object'&&Object.hasOwn(value,key)
 function remember(key,row){
-  const bytes=Buffer.byteLength(row.text)*2+row.data.length*2,old=cache.get(key)
-  if(old){cacheBytes-=old.bytes;cache.delete(key)}
+  const old=cache.get(key)
+  if(old){
+    cache.delete(key)
+    if(old===row){cache.set(key,row);return}
+    cacheBytes-=old.bytes
+  }
+  const bytes=row.textBytes*2+row.data.length*2
   if(bytes>cacheLimit)return
   while(cache.size&&(cacheBytes+bytes>cacheLimit||cache.size>=256)){const first=cache.keys().next().value;cacheBytes-=cache.get(first).bytes;cache.delete(first)}
   cache.set(key,{...row,bytes});cacheBytes+=bytes
 }
 function fail(){return Object.assign(new Error('压缩存档内容校验失败；原文件已保留，请使用已验证备份恢复'),{code:'DSH_TAVERN_PACKED_JSON_INVALID'})}
 async function readChunk(row,useCache=true){
-  if(!row||!/^([a-f0-9]{64})$/.test(row.sha256)||!Number.isSafeInteger(row.bytes)||row.bytes<0||row.bytes>maximum||typeof row.data!=='string'||row.data.length>maximum*2||row.data.length%4||!(/^[A-Za-z0-9+/]*={0,2}$/).test(row.data))throw fail()
+  if(!row||!/^([a-f0-9]{64})$/.test(row.sha256)||!Number.isSafeInteger(row.bytes)||row.bytes<0||row.bytes>maximum||typeof row.data!=='string'||row.data.length>maximum*2||row.data.length%4)throw fail()
   const cached=useCache?cache.get(row.sha256):undefined
-  let text
-  if(cached?.data===row.data)text=cached.text
-  else{
-    try{text=(await decompress(Buffer.from(row.data,'base64'),{maxOutputLength:Math.max(1,row.bytes)})).toString('utf8')}catch{throw fail()}
-    if(hash(text)!==row.sha256)throw fail()
+  // Only an exact match reuses generated or validated base64 and the measured UTF-8 length.
+  if(cached?.data===row.data){
+    if(cached.textBytes!==row.bytes)throw fail()
+    remember(row.sha256,cached)
+    return cached.text
   }
-  if(Buffer.byteLength(text)!==row.bytes)throw fail()
-  if(useCache)remember(row.sha256,{text,data:row.data})
+  if(!(/^[A-Za-z0-9+/]*={0,2}$/).test(row.data))throw fail()
+  let text
+  try{text=(await decompress(Buffer.from(row.data,'base64'),{maxOutputLength:Math.max(1,row.bytes)})).toString('utf8')}catch{throw fail()}
+  if(hash(text)!==row.sha256)throw fail()
+  const textBytes=Buffer.byteLength(text)
+  if(textBytes!==row.bytes)throw fail()
+  if(useCache)remember(row.sha256,{text,data:row.data,textBytes})
   return text
 }
 
@@ -47,9 +57,10 @@ export async function encodePackedJson(value,{pretty=true,storageVersion=1,requi
       let index=indices.get(sha256)
       if(index===undefined){
         const cached=cache.get(sha256)
-        const data=cached?.text===input?cached.data:(await compress(input)).toString('base64')
+        const row=cached?.text===input?cached:{text:input,data:(await compress(input)).toString('base64'),textBytes:bytes}
+        const {data}=row
         if(data.length+128>=bytes)return input
-        remember(sha256,{text:input,data})
+        remember(sha256,row)
         index=chunks.length;chunks.push({sha256,bytes,data});indices.set(sha256,index)
       }
       references.push({path,index});return null
@@ -66,8 +77,8 @@ export async function encodePackedJson(value,{pretty=true,storageVersion=1,requi
   let body
   if(bytes>=minimum&&bytes<=maximum){
     const bodySha=hash(bodyText),cachedBody=cache.get(bodySha)
-    const compressed=cachedBody?.text===bodyText?cachedBody.data:(await compress(bodyText)).toString('base64')
-    if(compressed.length+128<bytes){remember(bodySha,{text:bodyText,data:compressed});body={sha256:bodySha,bytes,data:compressed}}
+    const row=cachedBody?.text===bodyText?cachedBody:{text:bodyText,data:(await compress(bodyText)).toString('base64'),textBytes:bytes}
+    if(row.data.length+128<bytes){remember(bodySha,row);body={sha256:bodySha,bytes,data:row.data}}
   }
   const expandedBytes=references.reduce((n,r)=>n+chunks[r.index].bytes,0)
   if(![1,2,3].includes(storageVersion))throw new Error('不支持的写入存储格式')

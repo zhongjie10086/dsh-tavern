@@ -1,9 +1,9 @@
-import {walkSp129} from './sp129-source.js';
+import {walkSp} from './sp-original-source.js';
 
 // A partial refill can remove the selected sheet from a full root that retains
 // other sheets. The original early return then leaves subsequent SQL rootless.
-export function adaptSp129ManualRefill(ctx){
- const found=[];walkSp129(ctx.function('orchestrateManualUpdate_ACU'),node=>{if(node.type==='FunctionExpression'&&node.id?.name==='establishManualRefillTemplateRoot_ACU')found.push(node)});
+export function adaptSpManualRefill(ctx){
+ const found=[];walkSp(ctx.function('orchestrateManualUpdate_ACU'),node=>{if(node.type==='FunctionExpression'&&node.id?.name==='establishManualRefillTemplateRoot_ACU')found.push(node)});
  if(found.length!==1)throw Error('SP manual refill template root contract changed');
  const fn=found[0],branch=fn.body.body.find(node=>node.type==='IfStatement'&&ctx.text(node.test).includes('.fullCheckpointIndices.length>0'));
  if(!branch||branch.consequent.type!=='ReturnStatement')throw Error('SP manual refill existing-root branch changed');

@@ -2290,7 +2290,27 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
          const scope=api=>typeof api?.__dshGetCurrentIsolationCode==='function'?api.__dshGetCurrentIsolationCode():undefined;
          const request=(data,isolationCode)=>({...(typeof isolationCode==='string'?{isolationCode}:{}),provider:'extension-sp-database',lifecycle:options.lifecycle,expectedRevision:revision,data});
          const status=(phase,error)=>{ready=phase==='ready';options.onStatus?.({phase,ready,error:error?.message||'',cacheOnly:!ready})};
-         async function publish(confirmed=false,recoveryCall=options.call,source='publish'){
+         // SP 2.2.0 passes its live table object. Keep the original queued export
+         // and payload. Only on refusal compare the notified snapshot with both
+         // the stamp at publication and the current live tables.
+         let callbackEpoch=0;
+         function captureCallback(live){
+          try{
+           if(closed||claim||!lastReceipt||!ready&&!stale?.proof||!options.cacheOwner?.()||!tableCount(live))return;
+           const api=options.getOriginalApi();
+           if(api&&typeof lastScope==='string'&&scope(api)===lastScope)return {live,data:structuredClone(live),epoch:callbackEpoch,scope:lastScope};
+          }catch(_){return} // An uncopyable callback cannot authorize a retry.
+         }
+         const receiptValid=result=>Number.isSafeInteger(result?.revision)&&Number.isSafeInteger(result.cacheRevision)&&typeof result.stamp==='string'&&result.stamp.length>0;
+         function confirmedData(proof){
+          try{
+           if(!proof||closed||claim||proof.epoch!==callbackEpoch||proof.revision!==revision||!receiptValid(lastReceipt)||lastReceipt.revision!==revision||
+            options.getOriginalApi()!==proof.api||!options.cacheOwner()||scope(proof.api)!==proof.scope||lastScope!==proof.scope)return;
+           const current=proof.api.exportTableAsJson();
+           if(stamp(current)===proof.stamp)return current;
+          }catch(_){return}
+         }
+         async function publish(confirmed=false,recoveryCall=options.call,source='publish',capture){
           const api=options.getOriginalApi();if(!api)throw new Error('SP 原包未就绪，当前仅可查看缓存。');
           // The real getter is synchronous. Its null-to-{} export can be superseded by
           // original hydration while `await` yields; retain the scope of that export.
@@ -2308,12 +2328,47 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
           const sent=Promise.resolve().then(()=>{
            const current=refreshEmpty(data);
            if(current!==data||(row.tables===0&&tableCount(current))){data=current;nextStamp=stamp(data);row.tables=tableCount(data)}
-           return recoveryCall('publishTavernSpAuthorityCache',{...request(data,isolationCode),confirmed:confirmed===true,...(claim?{claimId:claim}:{})});
+           const args={...request(data,isolationCode),confirmed:confirmed===true,...(claim?{claimId:claim}:{})};
+           // An earlier publication may have advanced the CAS while this callback waited.
+           if(capture){capture.eventId=options.captureOwner?.().eventId;capture.revision=args.expectedRevision}
+           return recoveryCall('publishTavernSpAuthorityCache',args);
           });
           publishing.add(sent);let result;
-          try{result=await sent}catch(error){note({...row,result:String(error?.message||error).slice(0,160)});if(error&&typeof error==='object')error.dshPublishedTables=row.tables;stale={confirmed:confirmed===true};throw error}finally{publishing.delete(sent)}
+          try{result=await sent}catch(error){
+           note({...row,result:String(error?.message||error).slice(0,160)});if(error&&typeof error==='object')error.dshPublishedTables=row.tables;
+           const proof=capture&&capture.live===data?{api,epoch:capture.epoch,scope:capture.scope,revision:capture.revision,stamp:stamp(capture.data),eventId:capture.eventId}:source==='flush'?stale?.proof:null;
+           stale={confirmed:confirmed===true,proof:confirmed===true&&proof?.stamp===nextStamp&&proof.scope===isolationCode&&confirmedData(proof)?proof:null};
+           throw error
+          }finally{publishing.delete(sent)}
           note({...row,result:'ok'});
           revision=result.revision;claim=null;lastStamp=nextStamp;lastScope=isolationCode;lastReceipt=result;stale=null;status('ready');return result;
+         }
+         async function retryCache(){
+          const proof=stale?.proof;
+          function validate(depth){
+           const data=confirmedData(proof);
+           if(!data||stale?.proof!==proof||!stale.confirmed||ready)throw Error('SP 缓存重试依据已失效，请核对原版表格。');
+           if(queued!==depth||publishing.size||!options.cacheIdle())throw Error('SP 原包仍有未完成的工作，请稍后重试。');
+           return data;
+          }
+          validate(0);
+          return queue(async()=>{
+           const data=validate(1);
+           // Dispatch synchronously after revalidation. No original work, settings
+           // flush, import or model request belongs to this operation.
+           const row={source:'retry',confirmed:true,tables:tableCount(data)};
+           let sent;
+           try{
+            sent=options.call('publishTavernSpAuthorityCache',{...request(data,proof.scope),confirmed:true});
+            publishing.add(sent);
+            const result=await sent;
+            if(!receiptValid(result)||result.revision!==revision+1||result.cacheRevision<=lastReceipt.cacheRevision)throw Error('SP 缓存保存回执无效。');
+            const current=confirmedData(proof)&&queued===1&&options.cacheIdle();
+            revision=result.revision;lastStamp=proof.stamp;lastScope=proof.scope;lastReceipt=result;stale=null;
+            if(!current)throw Error('SP 缓存已提交，但原包状态发生变化，请核对表格。');
+            note({...row,result:'ok'});status('ready');
+           }catch(error){note({...row,result:String(error?.message||error).slice(0,160)});status('unavailable',error);throw error}finally{publishing.delete(sent)}
+          });
          }
          // Event epilogue. `settle` (background instance or explicit drain) waits for the
          // whole queue; a visible page waits only for a publication already on the wire,
@@ -2325,14 +2380,33 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
          async function flush({settle=true,call}={}){
           if(settle)await tail;else await Promise.allSettled([...publishing]);
           if(!stale||claim||closed||(!settle&&queued))return;
-          const {confirmed}=stale;
-          await queue(async()=>{if(!stale)return;try{return await publish(confirmed,call,'flush')}catch(error){status('unavailable',error);throw error}});
+          await queue(async()=>{
+           if(!stale||claim)return;
+           const {confirmed,proof}=stale;
+           // A previous callback's cache write still gets its own acknowledgement.
+           // Don't book a second rejection against the next story event. Its actual
+           // writes (including any new callback), startup and releases keep ownership.
+           if(!settle&&!call&&confirmed&&typeof proof?.eventId==='string')call=(method,args)=>{
+            const eventId=options.captureOwner().eventId;
+            if(eventId&&eventId!==proof.eventId&&!eventId.startsWith('startup:')&&proof===stale?.proof&&
+             proof.stamp===stamp(args.data)&&proof.scope===args.isolationCode&&confirmedData(proof))return options.call(method,args,{eventId:''});
+            return options.call(method,args);
+           };
+           try{return await publish(confirmed,call,'flush')}catch(error){status('unavailable',error);throw error}
+          });
          }
          function persistenceState(detail=false){
           const checks={};let persisted=true;const check=(name,read)=>{if(!detail&&!persisted)return;const value=read();checks[name]=Boolean(value);persisted=Boolean(persisted&&value)};
           try{const api=options.getOriginalApi();check('apiPresent',()=>api);check('ready',()=>ready);check('open',()=>!closed);check('unclaimed',()=>!claim);check('fresh',()=>!stale);check('queueEmpty',()=>!queued);check('publishingEmpty',()=>!publishing.size);check('receiptPresent',()=>lastReceipt);check('stampMatches',()=>lastStamp===stamp(api.exportTableAsJson()));check('scopeMatches',()=>lastScope===scope(api));return detail?{persisted,checks,queued,publishing:publishing.size}:persisted}catch(_){return detail?{persisted:false,checks,probeFailed:true}:false}
          }
          return {
+          callback:(live,persisted)=>{
+           const capture=persisted?captureCallback(live):null;
+           return queue(async()=>{try{return await publish(persisted,undefined,'callback',capture)}catch(error){status('unavailable',error);throw error}});
+          },
+          invalidateCallback:()=>{callbackEpoch++;return Boolean(stale?.proof)},
+          cacheRetryAvailable:()=>Boolean(confirmedData(stale?.proof)),
+          retryCache,
           connect:()=>queue(async()=>{try{const api=options.getOriginalApi();if(!api)throw new Error('SP 原包未就绪，当前仅可查看缓存。');const state=await options.call('beginTavernSpAuthority',request(await api.exportTableAsJson(),scope(api)));revision=state.revision;status(state.phase);return state}catch(error){status('unavailable',error);throw error}}),
           choose:side=>queue(async()=>{try{const choice=await options.call('chooseTavernSpAuthority',{side,lifecycle:options.lifecycle,expectedRevision:revision});revision=choice.revision??revision;if(choice.alreadyChosen)return choice;claim=choice.claimId;status('claiming');await options.importOriginal(choice.importToOriginal);return await publish(false,options.call,'choose')}catch(error){status('unavailable',error);throw error}}),
           publish:(confirmed,recoveryCall,source,validate)=>queue(async()=>{try{validate?.();return await publish(confirmed,recoveryCall,source)}catch(error){status('unavailable',error);throw error}}),
@@ -2461,9 +2535,18 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
           state.hiddenColumnRepair={[deferred?'deferred':'dropped']:dropped.map(row=>row.key),left:left.map(row=>row.key),ms:Date.now()-started,...(failure?{error:failure}:{})};
           return dropped.length>0&&!failure&&!deferred;
          }
-         const lifecycle=Number(options.context().lifecycleRevision)||0;
+         const lifecycle=Number(options.context().lifecycleRevision)||0,chatId=options.context().chatId;
+         let hydrated=false;
+         const cacheOwner=()=>options.persistentOwner===true&&connected&&hydrated&&!internal&&!awaitingTables&&!hydration&&!hydrationFailure&&
+          win.__dshOriginalExtensionState===state&&!state.retired&&win.AutoCardUpdaterAPI===api&&options.context().chatId===chatId&&Number(options.context().lifecycleRevision)===lifecycle;
+         const cacheIdle=()=>api.__dshIsPersistenceIdle?.()===true&&win.__dshTavernIsPersisted?.()===true;
+         function postReady(names){
+          const ready=state.ready===true;
+          options.post?.({type:'dsh-tavern-original-database-ready',ready,names,...(!ready&&state.phase==='unavailable'&&bridge.cacheRetryAvailable()?{cacheRetryAvailable:true}:{})});
+         }
          const bridge=options.createAuthorityBridge({initialRevision:cached.database?.authority?.revision||0,lifecycle,getOriginalApi:()=>win.AutoCardUpdaterAPI===api?api:null,call:options.call,importOriginal,
-          onStatus:status=>{const ready=status.ready&&connected&&!hydration&&!hydrationFailure&&!state.retired&&win.AutoCardUpdaterAPI===api&&Number(options.context().lifecycleRevision)===lifecycle;Object.assign(state,status,{ready,cacheOnly:!ready});if(hydration)state.phase='hydrating';if(hydrationFailure){state.phase='unavailable';state.error=hydrationFailure.message}options.post?.({type:'dsh-tavern-original-database-ready',ready,names:api.getTemplatePresetNames?.()||[]});if(ready){delete state.error;delete state.notice;if(conflictPanel){conflictPanel.remove();conflictPanel=null}}},
+          cacheOwner,cacheIdle,captureOwner:options.captureOwner,
+          onStatus:status=>{const ready=status.ready&&connected&&!hydration&&!hydrationFailure&&!state.retired&&win.AutoCardUpdaterAPI===api&&Number(options.context().lifecycleRevision)===lifecycle;Object.assign(state,status,{ready,cacheOnly:!ready});if(hydration)state.phase='hydrating';if(hydrationFailure){state.phase='unavailable';state.error=hydrationFailure.message}postReady(api.getTemplatePresetNames?.()||[]);if(ready){delete state.error;delete state.notice;if(conflictPanel){conflictPanel.remove();conflictPanel=null}}},
           mutateOriginal:async operation=>{
            if(operation.kind==='mutate'){
             const original=structuredClone(api.exportTableAsJson()),originalScope=api.__dshGetCurrentIsolationCode?.()??null,prepared=await options.call('prepareTavernOriginalDatabaseMutation',{command:operation.command,expectedRevision:operation.expectedRevision,original});
@@ -2492,6 +2575,7 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
          // clears derived memory and emits persisted=true before its awaited hydration;
          // that empty callback is an intent, not an empty persisted checkpoint.
          win.__dshBeginOriginalDatabaseHydration=()=>{
+          hydrated=false;bridge.invalidateCallback();
           if(['choice','claiming'].includes(state.phase))return async error=>{if(error)bridge.unavailable(error)};
           if(!hydration)hydrationFailure=null;
           const work=hydration||(hydration={count:0,confirmed:false,error:null,epoch:++hydrationEpoch,scope:api.__dshGetCurrentIsolationCode?.(),lifecycle:Number(options.context().lifecycleRevision)});
@@ -2508,6 +2592,7 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
            // Re-export inside the ordinary queue and validate even an unchanged stamp:
            // hydration must not recover readiness by skipping the host lifecycle/CAS.
            await bridge.publish(work.confirmed,undefined,'hydration',validate);
+           hydrated=work.epoch===hydrationEpoch&&state.ready===true;
           };
          };
          // `awaitOriginalWork` is false only for an ordinary event on a visible page: the
@@ -2519,6 +2604,11 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
          }
          Object.defineProperty(win,'__dshOriginalDatabaseIsPersisted',{value:()=>originalPersistenceState()});
          Object.defineProperty(win,'__dshOriginalDatabasePersistenceDiagnostics',{value:()=>originalPersistenceState(true)});
+         if(options.persistentOwner===true)Object.defineProperty(win,'__dshRetryOriginalDatabaseCache',{value:async()=>{
+          await bridge.retryCache();
+          if(!cacheOwner()||!cacheIdle()||!originalPersistenceState())throw Error('SP 原版表格或缓存尚未确认保存。');
+          return {saved:true,cacheOnly:true};
+         }});
          const initial=await bridge.connect();connected=true;
          if(initial.phase==='choice'||initial.phase==='claiming'){
           conflictPanel=win.document.createElement('section');conflictPanel.setAttribute('role','alert');conflictPanel.style.cssText='position:fixed;inset:12px 12px auto;z-index:2147483647;background:Canvas;color:CanvasText;padding:16px;border:1px solid #b88';
@@ -2530,8 +2620,15 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
           catch(error){if(!awaitTablesAfter(error,'connect'))throw error}
          }
          win.__dshResolveDatabaseConflict=async side=>{await bridge.choose(side);if(await repairHiddenColumns())await bridge.publish(true,undefined,'resolve');return {resolved:true,reloadRequired:false}};
-         api.registerTableUpdateCallback((_data,meta)=>{if(internal)return;const persisted=meta?.persisted===true,skipped=state.retired?'retired':!connected?'not-connected':meta?.persisted===false?'not-persisted':['choice','claiming'].includes(state.phase)?state.phase:hydrationFailure?'hydration-failed':awaitingTables&&!persisted&&!hasTables(api.exportTableAsJson())?'awaiting-tables':'';if(skipped){bridge.note({source:'original-callback',persisted,skipped});return}if(hydration&&!hasTables(api.exportTableAsJson())){hydration.confirmed||=persisted;bridge.note({source:'original-callback',persisted,skipped:'owned-hydration'});return}return bridge.publish(persisted,undefined,'callback').catch(error=>{if(!awaitTablesAfter(error,'callback'))win.toastr?.error?.(error.message)})});
-         win.__dshOriginalDatabaseCatalogChanged=()=>{const names=api.getTemplatePresetNames?.()||[],signature=JSON.stringify(names);if(signature!==announced){announced=signature;options.post?.({type:'dsh-tavern-original-database-ready',ready:state.ready===true,names})}};
+         api.registerTableUpdateCallback((data,meta)=>{
+          if(internal)return;
+          const persisted=meta?.persisted===true,skipped=state.retired?'retired':!connected?'not-connected':meta?.persisted===false?'not-persisted':['choice','claiming'].includes(state.phase)?state.phase:hydrationFailure?'hydration-failed':awaitingTables&&!persisted&&!hasTables(api.exportTableAsJson())?'awaiting-tables':'';
+          if(bridge.invalidateCallback())postReady(api.getTemplatePresetNames?.()||[]);
+          if(skipped){bridge.note({source:'original-callback',persisted,skipped});return}
+          if(hydration&&!hasTables(api.exportTableAsJson())){hydration.confirmed||=persisted;bridge.note({source:'original-callback',persisted,skipped:'owned-hydration'});return}
+          return bridge.callback(data,persisted).catch(error=>{if(!awaitTablesAfter(error,'callback'))win.toastr?.error?.(error.message)});
+         });
+         win.__dshOriginalDatabaseCatalogChanged=()=>{const names=api.getTemplatePresetNames?.()||[],signature=JSON.stringify(names);if(signature!==announced){announced=signature;postReady(names)}};
          win.__dshOriginalDatabaseCommand=async operation=>{
           if(operation.kind==='list')return {success:true,names:api.getTemplatePresetNames?.()||[]};
           if(operation.kind==='zero-stop'){if(state.retired||win.AutoCardUpdaterAPI!==api||Number(options.context().lifecycleRevision)!==lifecycle)throw Error('零层实例已变化，停止已取消');api.stopZeroLayer();return {stopped:true}}
@@ -2599,8 +2696,8 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
           // about: URL is not that endpoint; expose the actual authenticated document
           // base as a read-only URL, without granting parent DOM or navigation access.
           const baseUrl=new URL(doc.baseURI),hostLocation=Object.freeze({href:baseUrl.href,origin:baseUrl.origin,protocol:baseUrl.protocol,host:baseUrl.host,hostname:baseUrl.hostname,port:baseUrl.port,pathname:baseUrl.pathname,search:baseUrl.search,hash:baseUrl.hash,toString:()=>baseUrl.href});
-          const nativeRequestLocation=input.id==='sp-database'&&['1.2.9','1.4.2','2.1.9'].includes(input.version);
-          if(nativeRequestLocation&&input.version==='2.1.9')win.__dshSpReadSettings=async()=>{
+          const nativeRequestLocation=input.id==='sp-database'&&input.version==='2.2.0';
+          if(nativeRequestLocation)win.__dshSpReadSettings=async()=>{
            const settings=await options.call('tavernHelperDatabaseTemplates',{operation:{kind:'read-settings-namespace'}});
            if(!settings?.extension_settings?.__userscripts)throw Error('SP 首写核对缺少服务器回执');
            return new win.Response(JSON.stringify({settings}),{headers:{'content-type':'application/json'}});
@@ -2639,7 +2736,14 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
            finally{init.signal?.removeEventListener('abort',abort)}
           };
 
-          const bound=new Map();let host;host=new Proxy(win,{get(target,key){if(['window','self','parent','top'].includes(key))return host;if(key==='location'&&nativeRequestLocation)return hostLocation;const value=Reflect.get(target,key,target);if(typeof value==='function'&&!value.prototype){if(!bound.has(value))bound.set(value,value.bind(target));return bound.get(value)}return value},set(target,key,value){if(key==='location'&&nativeRequestLocation)throw Error('扩展不能导航宿主');return Reflect.set(target,key,value,target)}});win.__dshExtensionWindow=host;
+          // An opaque sandbox exposes IDBFactory but denies every open(). SP probes
+          // for its presence before enabling its optional local configuration cache.
+          const opaqueSp=nativeRequestLocation&&win.origin==='null';
+          const bound=new Map();let host;host=new Proxy(win,{get(target,key){
+           if(['window','self','parent','top'].includes(key))return host;
+           if(key==='location'&&nativeRequestLocation)return hostLocation;
+           if(key==='indexedDB'&&opaqueSp)return undefined;
+           const value=Reflect.get(target,key,target);if(typeof value==='function'&&!value.prototype){if(!bound.has(value))bound.set(value,value.bind(target));return bound.get(value)}return value},set(target,key,value){if(key==='location'&&nativeRequestLocation)throw Error('扩展不能导航宿主');return Reflect.set(target,key,value,target)}});win.__dshExtensionWindow=host;
           if(!doc.body)await new Promise(r=>doc.addEventListener('DOMContentLoaded',r,{once:true}));
           if(!win.__dshUiJQuery){await new Promise((resolve,reject)=>{const s=doc.createElement('script');s.src='/api/dsh-tavern/vendor/runtime-assets/jquery/jquery.min.js';s.onload=resolve;s.onerror=()=>reject(Error('扩展 jQuery 加载失败'));doc.head.appendChild(s)});win.__dshUiJQuery=win.jQuery.noConflict(true)}
           win.jQuery=win.$=win.__dshUiJQuery;
@@ -3148,12 +3252,11 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
                 const header=doc.querySelector('#cocktail_drawer > .inline-drawer-toggle,#cocktail-plus-drawer > .inline-drawer-toggle');
                 if(header){header.tabIndex=0;header.setAttribute('role','button');header.setAttribute('aria-label',input.name)}
               }
-              // Choice 1.4.0 initializes chat_metadata.choice without requesting a save.
+              // Choice 2.3.0 initializes chat_metadata.choice without requesting a save.
               // ST's shared metadata can ride another extension's save; this isolated
               // realm must acknowledge its own initialization before becoming ready.
-              // The retained import predates base in the payload; only its verified
-              // commit may use that legacy shape, and an explicit base must still match.
-              if(owner==='github-888fb00e33c22f474d28924b'&&input.id===owner&&input.name==='Choice'&&input.version==='1.4.0'&&input.commit==='d0b472528beb8d70855965fe4778da44268c9ac4'&&(input.base===undefined||input.base==='https://raw.githubusercontent.com/Junwu-Git/choice/'+input.commit+'/'))await st.saveMetadata();
+              // Only this publisher build may request the implicit metadata commit.
+              if(owner==='github-888fb00e33c22f474d28924b'&&input.id===owner&&input.name==='Choice'&&input.version==='2.3.0'&&input.commit==='9b509114b2e76d2f79effe6fc52fed262ab220e6'&&input.base==='https://raw.githubusercontent.com/Junwu-Git/choice/'+input.commit+'/')await st.saveMetadata();
               if(!win.__dshOriginalExtensionState.retired)win.__dshOriginalExtensionState.ready=true;
             } catch(error) {dispose();win.__dshOriginalExtensionState.error=String(error.message||error);win.__dshOriginalExtensionState.phase='module-load';throw error;}
             // Keep module URLs alive for delayed import() and lazy UI code; the frame
@@ -3520,7 +3623,7 @@ function TavernScriptManager(props) {
       h('legend',null,'从 GitHub 安装浏览器扩展'),
       field('GitHub 仓库地址',repository,setRepository),field('分支或提交号（留空使用默认分支）',repositoryRef,setRepositoryRef),
       button('读取仓库并预览',()=>run(async()=>{if(draftDirty)throw Error('请先应用数据和按钮编辑');setImportPlan(await props.api('planTavernGithubImport',{repository,ref:repositoryRef,scope,existing:trees}));}),!repository.trim()),
-      h('p',null,'仅安装包含 manifest.json 的浏览器扩展。读取固定提交并检查模块兼容性；预览后保存，不自动更新。已验证 Choice 1.4.0。')),
+      h('p',null,'仅安装包含 manifest.json 的浏览器扩展。读取固定提交并检查模块兼容性；预览后保存，不自动更新。当前适配 Choice 2.3.0。')),
     h('fieldset', { className: 'dsh-migration-toolbar', disabled:busy || !!importPlan },
       h('label', { className: 'dsh-tavern-btn' }, '导入 JSON / JavaScript', h('input', { type: 'file', accept: '.json,.js,.mjs', 'aria-label': '导入脚本', disabled: busy, onChange: function (e) {
         const file = e.target.files[0]; e.target.value = ''; if (!file) return; if(draftDirty) {setError('请先应用数据和按钮编辑，或保存脚本库');return;}
@@ -6333,6 +6436,72 @@ function IzumiFloatingPanel(props){
 		    }
 		    return cached;
 		}
+		// Only used on the host's detached JSON.parse results. Never freeze the
+		// input view, script state, or arbitrary sender arguments.
+		function freezeScriptData(root) {
+		    const pending = [root];
+		    while (pending.length) {
+		        const value = pending.pop();
+		        for (const key of Object.keys(value)) {
+		            const child = value[key];
+		            if (child !== null && typeof child === "object") pending.push(child);
+		        }
+		        Object.freeze(value);
+		    }
+		}
+		const preparedScriptFields = new WeakMap();
+		function prepareScriptFields(context) {
+		    // Only these detached trees are shared unchanged by multiple projections.
+		    // Per-script subsets, audio, catalog and other live data stay on the normal path.
+		    for (const key of ["character", "worldbook", "regexScripts", "extensionSettings", "database"]) {
+		        const field = context[key];
+		        if (!Object.hasOwn(context, key) || !field || typeof field !== "object") continue;
+		        freezeScriptData(field);
+		        preparedScriptFields.set(field, null);
+		    }
+		}
+		function serializeScriptField(value) {
+		    const cached = preparedScriptFields.get(value);
+		    if (cached === undefined || "toJSON" in Object.prototype || "toJSON" in Array.prototype) return JSON.stringify(value);
+		    if (cached !== null) return cached;
+		    const json = JSON.stringify(value);
+		    preparedScriptFields.set(value, json);
+		    return json;
+		}
+		const preparedScriptHistories = new WeakMap();
+		function prepareScriptHistory(rows) {
+		    freezeScriptData(rows);
+		    preparedScriptHistories.set(rows, {});
+		}
+		function decorateScriptMessage(message, context) {
+		    message.is_user = message.role === "user";
+		    message.is_system = message.role === "system";
+		    if (!message.name) message.name = message.is_user ? context.playerName : context.characterName;
+		    message.mes = String(message.message || "");
+		}
+		function restoreLocalScriptHistory(json, context, previous) {
+		    const {chatId, branchId, lifecycleRevision, playerName, characterName} = context;
+		    if (previous && previous.chatId === chatId && previous.branchId === branchId &&
+		        previous.lifecycleRevision === lifecycleRevision && previous.playerName === playerName &&
+		        previous.characterName === characterName && previous.json === json) {
+		        context.messages = previous.rows;
+		        return previous;
+		    }
+		    const {messages: rows} = JSON.parse(json);
+		    // A late toJSON hook can also omit the field or return a non-array.
+		    if (rows === undefined) delete context.messages;
+		    else context.messages = rows;
+		    if (!Array.isArray(rows)) return null;
+		    for (const row of rows) decorateScriptMessage(row, context);
+		    prepareScriptHistory(rows);
+		    return {chatId, branchId, lifecycleRevision, playerName, characterName, json, rows};
+		}
+		function scriptHistoryEncoding(rows) {
+		    const history = preparedScriptHistories.get(rows);
+		    if (!history || "toJSON" in Object.prototype || "toJSON" in Array.prototype) return null;
+		    history.signatures ||= rows.map(row => JSON.stringify(row));
+		    return history;
+		}
 		// Only the private SP host passes rows from its pinned JSON history. Add ST
 		// fields on a new object. The frame document and update receiver keep their
 		// JSON copy boundary (including independent variables and swipes_data).
@@ -6354,14 +6523,28 @@ function IzumiFloatingPanel(props){
 		    let sequence = 0, fields = new Map(), messages = [], identity = "";
 		    function encode(context, force) {
 		        const nextIdentity = JSON.stringify([context.chatId, context.branchId, context.lifecycleRevision]);
-		        const values = new Map(), nextMessages = (context.messages || []).map(serializeContextMessage);
-		        for (const key of Object.keys(context)) if (key !== "messages" && !["__proto__", "constructor", "prototype"].includes(key)) values.set(key, JSON.stringify(context[key]));
+		        const history = scriptHistoryEncoding(context.messages);
+		        // Sibling documents are created synchronously before load. Only the
+		        // row signatures are needed once the first sender consumes this view.
+		        if (history) history.literal = null;
+		        const values = new Map(), nextMessages = history?.signatures || (context.messages || []).map(serializeContextMessage);
+		        for (const key of Object.keys(context)) if (key !== "messages" && !["__proto__", "constructor", "prototype"].includes(key)) values.set(key, serializeScriptField(context[key]));
 		        const snapshot = force || sequence === 0 || nextIdentity !== identity;
 		        const set = {}, remove = [], replace = [];
 		        if (!snapshot) {
 		            for (const [key, value] of values) if (fields.get(key) !== value) set[key] = context[key];
 		            for (const key of fields.keys()) if (!values.has(key)) remove.push(key);
-		            for (let i = 0; i < nextMessages.length; i++) if (messages[i] !== nextMessages[i]) replace.push([i, context.messages[i]]);
+		            if (messages !== nextMessages) {
+		                // All frames sharing these two host views have the same changed
+		                // row indices, even though their settings and sequences differ.
+		                let changed = history?.changes?.get(messages);
+		                if (!changed) {
+		                    changed = [];
+		                    for (let i = 0; i < nextMessages.length; i++) if (messages[i] !== nextMessages[i]) changed.push(i);
+		                    if (history) (history.changes ||= new WeakMap()).set(messages, changed);
+		                }
+		                for (const i of changed) replace.push([i, context.messages[i]]);
+		            }
 		            if (!Object.keys(set).length && !remove.length && !replace.length && messages.length === nextMessages.length) return null;
 		        }
 		        const update = snapshot ? { version: 1, kind: "snapshot", sequence: ++sequence, context }
@@ -8324,7 +8507,7 @@ function IzumiFloatingPanel(props){
         // Fixed SP owner surface: pixels and real browser input; no mirrored scripts.
         function createTavernSpRemoteSurface({window:win,document:doc,container,frame,sessionId,identity,command,retrySave,externalRecovery=false,onClose=()=>{},onNativeDialogPending=()=>{},report=()=>{}}){
          let disposed=false,opened=false,recovering=false,timer=null,polling=false,revision=0,viewport=null,tail=Promise.resolve(),composing=false,signature='',epoch=0,lastSize='',moving=false,clickCount=0,lastDown=0,lastPoint=null;
-         let saveRecoveryRequired=false,recoverySnapshot=null;const toolbarButtons=[];
+         let saveRecoveryRequired=false,saveRecoveryMessage='',retrying=false,recoverySnapshot=null,cacheReconnected=false;const toolbarButtons=[];
          const notices=new Map(),urls=new Set(),downloads=new Map(),listeners=[];
          const panel=doc.createElement('section'),toolbar=doc.createElement('div'),image=doc.createElement('img'),keyboard=doc.createElement('textarea'),status=doc.createElement('div'),noticeBox=doc.createElement('div');
          panel.setAttribute('aria-label','SP 原插件界面');panel.hidden=true;panel.style.cssText='position:relative;width:100%;height:100%;overflow:auto;background:#24221f;color:#ddd';
@@ -8378,7 +8561,19 @@ function IzumiFloatingPanel(props){
          }
          button('复制选中文字',copySelection);button('粘贴文字',async()=>{const text=await win.navigator.clipboard.readText();await input([{type:'insertText',text}])});
          button('关闭界面',close);button('刷新画面',()=>capture({manual:true}));
-         if(typeof retrySave==='function')button('仅重试保存',async()=>{const result=await serial(()=>retrySave());if(result?.saved!==true)throw Error('SP 仅重试保存未获持久化确认');status.textContent='SP 保存已确认';return result});
+         function updateButtons(){
+          for(const button of toolbarButtons)button.disabled=button.textContent==='仅重试保存'?retrying:saveRecoveryRequired&&button.textContent!=='关闭界面';
+         }
+         if(typeof retrySave==='function')button('仅重试保存',async()=>{
+          if(retrying)return;
+          retrying=true;updateButtons();
+          try{
+           const result=await serial(()=>retrySave());
+           if(result?.cacheAvailable===true)return result;
+           if(result?.saved!==true)throw Error('SP 仅重试保存未获持久化确认');
+           status.textContent=saveRecoveryRequired?'SP 保存已确认，正在重新连接原实例':'SP 保存已确认';return result;
+          }finally{retrying=false;updateButtons()}
+         });
          async function filesToJson(files){const rows=[];for(const file of files){const data=await new Promise((resolve,reject)=>{const reader=new win.FileReader();reader.onerror=()=>reject(reader.error||Error('文件读取失败'));reader.onload=()=>resolve(String(reader.result).split(',')[1]||'');reader.readAsDataURL(file)});rows.push({name:file.name,mimeType:file.type||'application/octet-stream',data})}return rows}
          async function download(notice){let progress=downloads.get(notice.id);if(!progress){progress={offset:0,done:false,name:notice.name||'SP-export',mimeType:'application/octet-stream',parts:[]};downloads.set(notice.id,progress)}
           while(!progress.done){const result=await rpc({operation:'download',id:notice.id,offset:progress.offset});if(typeof result?.data!=='string'||!Number.isSafeInteger(result.offset)||result.offset<progress.offset||!result.done&&result.offset===progress.offset)throw Error('SP 下载分块回执无效');const text=win.atob(result.data),bytes=new Uint8Array(text.length);for(let i=0;i<text.length;i++)bytes[i]=text.charCodeAt(i);if(result.offset!==progress.offset+bytes.length)throw Error('SP 下载分块位置不一致');progress.parts.push(bytes);progress.offset=result.offset;progress.done=result.done===true;progress.name=result.name||progress.name;progress.mimeType=result.mimeType||progress.mimeType}
@@ -8417,13 +8612,26 @@ function IzumiFloatingPanel(props){
           try{apply(await rpc({operation:recovering?'recover':'capture'}))}catch(error){fail(error)}finally{polling=false;schedule()}}
          function schedule(){if(timer!==null)win.clearTimeout(timer);timer=null;if(!disposed&&opened&&visible()&&!(recovering&&externalRecovery))timer=win.setTimeout(()=>{timer=null;void capture()},400)}
          async function resize(){if(!opened||disposed||recovering)return;const box=panel.getBoundingClientRect(),width=Math.max(240,Math.min(4096,Math.round(box.width||940))),height=Math.max(160,Math.min(4096,Math.round(box.height||700)));const size=width+'x'+height;if(size===lastSize)return;apply(await serial(()=>rpc({operation:'resize',width,height})));lastSize=size}
-         async function open({recover=false}={}){if(disposed)throw Error('SP 界面已退出');recovering=recover;opened=true;panel.hidden=false;if(frame)frame.hidden=true;status.textContent=saveRecoveryRequired?'SP 保存失败，原实例保留；请仅重试保存':recover?'正在恢复原 SP 确认，初始化尚未完成':'正在连接原 SP 界面';schedule();
+         async function open({recover=false}={}){if(disposed)throw Error('SP 界面已退出');recovering=recover;opened=true;panel.hidden=false;if(frame)frame.hidden=true;status.textContent=saveRecoveryRequired?saveRecoveryMessage:recover?'正在恢复原 SP 确认，初始化尚未完成':'正在连接原 SP 界面';schedule();
           if(recover&&externalRecovery){if(recoverySnapshot)apply(recoverySnapshot);return}
-          try{const result=await serial(()=>rpc({operation:recover?'recover':'open'}));apply(result);if(!recover&&!result.notices?.some(item=>item.kind==='dialog')){await resize();status.textContent='';keyboard.focus({preventScroll:true})}schedule()}catch(error){fail(error);throw error}}
+          try{const result=await serial(()=>rpc({operation:recover?'recover':'open'}));apply(result);if(!recover&&!result.notices?.some(item=>item.kind==='dialog')){await resize();status.textContent=cacheReconnected?'SP 已重新连接，缓存可用':'';cacheReconnected=false;keyboard.focus({preventScroll:true})}schedule()}catch(error){fail(error);throw error}}
          async function close({notify=true}={}){opened=false;panel.hidden=true;if(timer!==null)win.clearTimeout(timer);timer=null;try{const result=await rpc({operation:'close'});if(result?.detached!==true)throw Error('SP 原界面关闭未获确认')}finally{if(notify)onClose()}}
          listen(doc,'visibilitychange',()=>{if(doc.visibilityState==='hidden'){if(timer!==null)win.clearTimeout(timer);timer=null}else if(opened)void capture()});
          const observer=win.ResizeObserver?new win.ResizeObserver(()=>{if(opened)void resize().catch(fail)}):null;observer?.observe(container);
-         return {observeRecovery(result){if(disposed)return;recoverySnapshot=result;if(opened&&recovering)apply(result)},sync(state){if(state?.recoveryError)fail(Error(state.recoveryError));if(state?.ready===true)recovering=false;if(state?.recoveryRequired!==undefined||state?.ready===true)saveRecoveryRequired=state?.recoveryRequired===true;for(const button of toolbarButtons)button.disabled=saveRecoveryRequired&&!['仅重试保存','关闭界面'].includes(button.textContent);if(saveRecoveryRequired)status.textContent=String(state.error||'SP 保存失败，原实例保留；请仅重试保存');const next=current();if(signature&&signature!==next){epoch++;opened=false;panel.hidden=true;if(timer!==null)win.clearTimeout(timer);timer=null;notices.clear();onNativeDialogPending(false);downloads.clear();recoverySnapshot=null;revision=0;viewport=null}signature=next;if(opened)schedule()},open,close,dispose({close=true}={}){if(disposed)return;if(close)try{Promise.resolve(command({kind:'ui',command:{operation:'close'}})).catch(error=>report(error))}catch(error){report(error)}disposed=true;onNativeDialogPending(false);epoch++;opened=false;if(timer!==null)win.clearTimeout(timer);if(moveFrame!==null)win.cancelAnimationFrame(moveFrame);observer?.disconnect();for(const remove of listeners)remove();for(const url of urls)win.URL.revokeObjectURL(url);downloads.clear();panel.remove()}};
+         return {observeRecovery(result){if(disposed)return;recoverySnapshot=result;if(opened&&recovering)apply(result)},sync(state){
+          if(state?.recoveryError)fail(Error(state.recoveryError));
+          if(state?.ready===true)recovering=false;
+          if(state?.recoveryRequired!==undefined||state?.ready===true){
+           if(state?.recoveryRequired===true)cacheReconnected=false;
+           else if(state?.ready===true&&state.cacheReconnected===true)cacheReconnected=true;
+           saveRecoveryRequired=state?.recoveryRequired===true;
+           if(saveRecoveryRequired){
+            recovering=true;
+            status.textContent=saveRecoveryMessage=String(state.error||'SP 保存失败，原实例保留；请仅重试保存');
+           }else if(saveRecoveryMessage){saveRecoveryMessage='';status.textContent=''}
+           updateButtons();
+          }
+          const next=current();if(signature&&signature!==next){epoch++;opened=false;panel.hidden=true;if(timer!==null)win.clearTimeout(timer);timer=null;notices.clear();onNativeDialogPending(false);downloads.clear();recoverySnapshot=null;revision=0;viewport=null}signature=next;if(opened)schedule()},open,close,dispose({close=true}={}){if(disposed)return;if(close)try{Promise.resolve(command({kind:'ui',command:{operation:'close'}})).catch(error=>report(error))}catch(error){report(error)}disposed=true;onNativeDialogPending(false);epoch++;opened=false;if(timer!==null)win.clearTimeout(timer);if(moveFrame!==null)win.cancelAnimationFrame(moveFrame);observer?.disconnect();for(const remove of listeners)remove();for(const url of urls)win.URL.revokeObjectURL(url);downloads.clear();panel.remove()}};
         }
         const tavernSpLiveSurfaces=createTavernSpLiveSurfaces();
 		const tavernDisplayedMessages = createTavernDisplayedMessageRegistry({MutationObserver:window.MutationObserver,reportError:error=>tavernErrorHub.report('正文显示改写',error)});
@@ -9581,8 +9789,14 @@ function IzumiFloatingPanel(props){
 		}
 function projectTavernScriptContext(value, scriptIds, policy = {}, copy = true) {
   const context = value ? (copy ? JSON.parse(JSON.stringify(value)) : {...value}) : {};
-  if(value?.extensionSettings&&Object.hasOwn(value.extensionSettings,'regex'))context.extensionSettings={...context.extensionSettings,regex:JSON.parse(JSON.stringify(value.extensionSettings.regex))};
-  if(value?.regexScripts&&Object.hasOwn(value.regexScripts,'global'))context.regexScripts={...context.regexScripts,global:JSON.parse(JSON.stringify(value.regexScripts.global))};
+  // Only the local multi-frame host has already materialized and detached
+  // these aliases for JSON documents / postMessage. Standalone projections
+  // and arbitrary inputs (including shallow freezes) still get copies.
+  function needsCopy(group,key) {
+    return group && Object.hasOwn(group,key) && (copy || typeof preparedScriptFields === 'undefined' || !preparedScriptFields.has(group));
+  }
+  if(needsCopy(value?.extensionSettings,'regex'))context.extensionSettings={...context.extensionSettings,regex:JSON.parse(JSON.stringify(value.extensionSettings.regex))};
+  if(needsCopy(value?.regexScripts,'global'))context.regexScripts={...context.regexScripts,global:JSON.parse(JSON.stringify(value.regexScripts.global))};
   const grants = new Set(policy.capabilities || []), ids = new Set(scriptIds);
   function own(values) { return Object.fromEntries(Object.entries(values || {}).filter(([key]) => ids.has(key))); }
   if (!grants.has('shared-settings')) {
@@ -11294,22 +11508,27 @@ function tavernFrameAssetBootstrap(access) {
 				return paths;
 			}
 			function settingsUsePatches(){return context().extensionSettingsProtocol===2&&window.crypto?.subtle&&window.TextEncoder;}
+			// Match the store's canonical setting hash. Most values already have
+			// identical JSON, so only sort keys after a byte-level mismatch.
+			function sameSetting(left,right){
+				return JSON.stringify(left)===JSON.stringify(right)||settingCanonical(left)===settingCanonical(right);
+			}
 			function settingsArePersisted(){
 				if(!settingsUsePatches())return settingCanonical(extensionSettings)===settingCanonical(savedExtensionSettings);
-				return settingPaths().every(path=>JSON.stringify(comparableSetting(settingAt(savedExtensionSettings,path),path))===JSON.stringify(comparableSetting(settingAt(extensionSettings,path),path)));
+				return settingPaths().every(path=>sameSetting(comparableSetting(settingAt(savedExtensionSettings,path),path),comparableSetting(settingAt(extensionSettings,path),path)));
 			}
 			async function saveSettingsPatch(retryCall = call){
 				const patches=[],submitted=new Map();
 				for(const path of settingPaths()){
 					const before=comparableSetting(settingAt(savedExtensionSettings,path),path),after=comparableSetting(settingAt(extensionSettings,path),path);
-					if(JSON.stringify(before)===JSON.stringify(after))continue;
+					if(sameSetting(before,after))continue;
 					const stable=copy(after),hash=Array.from(new Uint8Array(await window.crypto.subtle.digest('SHA-256',new window.TextEncoder().encode(settingCanonical(before))))).map(b=>b.toString(16).padStart(2,'0')).join('');
 					const item={path:path,expectedHash:hash,present:stable[0],...(stable[0]?{value:stable[1]}:{})};patches.push(item);submitted.set(JSON.stringify(path),stable);
 				}
 				if(!patches.length)return copy(savedExtensionSettings);
 				const result=await retryCall('saveTavernExtensionSettings',{settingsPatches:patches});
 				if(!result||!Array.isArray(result.settingsPatches)||result.settingsPatches.length!==patches.length)throw new Error('插件设置未保存');
-				for(const item of result.settingsPatches){const before=submitted.get(JSON.stringify(item.path));if(!before)throw new Error('插件设置回执不匹配');if(JSON.stringify(comparableSetting(settingAt(extensionSettings,item.path),item.path))===JSON.stringify(before))applySetting(extensionSettings,item);applySetting(savedExtensionSettings,item);}
+				for(const item of result.settingsPatches){const before=submitted.get(JSON.stringify(item.path));if(!before)throw new Error('插件设置回执不匹配');if(sameSetting(comparableSetting(settingAt(extensionSettings,item.path),item.path),before))applySetting(extensionSettings,item);applySetting(savedExtensionSettings,item);}
 				window.__dshOriginalDatabaseCatalogChanged?.();return copy(savedExtensionSettings);
 			}
 			// Keep plugin-held object references stable when acknowledging persisted settings.
@@ -11381,7 +11600,7 @@ function tavernFrameAssetBootstrap(access) {
 			}
 			// Both entry points reference the same functions; plugin wrappers stay visible to each other.
 			const helper = {};
-			const helperNames = ["triggerSlash","getIframeName","getMessageId","reloadIframe","errorCatched","formatAsDisplayedMessage","formatAsTavernRegexedString","isCharacterTavernRegexesEnabled","registerMacroLike","unregisterMacroLike","isPresetSystemPrompt","isPresetPlaceholderPrompt","isPresetNormalPrompt","getGlobalWorldbookNames","rebindGlobalWorldbooks","rebindCharWorldbooks","getChatWorldbookName","rebindChatWorldbook","getOrCreateChatWorldbook","createWorldbook","createOrReplaceWorldbook","deleteWorldbook","deleteLorebook","createLorebook","setCurrentCharLorebooks","getChatLorebook","setChatLorebook","getOrCreateChatLorebook","replaceLorebookEntries","updateLorebookEntriesWith","generate", "stopGenerationById", "stopAllGeneration", "getModelList", "getProxyPresetNames", "getScriptTrees", "replaceScriptTrees", "updateScriptTreesWith", "getAllEnabledScriptButtons", "generateRaw", "injectPrompts", "uninjectPrompts", "getScriptId", "getScriptName", "getScriptWorldbookName", "getScriptInfo", "replaceScriptInfo", "getScriptButtons", "replaceScriptButtons", "updateScriptButtonsWith", "appendInexistentScriptButtons", "getButtonEvent", "getCharData", "getCurrentCharacterName", "getCurrentMessageId", "getLastMessageId", "getChatMessages", "setChatMessages", "createChatMessages", "deleteChatMessages", "rotateChatMessages", "getVariables", "getAllVariables", "replaceVariables", "insertOrAssignVariables", "insertVariables", "updateVariablesWith", "deleteVariable", "getTavernRegexes", "replaceTavernRegexes", "updateTavernRegexesWith", "importRawTavernRegex", "replaceWorldbook", "createWorldbookEntries", "deleteWorldbookEntries", "setLorebookEntries", "createLorebookEntries", "deleteLorebookEntries", "getLorebooks", "getWorldbookNames", "getCharWorldbookNames", "getWorldbook", "getLorebookEntries", "getCharLorebooks", "getCurrentCharPrimaryLorebook", "getLorebookSettings", "setLorebookSettings", "updateWorldbookWith", "getTavernHelperVersion", "substitudeMacros"];
+			const helperNames = ["triggerSlash","getIframeName","getMessageId","reloadIframe","errorCatched","formatAsDisplayedMessage","formatAsTavernRegexedString","isCharacterTavernRegexesEnabled","registerMacroLike","unregisterMacroLike","isPresetSystemPrompt","isPresetPlaceholderPrompt","isPresetNormalPrompt","getGlobalWorldbookNames","rebindGlobalWorldbooks","rebindCharWorldbooks","getChatWorldbookName","rebindChatWorldbook","getOrCreateChatWorldbook","createWorldbook","createOrReplaceWorldbook","deleteWorldbook","deleteLorebook","createLorebook","setCurrentCharLorebooks","getChatLorebook","setChatLorebook","getOrCreateChatLorebook","replaceLorebookEntries","updateLorebookEntriesWith","generate", "stopGenerationById", "stopAllGeneration", "getModelList", "getProxyPresetNames", "getScriptTrees", "replaceScriptTrees", "updateScriptTreesWith", "getAllEnabledScriptButtons", "generateRaw", "injectPrompts", "uninjectPrompts", "getScriptId", "getScriptName", "getScriptWorldbookName", "getScriptInfo", "replaceScriptInfo", "getScriptButtons", "replaceScriptButtons", "updateScriptButtonsWith", "appendInexistentScriptButtons", "getButtonEvent", "getCharData", "getCurrentCharacterName", "getCurrentMessageId", "getLastMessageId", "getChatMessages", "setChatMessages", "createChatMessages", "deleteChatMessages", "rotateChatMessages", "getVariables", "getAllVariables", "replaceVariables", "insertOrAssignVariables", "insertVariables", "updateVariablesWith", "deleteVariable", "getTavernRegexes", "replaceTavernRegexes", "updateTavernRegexesWith", "importRawTavernRegex", "replaceWorldbook", "createWorldbookEntries", "deleteWorldbookEntries", "setLorebookEntries", "createLorebookEntries", "deleteLorebookEntries", "getLorebooks", "getWorldbookNames", "getCharWorldbookNames", "getWorldbook", "getLorebookEntries", "getCharLorebooks", "getCurrentCharPrimaryLorebook", "getLorebookSettings", "setLorebookSettings", "updateWorldbookWith", "getTavernHelperVersion", "getFrontendVersion", "substitudeMacros"];
 				helperNames.push('getTavernVersion','placeholder_prompt_default_order','builtin_prompt_default_order','getCurrentCharacterId','getTavernFile','uploadTavernFile','deleteTavernFile');
 			helperNames.push('isInstalledExtension','retrieveDisplayedMessage','getPreset','getPresetNames','getLoadedPresetName','replacePreset','updatePresetWith','createOrReplacePreset','loadPreset');
 			helperNames.push('getAudioList','getAudioSettings','getCurrentAudio','playAudio','pauseAudio','replaceAudioList','appendAudioList','setAudioSettings');
@@ -11497,9 +11716,14 @@ function tavernFrameAssetBootstrap(access) {
 				loadWorldInfo: async function (name) {
 					const result = nativeBooks ? await nativeBooks.read(name) : await call("loadTavernWorldInfo", { name: name });
 					const document = copy(result.worldInfo);
-					nativeWorldInfoSnapshots.set(document, copy(document));
-		                    for(const [uid,entry] of Object.entries(document.entries||{}))if(entry&&typeof entry==='object')nativeWorldInfoEntrySnapshots.set(entry,{name:String(name||'current'),uid,value:copy(entry)});
-					nativeWorldInfoByName.set(String(name || "current"), copy(document));
+					// The transfer returns a private JSON copy even on a version hit.
+					// All three indexes can share it because saves clone before merging.
+					const baseline = nativeBooks ? result.worldInfo : copy(document);
+					nativeWorldInfoSnapshots.set(document, baseline);
+					for (const [uid, entry] of Object.entries(document.entries || {})) {
+						if (entry && typeof entry === "object") nativeWorldInfoEntrySnapshots.set(entry, { name: String(name || "current"), uid, value: baseline.entries[uid] });
+					}
+					nativeWorldInfoByName.set(String(name || "current"), baseline);
 					return document;
 				},
 				saveWorldInfo: async function (name, document) {
@@ -12357,7 +12581,8 @@ function tavernFrameAssetBootstrap(access) {
                 }; }
             });
 			// Emulated API family (see the partial compatibility contract in user-extensions.md).
-            window.getTavernHelperVersion = () => '4.12.2';
+            window.getTavernHelperVersion = () => '4.13.1';
+            window.getFrontendVersion = window.getTavernHelperVersion;
             window.getTavernVersion = () => '1.19.0';
             window.placeholder_prompt_default_order = Object.freeze(['world_info_before','persona_description','char_description','char_personality','scenario','world_info_after','dialogue_examples','chat_history','user_input']);
             window.builtin_prompt_default_order = window.placeholder_prompt_default_order;
@@ -13121,6 +13346,37 @@ function tavernFrameAssetBootstrap(access) {
             }
           };
         }
+		// JSON.stringify emits compact keys. An object literal treats "__proto__"
+		// specially, so parse that case as data. Ordinary rows need no second parse.
+		function tavernScriptJsonExpression(json) {
+		    const source = json.includes('"__proto__":') ? 'JSON.parse(' + JSON.stringify(json) + ')' : json;
+		    return source.replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+		}
+		// Only detached, decorated host rows reach this path. Leave placeholders in
+		// their original key positions and keep the index list outside user data.
+		function tavernScriptHistoryExpression(rows, signatures) {
+		    const aliases = [];
+		    const parts = rows.map((row, index) => {
+		        if (!Object.hasOwn(row, "message") || typeof row.message !== "string" ||
+		            !Object.hasOwn(row, "mes") || row.mes !== row.message ||
+		            !Object.hasOwn(row, "swipes") || !Array.isArray(row.swipes) ||
+		            row.swipes.length !== 1 || row.swipes[0] !== row.message) return signatures[index];
+		        aliases.push(index);
+		        return JSON.stringify({...row, mes: null, swipes: null});
+		    });
+		    const source = tavernScriptJsonExpression("[" + parts.join(",") + "]");
+		    if (!aliases.length) return source;
+		    // Restore after per-frame asset scoping, before the bootstrap sees any row.
+		    function restore(messages, indexes) {
+		        for (const index of indexes) {
+		            const row = messages[index];
+		            row.mes = row.message;
+		            row.swipes = [row.message];
+		        }
+		        return messages;
+		    }
+		    return "(" + restore.toString() + ")(" + source + "," + JSON.stringify(aliases) + ")";
+		}
 		function buildTavernHelperScriptParts(input) {
 			if(input.assetAccess) input = Object.assign({},input,{scripts:(input.scripts || (input.script ? [input.script] : [])).map(script=>Object.assign({},script,{content:scopeTavernAssetText(rewriteTavernStaticMarkup(script.content || ''),input.assetAccess)}))});
 			const scripts = Array.isArray(input && input.scripts)
@@ -13163,7 +13419,16 @@ function tavernFrameAssetBootstrap(access) {
 			};
 			const context = input && input.context && typeof input.context === "object" ? input.context : {};
 			const safeMetadata = JSON.stringify(metadata).replace(/</g, "\\u003c");
-			const safeContext = JSON.stringify(context).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+		    const rows = Object.getOwnPropertyDescriptor(context, "messages")?.value;
+		    const history = scriptHistoryEncoding(rows);
+		    let safeContext;
+		    if (history) {
+		        history.literal ||= tavernScriptHistoryExpression(rows, history.signatures);
+		        const fields = tavernScriptJsonExpression(JSON.stringify({...context, messages: null}));
+		        safeContext = 'Object.assign(' + fields + ',{messages:' + history.literal + '})';
+		    } else {
+		        safeContext = tavernScriptJsonExpression(JSON.stringify(context));
+		    }
 			const bootstrap = '(' + tavernHelperScriptBootstrap.toString() + ')(' + safeMetadata + ',' + safeContext + ',{'
 				+ 'createInitializationTiming:' + createTavernInitializationTiming.toString() + ','
 				+ 'installMvuGlobalDependency:' + installTavernMvuGlobalDependency.toString() + ','
@@ -13324,17 +13589,33 @@ function tavernFrameAssetBootstrap(access) {
                 return kind === (record.uiKind || "shared") || (kind.startsWith('script:') && record.scripts.has(kind.slice(7)));
             }
             let initializationStateKey = "";
+            // A cache rejection is evidence about an already running original.
+            // It must never complete the script's first CHAT_CHANGED or hydration.
+            function updateOwnedSpReadiness(record,script) {
+                const started=records.size===1&&!record.remoteOwner&&record.sessionId===activeSessionId&&record.scripts.size===1&&
+                    record.context.chatId&&script.sourceDigest&&record.loaded&&script.loaded&&record.readyAnnounced&&
+                    record.subscriptionsReady&&script.subscriptionsReady&&script.subscriptions?.size>0&&record.subscriptions.size>0&&
+                    !record.initializationWorkPending&&!record.initializationWorkWaiting&&!record.initializationWorkFailed&&
+                    !record.initializationWorkTimedOut&&!record.initializationCancelled&&!record.initializationFailed&&!script.initializationFailed;
+                if(started&&record.databaseReady===true)record.spStarted=true;
+                record.cacheRetryAvailable=Boolean(started&&record.spStarted&&record.databaseReady===false&&record.cacheRetrySignal);
+                if(!started)record.cacheRetrySignal=false;
+            }
             function publishInitializationState() {
                 // Formal failures invalidate unsent work even if the owner is
                 // still waiting for an explicit native confirmation/recovery.
                 // Presentation-only waiting/timed-out flags are not failures.
                 databaseProviders.invalidate();
                 const scripts = Array.from(records.values()).flatMap(record => Array.from(record.scripts.values()).map(script => ({ record, script })));
+                if(options?.ownedSp===true||options?.spOwned===true)for(const {record,script} of scripts){
+                    if(script.id==='extension-sp-database')updateOwnedSpReadiness(record,script);
+                }
                 const pending = scripts.filter(({ record, script }) => record.initializationWorkPending || record.initializationWorkWaiting || (!script.subscriptionsReady && !script.initializationFailed) || ((options?.ownedSp===true||options?.spOwned===true)&&script.id==='extension-sp-database'&&record.databaseReady!==true&&!script.initializationFailed&&!record.initializationWorkFailed&&!record.initializationWorkTimedOut)).length;
                 const failed = scripts.filter(({ record, script }) => script.initializationFailed || record.initializationWorkFailed || record.initializationWorkTimedOut || (script.id === record.mvuCoreId && mvuInitializationError(record))).length;
                 const mvuPending = Array.from(records.values()).some(record => record.mvuCoreId && !mvuInitializationError(record) && !mvuDataReady(record));
                 const state = scripts.length ? { sessionId: activeSessionId, phase: mvuCompanionFailure() ? "failed" : pending || mvuPending ? "initializing" : failed ? "failed" : "ready", total: scripts.length, pending, failed:Math.max(failed,mvuCompanionFailure()?1:0), spTimedOut: Array.from(records.values()).some(record => record.initializationWorkTimedOut === true) } : null;
-                const key = JSON.stringify(state);
+                // Notify the lease even when presentation remains "initializing".
+                const key = JSON.stringify(state)+(scripts.some(({record})=>record.cacheRetryAvailable)?':cache-retry':'');
                 if (key === initializationStateKey) return;
                 initializationStateKey = key;
                 options?.onInitializationState?.(state);
@@ -13436,12 +13717,7 @@ function tavernFrameAssetBootstrap(access) {
 				if (!context.scriptVariables || typeof context.scriptVariables !== "object") context.scriptVariables = clone(previous.scriptVariables || {});
 				context.playerName = String(context.playerName || "你");
 				context.characterName = String(context.characterName || context.character && context.character.name || "角色");
-				function decorate(message) {
-					message.is_user = message.role === "user";
-					message.is_system = message.role === "system";
-					if (!message.name) message.name = message.is_user ? context.playerName : context.characterName;
-					message.mes = String(message.message || "");
-				}
+				function decorate(message) { decorateScriptMessage(message, context); }
 				if (history) context.messages = decorateOwnedHistory(history, context, decorate);
 				else for (const message of Array.isArray(context.messages) ? context.messages : []) decorate(message);
 				return context;
@@ -13461,7 +13737,29 @@ function tavernFrameAssetBootstrap(access) {
 				context.playerName = String(view && view.playerName || "你");
 				context.characterName = String(character && character.name || "角色");
 				context.worldbook = view && view.tavernHelperWorldbook || null;
-                const decorated=decorateHelperContext(context);helperContextMemo=revision?{revision,context:decorated}:null;return decorated;
+                // A single local consumer has no sibling to reuse its row
+                // signatures. The remote SP placeholder has no script document.
+                const rows = context.messages;
+                const shared = options?.spOwned !== true && scripts.length > 1 && Array.isArray(rows)
+                    && scripts.filter(script => !script.remoteSp).length > 1
+                    && !("toJSON" in context || "toJSON" in Array.prototype);
+                let historyJson, history;
+                if (shared) {
+                    // Split the existing JSON clone at the original field position.
+                    // Keep the original key even if an earlier getter installs
+                    // rows.toJSON. JSON.stringify looks it up exactly once.
+                    context.messages = {toJSON() {
+                        historyJson = JSON.stringify({__proto__: null, messages: rows});
+                        return [];
+                    }};
+                }
+                const decorated = decorateHelperContext(context);
+                if (shared) {
+                    history = restoreLocalScriptHistory(historyJson, decorated, helperContextMemo?.history);
+                    prepareScriptFields(decorated);
+                }
+                helperContextMemo = revision || history ? {revision, context: decorated, history} : null;
+                return decorated;
 			}
 			function post(record, message, delivery) {
                 if(record.remoteOwner){
@@ -13537,7 +13835,7 @@ function tavernFrameAssetBootstrap(access) {
 			}
             const remoteUiClosures=new Set();
             function closeRemoteSpUi(record){
-                if(!record.remoteOwner||!record.remoteIdentity)return Promise.resolve();
+                if(!record.remoteOwner||record.backgroundRemoteSp||!record.remoteIdentity)return Promise.resolve();
                 if(record.remoteClosePromise)return record.remoteClosePromise;
                 // Start the authenticated keepalive while the viewer lease and
                 // record are still valid. Retirement waits for this reply.
@@ -13573,9 +13871,9 @@ function tavernFrameAssetBootstrap(access) {
 				if (record.initializationTimer) hostWindow.clearTimeout(record.initializationTimer);
                 if (record.initializationWorkTimer) hostWindow.clearTimeout(record.initializationWorkTimer);
 				if (record.mvuDataTimer) hostWindow.clearTimeout(record.mvuDataTimer);
-				if (record.trustedCardMode) releaseTavernHostJQueryHandlers(hostWindow, record.frame.contentWindow);
+				if (record.trustedCardMode && record.frame) releaseTavernHostJQueryHandlers(hostWindow, record.frame.contentWindow);
 				record.window?.dispose(); record.container?.remove(); uiRoots.delete(id); if (id === "shared") root = null;
-                record.frame.remove();
+                record.frame?.remove();
 				if (record.hostArtifacts) record.hostArtifacts.dispose();
                 if (record.releaseInsertions) record.releaseInsertions();
 				records.delete(id);
@@ -13590,6 +13888,7 @@ function tavernFrameAssetBootstrap(access) {
                 }
             }
             function openRecordUi(record) {
+                if(record.backgroundRemoteSp)return;
                 requestedUi.add(record.uiKind || "shared");
                 if(record.remoteOwner){
                     if(!record.window)record.window=createTavernScriptWindow(hostWindow,record.container,()=>closeRecordUi(record),()=>retryRemoteSpSave(record).catch(error=>reportError('SP 原保存重试',error)), {key:record.id,title:record.name});
@@ -13719,7 +14018,7 @@ function tavernFrameAssetBootstrap(access) {
                 } catch(error) {closeEventId(key);throw error;}
                 finally {hostWindow.clearTimeout(timer);pendingEvents.delete(key);}
             }
-			async function emitToRecord(record, name, args, context, diagnostics, hostEventId, excludedScriptIds, onlyScriptIds, relay) {
+			async function emitToRecord(record, name, args, context, diagnostics, hostEventId, excludedScriptIds, onlyScriptIds, relay, general=false) {
 				if (Array.isArray(excludedScriptIds) && Array.from(record.scripts.keys()).every(id => excludedScriptIds.includes(id))) return Promise.resolve(args);
                 if(record.remoteOwner&&(!record.loaded||!record.subscriptionsReady)&&!record.initializationFailed){
                     hostEventId=String(hostEventId||'')||'remote-sp-event-'+(++eventSequence);
@@ -13738,12 +14037,20 @@ function tavernFrameAssetBootstrap(access) {
 					if (diagnostics) diagnostics.push({ kind: "initialization", name: name, level: "error", ready: false, initializationFailed: true, scriptId: "__dsh_official_mvu__", message: initializationError });
 					return Promise.reject(new Error(initializationError));
 				}
-				if (diagnostics) diagnostics.push({ kind: "dispatch", name: name, ready: record.subscriptionsReady, initializationFailed: record.initializationFailed, subscribed: record.subscriptions.has(String(name)) });
-				if (!record.loaded || !record.subscriptionsReady || record.initializationFailed) return Promise.resolve(args);
-				if (context && typeof context === "object") {
+                const ready=record.loaded&&record.subscriptionsReady&&!record.initializationFailed;
+				if (ready && context && typeof context === "object") {
+                    if(record.backgroundRemoteSp&&(context.chatId!==record.context.chatId||Number(context.lifecycleRevision||0)!==Number(record.context.lifecycleRevision||0)))throw Error('SP 后台事件对话身份已变化，事件未执行');
 					record.context = decorateHelperContext(context, record.context);
 					post(record, { type: "dsh-tavern-helper-context", context: record.context });
 				}
+                // A refresh may change the subscription list or require manual recovery.
+                if(record.backgroundRemoteSp&&record.remoteRefreshing)await record.remoteRefreshing;
+				if (diagnostics) diagnostics.push({ kind: "dispatch", name: name, ready: record.subscriptionsReady, initializationFailed: record.initializationFailed, subscribed: record.subscriptions.has(String(name)) });
+                if(record.backgroundRemoteSp){
+                    if(!ready||record.initializationWorkFailed||record.initializationCancelled)throw Error(record.initializationWorkError||'SP 后台附着未完成，事件未执行');
+                    if(records.get(record.id)!==record||record.remoteDisposed||!record.remoteIdentity?.ownerId||!record.remoteIdentity.capability)throw Error('SP 后台连接已失效，事件未执行');
+                }
+				if (!ready) return Promise.resolve(args);
 				const coreStartup = Boolean(record.mvuCoreId && name === "CHAT_CHANGED" && hostEventId === "startup:"+record.token && record.initializationWorkPending && args[0] && args[0] === record.context.chatId && onlyScriptIds?.includes(record.mvuCoreId));
                 // Card-provided cores may initialize during module evaluation without a chat listener.
                 if (!record.subscriptions.has(String(name))) {
@@ -13754,6 +14061,7 @@ function tavernFrameAssetBootstrap(access) {
                     return Promise.resolve(args);
                 }
                 if(record.remoteOwner){
+                    if(record.remoteSaveRecoveryRequired||record.remoteCacheRetry&&(!record.backgroundRemoteSp||!general))throw Error('SP 查看缓存尚未恢复，事件未执行');
                     const eventId=String(hostEventId||'')||'remote-sp-event-'+(++eventSequence),pendingKey=record.id+'\n'+eventId;
                     if(closedEventIds.has(pendingKey)||pendingEvents.has(pendingKey))return Promise.reject(Error('SP 远程事件标识已使用'));
                     const delivery=new Promise((resolve,reject)=>{
@@ -13835,7 +14143,8 @@ function tavernFrameAssetBootstrap(access) {
                     throw Object.assign(new Error(blocked),{code:'DSH_MVU_VALIDATION_PENDING'});
                 }
 				const general = workContract?.general === true && !settlement && !cardSettlement;
-				if(!general && !Array.isArray(onlyScriptIds) && [...records.values()].some(record=>!record.loaded||!record.subscriptionsReady) && ![...records.values()].some(record=>record.initializationFailed||mvuInitializationError(record)))return current;
+                let remoteInitializationError;
+				if(!general && !Array.isArray(onlyScriptIds) && [...records.values()].some(record=>!record.backgroundRemoteSp&&(!record.loaded||!record.subscriptionsReady)) && ![...records.values()].some(record=>record.initializationFailed||mvuInitializationError(record)))return current;
 				for (const record of records.values()) {
 					if(Array.isArray(onlyScriptIds)&&!onlyScriptIds.some(id=>record.scripts.has(String(id))))continue;
 					// R8 1.5: an ordinary event passes over a core that is not usable instead of
@@ -13844,8 +14153,11 @@ function tavernFrameAssetBootstrap(access) {
 						if(name==="MESSAGE_RECEIVED" && record.scripts.get(record.mvuCoreId)?.system==="card-mvu" && String(hostEventId||"").startsWith("journal:") && Array.isArray(diagnostics))diagnostics.push({kind:"card-mvu-deferred-v1",name:String(name),scriptId:record.mvuCoreId,message:"卡核心尚未就绪，变量结算延后"});
 						continue;
 					}
-					try { current = await emitToRecord(record, name, current, context, diagnostics, hostEventId, excludedScriptIds, onlyScriptIds); }
+					try { current = await emitToRecord(record, name, current, context, diagnostics, hostEventId, excludedScriptIds, onlyScriptIds, undefined, general); }
                     catch(error){
+                        // A failed attach has no SP delivery receipt. Let other ordinary
+                        // listeners run once, then fail the original host event.
+                        if(general&&record.backgroundRemoteSp&&record.initializationWorkFailed){remoteInitializationError=error;continue;}
                         if(record.remoteOwner&&record.remoteIdentity){
                             const later=[...records.values()].slice([...records.values()].indexOf(record)+1);
                             const outstanding=later.some(next=>next.loaded&&next.subscriptionsReady&&!next.initializationFailed&&next.subscriptions.has(String(name))&&(!Array.isArray(onlyScriptIds)||onlyScriptIds.some(id=>next.scripts.has(String(id))))&&(!Array.isArray(excludedScriptIds)||![...next.scripts.keys()].every(id=>excludedScriptIds.includes(id))));
@@ -13854,6 +14166,7 @@ function tavernFrameAssetBootstrap(access) {
                         throw error;
                     }
 				}
+                if(remoteInitializationError)throw remoteInitializationError;
 				return current;
 			}
 			function clear() {
@@ -13869,6 +14182,7 @@ function tavernFrameAssetBootstrap(access) {
                 for(const container of uiRoots.values()) container.remove(); uiRoots.clear();
 				root = null;
 				previous = null;
+                helperContextMemo = null;
 				readinessKey = "";
 				announcedReadinessKey = "";
 				closedEventIds.clear();
@@ -13920,22 +14234,61 @@ function tavernFrameAssetBootstrap(access) {
                 if(records.get(record.id)!==record||record.remoteDisposed)throw Object.assign(Error('SP 界面已退出，操作未完成'),{code:'DSH_TAVERN_RUNTIME_REPLACED'});
                 const expected=remoteSpIdentity(record),controller=new hostWindow.AbortController();
                 (record.remoteControllers||=new Set()).add(controller);
-                let timer;
+                let timer,abort,result;
                 const nativeDialogBudget=method==='attachTavernSpOwner'||method==='commandTavernSpOwner'&&args.operation?.kind==='ui'&&['input','open'].includes(args.operation.command?.operation);
-                if(nativeDialogBudget){let remaining=91000,last=now();const check=()=>{const at=now();if(!record.remoteNativeDialogPending)remaining-=Math.max(0,at-last);last=at;if(remaining<=0){controller.abort();return}timer=hostWindow.setTimeout(check,Math.min(1000,remaining))};check()}else timer=hostWindow.setTimeout(()=>controller.abort(),91000);
-                let result;
-                try{result=await invoke(method,{...args,...expected},record.sessionId,{signal:controller.signal});}
-                finally{hostWindow.clearTimeout(timer);record.remoteControllers?.delete(controller);}
-                if(records.get(record.id)!==record||record.remoteDisposed||Number(record.context.lifecycleRevision||0)!==expected.lifecycleRevision)throw Object.assign(Error('SP 对话身份已变化'),{code:'DSH_TAVERN_RUNTIME_REPLACED'});
+                if(record.backgroundRemoteSp)timer=hostWindow.setTimeout(()=>controller.abort(Error('SP 后台请求回执超时，操作结果未确认')),91000);
+                else if(nativeDialogBudget){let remaining=91000,last=now();const check=()=>{const at=now();if(!record.remoteNativeDialogPending)remaining-=Math.max(0,at-last);last=at;if(remaining<=0){controller.abort();return}timer=hostWindow.setTimeout(check,Math.min(1000,remaining))};check()}else timer=hostWindow.setTimeout(()=>controller.abort(),91000);
+                try{
+                    const request=invoke(method,{...args,...expected},record.sessionId,{signal:controller.signal});
+                    // The background bridge ignores the signal. Bound the local wait
+                    // without assuming the owner stopped or retrying its work.
+                    if(record.backgroundRemoteSp){
+                        const cancelled=new Promise((_,reject)=>{
+                            abort=()=>reject(controller.signal.reason);
+                            if(controller.signal.aborted)abort();
+                            else controller.signal.addEventListener('abort',abort,{once:true});
+                        });
+                        result=await Promise.race([request,cancelled]);
+                    }else result=await request;
+                }finally{
+                    if(abort)controller.signal.removeEventListener('abort',abort);
+                    hostWindow.clearTimeout(timer);record.remoteControllers?.delete(controller);
+                }
+                const current=remoteSpIdentity(record);
+                if(records.get(record.id)!==record||record.remoteDisposed||current.chatId!==expected.chatId||current.lifecycleRevision!==expected.lifecycleRevision||current.sourceDigest!==expected.sourceDigest||current.ownerId!==expected.ownerId||current.capability!==expected.capability)throw Object.assign(Error('SP 对话身份已变化'),{code:'DSH_TAVERN_RUNTIME_REPLACED'});
                 return result;
             }
             async function retryRemoteSpSave(record){
-                const reply=await remoteSpRequest(record,'commandTavernSpOwner',{operation:{kind:'retry-save'}});
-                if(reply?.completed!==true||reply.result?.saved!==true)throw Error('SP 仅保存恢复未获确认');
-                record.remoteSaveRecovered?.();return reply.result;
+                if(record.remoteRetryPending)return record.remoteRetryPending;
+                if(record.remoteSaveRecoveryRequired&&!record.remoteSaveRecovered)throw Error(record.remoteCacheRetry?'SP 正在重新连接原实例':'SP 保存已确认，正在重新连接原实例');
+                record.remoteRetryPending=(async()=>{
+                    const recheck=record.remoteCacheRecheck;
+                    if(!record.remoteSaveUnconfirmed){
+                        try{
+                            const reply=await remoteSpRequest(record,'commandTavernSpOwner',{operation:{kind:'retry-save'}});
+                            if(reply?.completed!==true||reply.result?.saved!==true)throw Error('SP 仅保存恢复未获确认');
+                            record.remoteSaveRecovered?.();return reply.result;
+                        }catch(error){
+                            if(!recheck)throw error;
+                            record.remoteSaveUnconfirmed={error};
+                        }
+                    }
+                    // A lost reply never authorizes replay. While even the read is
+                    // uncertain the next click can only inspect this attachment.
+                    const {error}=record.remoteSaveUnconfirmed;
+                    let state;
+                    try{state=await recheck();}
+                    catch(checkError){reportError('SP 查看缓存状态复核',checkError);throw error;}
+                    delete record.remoteSaveUnconfirmed;
+                    if(!state)throw error;
+                    record.remoteSaveRecovered({...state,cacheReconnected:true});
+                    return {cacheAvailable:true};
+                })();
+                try{return await record.remoteRetryPending;}finally{delete record.remoteRetryPending;}
             }
             async function remoteSpCommand(record,operation,delivery){
                 await record.remoteAttached;
+                if((record.remoteSaveRecoveryRequired||record.remoteCacheRetry)&&operation.operation?.kind!=='zero-stop')throw Object.assign(Error('SP 保存尚未恢复，操作未发送'),{code:'SP_DATABASE_NOT_EXECUTED',notExecuted:true});
                 if(delivery&&!delivery.begin())throw Object.assign(Error('数据库调用已取消或失效，操作未发送'),{code:'SP_DATABASE_NOT_EXECUTED',notExecuted:true});
                 const reply=await remoteSpRequest(record,'commandTavernSpOwner',{operation});
                 if(reply?.completed!==true)throw Error('SP 原API操作完成回执未获确认');
@@ -13944,16 +14297,62 @@ function tavernFrameAssetBootstrap(access) {
                 return reply.result;
             }
             function applyRemoteSpState(record,result){
-                const expected=remoteSpIdentity(record);
-                if(!result?.ownerId||result.sourceDigest!==expected.sourceDigest||Number(result.lifecycleRevision)!==expected.lifecycleRevision||result.loaded!==true||result.subscriptionsReady!==true||result.ready!==true||!Array.isArray(result.subscriptions)||typeof result.capability!=='string'||!result.capability)throw Error('SP 持久执行者初始化回执不完整');
-                if(record.remoteIdentity&&record.remoteIdentity.ownerId!==result.ownerId)throw Error('SP 持久执行者已替换，请重新打开界面');
-                record.remoteIdentity={ownerId:result.ownerId,capability:result.capability};
+                const cacheRetry=validateRemoteSpReceipt(record,result);
+                if(cacheRetry&&!record.backgroundRemoteSp)throw Error('SP 查看缓存尚未恢复');
+                record.remoteCacheRetry=cacheRetry;
                 record.remoteSyncedContextRevision=typeof result.contextRevision==='string'?result.contextRevision:'';
                 record.loaded=result.loaded;record.subscriptionsReady=result.subscriptionsReady;
                 record.subscriptions=new Set(result.subscriptions.map(String));
                 for(const script of record.scripts.values()){script.loaded=result.loaded;script.subscriptionsReady=result.subscriptionsReady;script.subscriptions=record.subscriptions;}
-                databaseProviders.receive(record,{type:'dsh-tavern-original-database-ready',ready:true,names:result.databaseTemplates||[]});
+                databaseProviders.receive(record,{type:'dsh-tavern-original-database-ready',ready:!cacheRetry,names:cacheRetry?[]:result.databaseTemplates||[]});
                 record.remoteSurface?.sync?.(result);
+            }
+            function validateRemoteSpReceipt(record,result){
+                const expected=remoteSpIdentity(record),cacheRetry=result?.cacheRetryAvailable===true;
+                if(result?.dialogRecoveryRequired||result?.recoveryRequired&&!cacheRetry)throw Error(result.error||'SP 需要打开游戏界面确认或恢复保存，后台不能代为处理');
+                if(!expected.ownerId||result?.ownerId!==expected.ownerId)throw Error('SP 持久执行者已替换，请重新打开界面');
+                if(!expected.capability||result.capability!==expected.capability||result.chatId!==expected.chatId||result.sourceDigest!==expected.sourceDigest||
+                    result.lifecycleRevision!==expected.lifecycleRevision||result.composerEpoch!==record.remoteComposerEpoch||result.initializationFailed||result.actualInitializationError||result.quarantined)throw Error('SP 附着身份或初始化状态无效');
+                if(result.loaded!==true||result.subscriptionsReady!==true||!Array.isArray(result.subscriptions)||
+                    !cacheRetry&&(result.ready!==true||result.databaseReady===false))
+                    throw Error('SP 持久执行者初始化回执不完整');
+                if(cacheRetry&&(result.recoveryRequired!==true||result.ready!==false||result.databaseReady!==false||result.quarantined!==false||
+                    !result.subscriptions.length||result.subscriptions.some(name=>typeof name!=='string'||!name)))
+                    throw Error('SP 查看缓存恢复回执不完整');
+                return cacheRetry;
+            }
+            async function recoverRemoteSp(record,result,dialogAnswersBeforeAttach,current){
+                const reattach=()=>remoteSpRequest(record,'attachTavernSpOwner');
+                while(result?.recoveryRequired===true||result?.dialogRecoveryRequired===true){
+                    if(result.cacheRetryAvailable===true)validateRemoteSpReceipt(record,result);
+                    record.remoteUiReady=false;
+                    record.remoteSaveRecoveryRequired=result.recoveryRequired===true;
+                    record.remoteCacheRetry=result.cacheRetryAvailable===true;
+                    if(record.remoteCacheRetry&&record.remoteRecoveryTimer)hostWindow.clearTimeout(record.remoteRecoveryTimer);
+                    if(record.remoteCacheRetry)databaseProviders.receive(record,{type:'dsh-tavern-original-database-ready',ready:false,names:[]});
+                    record.remoteSurface.sync?.(result);openRecordUi(record);
+                    let checked;
+                    if(result.dialogRecoveryRequired===true){
+                        if((record.remoteDialogAnswers||0)===dialogAnswersBeforeAttach)await new Promise((resolve,reject)=>{record.remoteDialogRecovered=resolve;record.remoteDialogRecoveryReject=reject;});
+                    }else{
+                        if(record.remoteCacheRetry)record.remoteCacheRecheck=async()=>{
+                            if(!current())throw Error('SP 缓存恢复界面已退出');
+                            const state=await reattach();
+                            if(!current()||!result.executionOwner||['executionOwner','ownerId','capability','composerEpoch','chatId','sourceDigest','lifecycleRevision'].some(key=>state?.[key]!==result[key]))throw Error('SP 缓存恢复执行者已变化');
+                            if(validateRemoteSpReceipt(record,state))return null;
+                            if(state.databaseReady!==true||!state.subscriptions.length||state.subscriptions.some(name=>typeof name!=='string'||!name))throw Error('SP 缓存就绪回执不完整');
+                            return state;
+                        };
+                        checked=await new Promise((resolve,reject)=>{record.remoteSaveRecovered=resolve;record.remoteSaveRecoveryReject=reject;});
+                        delete record.remoteCacheRecheck;
+                    }
+                    delete record.remoteSaveRecovered;delete record.remoteSaveRecoveryReject;delete record.remoteDialogRecovered;delete record.remoteDialogRecoveryReject;
+                    if(!current()||!record.remoteCacheRetry&&!remoteSpViewerCurrent(record))throw Error('SP 保存恢复界面已退出');
+                    dialogAnswersBeforeAttach=record.remoteDialogAnswers||0;
+                    result=checked||await reattach();
+                    if(!current())throw Error('SP 保存恢复界面已退出');
+                }
+                return result;
             }
             function refreshRemoteSp(record){
                 if(records.get(record.id)!==record||record.remoteDisposed||record.sessionId!==activeSessionId||record.initializationCancelled||record.initializationFailed||record.initializationWorkFailed||record.scripts.get('extension-sp-database')?.initializationFailed)return;
@@ -13969,11 +14368,21 @@ function tavernFrameAssetBootstrap(access) {
                         if(expectedContextRevision&&record.remoteSyncedContextRevision===expectedContextRevision)continue;
                         // attach refreshes the authoritative owner view; it does not
                         // initialize a second realm or re-emit CHAT_CHANGED.
-                        const result=await remoteSpRequest(record,'attachTavernSpOwner',{refresh:true,...(typeof expectedContextRevision==='string'&&expectedContextRevision?{expectedContextRevision}:{})});
+                        const dialogAnswers=record.remoteDialogAnswers||0;
+                        let result=await remoteSpRequest(record,'attachTavernSpOwner',{refresh:true,...(typeof expectedContextRevision==='string'&&expectedContextRevision?{expectedContextRevision}:{})});
                         if(!current())return;
+                        const recovering=!record.backgroundRemoteSp&&result?.cacheRetryAvailable===true&&result.recoveryRequired===true;
+                        if(recovering){
+                            result=await recoverRemoteSp(record,result,dialogAnswers,current);
+                            if(!current())return;
+                        }
                         applyRemoteSpState(record,result);
+                        if(recovering){
+                            record.remoteSaveRecoveryRequired=false;record.remoteUiReady=true;
+                            if(record.window&&!record.container.hidden)openRecordUi(record);
+                        }
                     }
-                })().catch(error=>{if(current()){record.initializationWorkFailed=true;reportError('SP 执行者状态同步',error);publishInitializationState();}}).finally(()=>{record.remoteRefreshing=null;if(record.remoteRefreshRequested&&current())refreshRemoteSp(record);});
+                })().catch(error=>{if(current()){record.initializationWorkFailed=true;record.initializationWorkError=String(error?.message||error);reportError('SP 执行者状态同步',error);publishInitializationState();}}).finally(()=>{record.remoteRefreshing=null;if(record.remoteRefreshRequested&&current())refreshRemoteSp(record);});
             }
             function remoteSpViewerCurrent(record){return records.get(record.id)===record&&!record.remoteDisposed&&record.sessionId===activeSessionId&&options?.background!==true&&hostDocument.visibilityState!=='hidden';}
             function startRemoteSpSurfaceRequests(record){
@@ -14053,51 +14462,54 @@ function tavernFrameAssetBootstrap(access) {
                     // Observation capability is not a loaded/ready receipt.
                     const prepared=await remoteSpRequest(record,'prepareTavernSpOwner');
                     if(!prepared?.ownerId||typeof prepared.capability!=='string'||!prepared.capability||!Number.isSafeInteger(prepared.composerEpoch)||prepared.composerEpoch<1||prepared.sourceDigest!==remoteSpIdentity(record).sourceDigest||Number(prepared.lifecycleRevision)!==Number(record.context.lifecycleRevision||0))throw Error('SP 持久执行者观察连接身份无效');
-                    record.remoteIdentity={ownerId:prepared.ownerId,capability:prepared.capability};record.remoteComposerEpoch=prepared.composerEpoch;
-                    if(typeof createTavernSpRemoteSurface!=='function')throw Error('SP 原界面代理尚未载入');
-                    const recoveryCommand=async operation=>{
-                        if(operation?.kind==='ui'&&['recover','dialog','files','close'].includes(operation.command?.operation)){
-                            const reply=await remoteSpRequest(record,'commandTavernSpOwner',{operation});if(reply?.completed!==true)throw Error('SP 恢复界面回执未确认');if(operation.command?.operation==='dialog'&&reply.result?.delivered===true){record.remoteDialogAnswers=(record.remoteDialogAnswers||0)+1;record.remoteDialogRecovered?.();}return reply.result;
-                        }
-                        return remoteSpCommand(record,operation);
-                    };
-                    record.remoteSurface=createTavernSpRemoteSurface({window:hostWindow,document:hostDocument,container:record.container,frame:record.frame,sessionId:record.sessionId,identity:()=>remoteSpIdentity(record),command:recoveryCommand,retrySave:()=>retryRemoteSpSave(record),externalRecovery:true,onClose:()=>closeRecordUi(record,true),onNativeDialogPending:pending=>{record.remoteNativeDialogPending=pending},report:error=>reportError('SP 原界面',error)});
-                    record.remoteSurface.sync?.(prepared);
-                    const recover=async()=>{
-                        if(records.get(record.id)!==record||record.remoteDisposed||record.remoteUiReady||record.initializationFailed)return;
-                        try{
-                            const result=await recoveryCommand({kind:'ui',command:{operation:'recover'}});
-                            if(result?.notices?.some(item=>item.kind==='dialog'||item.kind==='file'))openRecordUi(record);
-                            record.remoteSurface?.observeRecovery?.(result);
-                        }catch(error){
-                            if(records.get(record.id)!==record||record.remoteDisposed){if(error?.name!=='AbortError'&&error?.code!=='DSH_TAVERN_RUNTIME_REPLACED')reportError('SP 原界面恢复',error);return;}
-                            record.remoteRecoveryError=String(error?.message||error);openRecordUi(record);record.remoteSurface?.sync?.({recoveryError:record.remoteRecoveryError});
-                        }
-                        finally{if(records.get(record.id)===record&&!record.remoteDisposed&&!record.remoteUiReady&&!record.initializationFailed)record.remoteRecoveryTimer=hostWindow.setTimeout(recover,400);}
-                    };
-                    void recover();
-                    record.remoteComposer=installTavernSpRemoteComposer({window:hostWindow,input:migrationHost.composerInput(record.sessionId),composerEpoch:prepared.composerEpoch,getRoot:()=>migrationHost.composerRoot(record.sessionId),current:()=>remoteSpViewerCurrent(record),running:()=>migrationHost.composerRunning(record.sessionId),command:operation=>remoteSpRequest(record,'commandTavernSpOwner',{operation}).then(reply=>{if(reply?.completed!==true)throw Error('SP 输入桥回执未确认');return reply.result}),report:error=>reportError('SP 真实输入框',error)});
-                    startRemoteSpSurfaceRequests(record);
+                    record.remoteIdentity={ownerId:prepared.ownerId,capability:prepared.capability};
+                    record.remoteComposerEpoch=prepared.composerEpoch;
+                    if(!record.backgroundRemoteSp){
+                        if(typeof createTavernSpRemoteSurface!=='function')throw Error('SP 原界面代理尚未载入');
+                        const recoveryCommand=async operation=>{
+                            if(operation?.kind==='ui'&&['recover','dialog','files','close'].includes(operation.command?.operation)){
+                                const reply=await remoteSpRequest(record,'commandTavernSpOwner',{operation});if(reply?.completed!==true)throw Error('SP 恢复界面回执未确认');if(operation.command?.operation==='dialog'&&reply.result?.delivered===true){record.remoteDialogAnswers=(record.remoteDialogAnswers||0)+1;record.remoteDialogRecovered?.();}return reply.result;
+                            }
+                            return remoteSpCommand(record,operation);
+                        };
+                        record.remoteSurface=createTavernSpRemoteSurface({window:hostWindow,document:hostDocument,container:record.container,frame:record.frame,sessionId:record.sessionId,identity:()=>remoteSpIdentity(record),command:recoveryCommand,retrySave:()=>retryRemoteSpSave(record),externalRecovery:true,onClose:()=>closeRecordUi(record,true),onNativeDialogPending:pending=>{record.remoteNativeDialogPending=pending},report:error=>reportError('SP 原界面',error)});
+                        record.remoteSurface.sync?.(prepared);
+                        const recover=async()=>{
+                            if(records.get(record.id)!==record||record.remoteDisposed||record.remoteUiReady||record.initializationFailed)return;
+                            try{
+                                const result=await recoveryCommand({kind:'ui',command:{operation:'recover'}});
+                                if(record.remoteCacheRetry)return;
+                                if(result?.notices?.some(item=>item.kind==='dialog'||item.kind==='file'))openRecordUi(record);
+                                record.remoteSurface?.observeRecovery?.(result);
+                            }catch(error){
+                                if(records.get(record.id)!==record||record.remoteDisposed){if(error?.name!=='AbortError'&&error?.code!=='DSH_TAVERN_RUNTIME_REPLACED')reportError('SP 原界面恢复',error);return;}
+                                if(record.remoteCacheRetry){reportError('SP 原界面恢复',error);return;}
+                                record.remoteRecoveryError=String(error?.message||error);openRecordUi(record);record.remoteSurface?.sync?.({recoveryError:record.remoteRecoveryError});
+                            }
+                            finally{if(records.get(record.id)===record&&!record.remoteDisposed&&!record.remoteUiReady&&!record.remoteCacheRetry&&!record.initializationFailed)record.remoteRecoveryTimer=hostWindow.setTimeout(recover,400);}
+                        };
+                        void recover();
+                        record.remoteComposer=installTavernSpRemoteComposer({window:hostWindow,input:migrationHost.composerInput(record.sessionId),composerEpoch:prepared.composerEpoch,getRoot:()=>migrationHost.composerRoot(record.sessionId),current:()=>remoteSpViewerCurrent(record),running:()=>migrationHost.composerRunning(record.sessionId),command:operation=>remoteSpRequest(record,'commandTavernSpOwner',{operation}).then(reply=>{if(reply?.completed!==true)throw Error('SP 输入桥回执未确认');return reply.result}),report:error=>reportError('SP 真实输入框',error)});
+                        startRemoteSpSurfaceRequests(record);
+                    }
                     // The owner reads its complete context from storage. Attach
                     // carries only the authenticated identity, never a Chat copy.
-                    let dialogAnswersBeforeAttach=record.remoteDialogAnswers||0;let result=await remoteSpRequest(record,'attachTavernSpOwner');
-                    while(result?.recoveryRequired===true||result?.dialogRecoveryRequired===true){
-                        record.remoteSaveRecoveryRequired=result.recoveryRequired===true;record.remoteSurface.sync?.(result);openRecordUi(record);
-                        if(result.dialogRecoveryRequired===true){if((record.remoteDialogAnswers||0)===dialogAnswersBeforeAttach)await new Promise((resolve,reject)=>{record.remoteDialogRecovered=resolve;record.remoteDialogRecoveryReject=reject;});}
-                        else await new Promise((resolve,reject)=>{record.remoteSaveRecovered=resolve;record.remoteSaveRecoveryReject=reject;});
-                        if(!remoteSpViewerCurrent(record))throw Error('SP 保存恢复界面已退出');
-                        dialogAnswersBeforeAttach=record.remoteDialogAnswers||0;result=await remoteSpRequest(record,'attachTavernSpOwner');
-                    }
-                    record.remoteSaveRecoveryRequired=false;delete record.remoteSaveRecovered;delete record.remoteSaveRecoveryReject;delete record.remoteDialogRecovered;delete record.remoteDialogRecoveryReject;
+                    const dialogAnswers=record.remoteDialogAnswers||0;
+                    let result=await remoteSpRequest(record,'attachTavernSpOwner');
+                    if(!record.backgroundRemoteSp&&(result?.recoveryRequired===true||result?.dialogRecoveryRequired===true))
+                        result=await recoverRemoteSp(record,result,dialogAnswers,()=>records.get(record.id)===record&&!record.remoteDisposed&&activeSessionId===record.sessionId&&!record.initializationCancelled&&!record.initializationFailed&&record.remoteIdentity?.capability===prepared.capability);
                     applyRemoteSpState(record,result);
-                    record.remoteUiReady=true;if(record.remoteRecoveryTimer)hostWindow.clearTimeout(record.remoteRecoveryTimer);
-                    record.remoteSurface.sync?.(result);
-                    if(record.window&&!record.container.hidden||[...requestedUi].some(kind=>uiRequestMatchesRecord(kind,record)))openRecordUi(record);
+                    if(!record.backgroundRemoteSp){
+                        record.remoteSaveRecoveryRequired=false;
+                        record.remoteUiReady=true;if(record.remoteRecoveryTimer)hostWindow.clearTimeout(record.remoteRecoveryTimer);
+                        if(record.window&&!record.container.hidden||[...requestedUi].some(kind=>uiRequestMatchesRecord(kind,record)))openRecordUi(record);
+                    }
                     record.remoteAttachmentPending=false;if(record.remoteRefreshRequested)refreshRemoteSp(record);maybeAnnounceReady();return result;
                 })();
                 void record.remoteAttached.catch(error=>{
                     if(records.get(record.id)!==record)return;
                     record.remoteAttachmentPending=false;
+                    if(record.backgroundRemoteSp){record.initializationWorkPending=false;record.initializationWorkError=String(error?.message||error);}
                     record.initializationFailed=true;record.initializationWorkFailed=true;
                     for(const script of record.scripts.values())script.initializationFailed=true;
                     reportError('SP 持久执行者初始化',error);publishInitializationState();
@@ -14106,8 +14518,10 @@ function tavernFrameAssetBootstrap(access) {
             function createRecord(sessionId, scripts, context, trustedCardMode, recordId = "shared", uiKind = "", policy = {}) {
                 const name = uiKind ? scripts[0].name : "共享脚本沙箱";
 				const artifactOwner=token();
-				const container = ensureRoot(recordId, uiKind ? name : "原版脚本界面");
-				const frame = hostDocument.createElement("iframe");
+                const remoteOwner=options?.spOwned!==true&&options?.ownedSp!==true&&scripts.length===1&&scripts[0].id==='extension-sp-database'&&scripts[0].remoteSp===true;
+                const backgroundRemoteSp=remoteOwner&&options?.background===true;
+				const container = backgroundRemoteSp ? null : ensureRoot(recordId, uiKind ? name : "原版脚本界面");
+				const frame = backgroundRemoteSp ? null : hostDocument.createElement("iframe");
 				const fingerprint = scripts.map(function (script) { return script.id + "\n" + (script.sourceDigest || script.content)+"\nstartup="+JSON.stringify(script.mvuInitialization||null)+'\nremoteSp='+String(script.remoteSp===true); }).join("\n---\n") + "\ntrusted=" + String(trustedCardMode) + "\nchat=" + String(context.chatId || "") + "\nlifecycle=" + Number(context.lifecycleRevision || 0) + "\npolicy=" + JSON.stringify(policy) + "\nmvu=" + JSON.stringify(mvuDependency);
 				const record = {
 					id: recordId, container, uiKind, policy, mvuEpoch:++mvuDependencyEpoch,
@@ -14126,7 +14540,7 @@ function tavernFrameAssetBootstrap(access) {
 					compatibilityPending: new Map(),
 					compatibilityTail: Promise.resolve(),
 					compatibilityTimer: null,
-					hostArtifacts: trustedCardMode && !uiKind ? createTavernHostArtifactScope({ document: hostDocument,ownerToken:artifactOwner }) : null,
+					hostArtifacts: frame && trustedCardMode && !uiKind ? createTavernHostArtifactScope({ document: hostDocument,ownerToken:artifactOwner }) : null,
 					frame: frame,
 					loaded: false,
 					context: context,
@@ -14137,10 +14551,10 @@ function tavernFrameAssetBootstrap(access) {
 					lastRuntimeError: "",
 					scripts: new Map(scripts.map(function (script) { return [String(script.id), { id: String(script.id), sourceDigest:script.sourceDigest || script.content, system:script.system || '', mvuInitialization:script.mvuInitialization || null, name: String(script.name || script.id), loaded: false, subscriptionsReady: false, initializationFailed: false }]; }))
 				};
-                if(options?.spOwned!==true&&options?.ownedSp!==true&&scripts.length===1&&scripts[0].id==='extension-sp-database'&&scripts[0].remoteSp===true){
-                    record.remoteOwner=true;record.initializationWorkPending=true;
-                    frame.title=name;frame.sandbox='allow-scripts';
-                    container.appendChild(frame);records.set(record.id,record);
+                if(remoteOwner){
+                    record.remoteOwner=true;record.backgroundRemoteSp=backgroundRemoteSp;record.initializationWorkPending=true;
+                    if(frame){frame.title=name;frame.sandbox='allow-scripts';container.appendChild(frame);}
+                    records.set(record.id,record);
                     attachRemoteSp(record);return record;
                 }
 				frame.title = uiKind ? name : "人物卡共享脚本沙箱";
@@ -14150,7 +14564,8 @@ function tavernFrameAssetBootstrap(access) {
                 const mvuReady = dependency?.state.phase === 'ready' && !scripts.some(script => String(script.id) === mvuDependency.id) ? { events: dependency.state.events } : null;
                 const participants=scripts.map(script=>unloadAccess?.participants?.find(p=>p.scriptId===script.id&&p.sourceDigest===(script.sourceDigest||script.content)));
                 const spUnload=participants.length&&participants.every(Boolean)&&unloadAccess.lifecycleRevision===Number(context.lifecycleRevision||0)?{unloadId:unloadAccess.unloadId,participants}:null;
-                frame.srcdoc = buildTavernHelperScriptDocument({ ...(spUnload?{spUnload}:{}),token: record.token, scripts: scripts, officialMvu:Boolean(mvuDependency), mvuCoreId:mvuDependency?.id, mvuReady, background:options?.background===true, persistentOwner:options?.persistentOwner===true||options?.spOwned===true||options?.ownedSp===true, relayEvents:true, context: projectTavernScriptContext(context,scripts.map(script=>String(script.id)),policy), trustedCardMode: trustedCardMode, networkAllowed:policy.capabilities?.includes('network'),assetAccess:policy.assetAccess });
+                const projected = projectTavernScriptContext(context, scripts.map(script => String(script.id)), policy, false);
+                frame.srcdoc = buildTavernHelperScriptDocument({ ...(spUnload?{spUnload}:{}),token: record.token, scripts: scripts, officialMvu:Boolean(mvuDependency), mvuCoreId:mvuDependency?.id, mvuReady, background:options?.background===true, persistentOwner:options?.persistentOwner===true||options?.spOwned===true||options?.ownedSp===true, relayEvents:true, context: projected, trustedCardMode: trustedCardMode, networkAllowed:policy.capabilities?.includes('network'),assetAccess:policy.assetAccess });
 				frame.addEventListener("load", function () {
 					if (records.get(record.id) !== record) return;
 					record.loaded = true;
@@ -14283,7 +14698,7 @@ function tavernFrameAssetBootstrap(access) {
 			function receive(event) {
 				const data = event && event.data;
 				if (!data || !data.token) return;
-				const record = Array.from(records.values()).find(function (item) { return item.token === data.token && event.source === item.frame.contentWindow; });
+				const record = Array.from(records.values()).find(function (item) { return item.frame && item.token === data.token && event.source === item.frame.contentWindow; });
 				if (!record) return;
                 if(data.type==='dsh-tavern-helper-context-resync'){post(record,{type:'dsh-tavern-helper-context',context:record.context,forceSnapshot:true});return;}
                 const databaseMessage=data.type==='dsh-tavern-original-database-ready'&&(options?.ownedSp===true||options?.spOwned===true)?{...data,ready:data.ready===true}:data;
@@ -14295,7 +14710,10 @@ function tavernFrameAssetBootstrap(access) {
                         record.initializationWorkTimedOut = false;
                         publishInitializationState();
                     }
-                    if(data.type==='dsh-tavern-original-database-ready'&&(options?.ownedSp===true||options?.spOwned===true))publishInitializationState();
+                    if(data.type==='dsh-tavern-original-database-ready'&&(options?.ownedSp===true||options?.spOwned===true)){
+                        record.cacheRetrySignal=data.ready===false&&data.cacheRetryAvailable===true;
+                        publishInitializationState();
+                    }
                     return;
                 }
                 if(data.type==='dsh-tavern-helper-slash-commands'){
@@ -14525,7 +14943,7 @@ function tavernFrameAssetBootstrap(access) {
 						const relay = {rootEventId: parentEvent?.rootEventId || '', ancestors,displayTarget:parentEvent?.displayTarget,displayCurrent:parentEvent?.displayCurrent};
 						let args = clone(data.args.args);
 						for (const target of records.values()) {
-							if (target === record || (!target.subscriptions.has(name)&&!(target.remoteOwner&&(!target.loaded||!target.subscriptionsReady)&&!target.initializationFailed))) continue;
+							if (target === record || (!target.subscriptions.has(name)&&!(target.remoteOwner&&(!target.loaded||!target.subscriptionsReady)&&(!target.initializationFailed||target.backgroundRemoteSp)))) continue;
 							const access = tavernEventRelayAccess(record, target);
 							if (!access.deliver) continue;
 							if (records.get(record.id) !== record || (data.eventId && pendingEvents.get(record.id + '\n' + data.eventId) !== parentEvent)) throw Error('脚本事件已失效');
@@ -14698,7 +15116,10 @@ function tavernFrameAssetBootstrap(access) {
                     const record=[...records.values()].find(item=>!item.remoteOwner&&item.scripts.has('extension-sp-database'));
                     if(!record)return null;
                     const script=record.scripts.get('extension-sp-database');
-                    return {loaded:record.loaded,subscriptionsReady:record.subscriptionsReady,subscriptions:[...record.subscriptions],databaseReady:record.databaseReady===true,ready:record.databaseReady===true&&record.readyAnnounced===true&&!record.initializationWorkPending&&!record.initializationWorkWaiting&&!record.initializationWorkFailed&&!record.initializationWorkTimedOut&&!record.initializationFailed&&!script.initializationFailed,lifecycleRevision:Number(record.context.lifecycleRevision||0),chatId:record.context.chatId,sourceDigest:script.sourceDigest,contextRevision:record.context.contextRevision||'',databaseTemplates:record.databaseCatalog||[],initializationFailed:record.initializationFailed===true||record.initializationWorkFailed===true||script.initializationFailed===true,actualInitializationError:script.initializationFailed?String(script.initializationError||'SP 原包初始化失败'):record.initializationWorkFailed?String(record.initializationWorkError||'SP 原包初始化工作失败'):''};
+                    const started=record.readyAnnounced===true&&!record.initializationWorkPending&&!record.initializationWorkWaiting&&!record.initializationWorkFailed&&!record.initializationWorkTimedOut&&!record.initializationCancelled&&!record.initializationFailed&&!script.initializationFailed;
+                    return {loaded:record.loaded,subscriptionsReady:record.subscriptionsReady,subscriptions:[...record.subscriptions],databaseReady:record.databaseReady===true,ready:record.databaseReady===true&&started,
+                        ...(started&&record.cacheRetryAvailable===true&&records.size===1&&record.databaseReady===false?{cacheRetryAvailable:true}:{}),
+                        lifecycleRevision:Number(record.context.lifecycleRevision||0),chatId:record.context.chatId,sourceDigest:script.sourceDigest,contextRevision:record.context.contextRevision||'',databaseTemplates:record.databaseCatalog||[],initializationFailed:record.initializationFailed===true||record.initializationWorkFailed===true||script.initializationFailed===true,actualInitializationError:script.initializationFailed?String(script.initializationError||'SP 原包初始化失败'):record.initializationWorkFailed?String(record.initializationWorkError||'SP 原包初始化工作失败'):''};
                 },
                 emitOwned:async function(event){
                     if(options?.spOwned!==true&&options?.ownedSp!==true)throw Error('当前执行器不是 SP 持久执行者');
@@ -14830,7 +15251,11 @@ function tavernFrameAssetBootstrap(access) {
 						item.readyAnnounced && item.subscriptionsReady && !item.initializationWorkPending &&
 						!item.initializationWorkFailed && !item.initializationWorkWaiting && !item.initializationWorkTimedOut && !item.initializationFailed &&
 						[...item.scripts.values()].every(script=>script.subscriptionsReady && !script.initializationFailed)) ? readyChat : '';
-					return { sessionId: activeSessionId, chatReadyId, lifecycleRevision:Number(record?.context?.lifecycleRevision||0), ...((options?.ownedSp===true||options?.spOwned===true)?{spDatabaseReady:[...records.values()].some(item=>!item.remoteOwner&&item.scripts.has('extension-sp-database')&&item.databaseReady===true)}:{}), ...(mvuCompanionFailure()?{initializationBlocked:true,initializationBlockReason:mvuCompanionFailure()}:{}), frameCount: records.size, scriptIds: scripts.map(function (script) { return script.id; }), localScriptIds:[...records.values()].filter(record=>!record.remoteOwner).flatMap(record=>[...record.scripts.keys()]), scripts: scripts, ...(record && record.mvuCoreId ? { mvuDataReady: mvuDataReady(record), mvuVersionSelection:record.mvuVersionSelection } : {}), ...(record && record.mvuLoadState ? { mvuLoadState: record.mvuLoadState } : {}), ...(mvuCoreFailed ? { mvuCoreFailed: true } : {}), ...(initializationError ? { initializationError: initializationError } : {}) };
+					const spReadiness=(options?.ownedSp===true||options?.spOwned===true)?{
+						spDatabaseReady:localRecords.some(item=>item.scripts.has('extension-sp-database')&&item.databaseReady===true),
+						...(chatReadyId&&records.size===1&&localRecords[0]?.cacheRetryAvailable===true?{spCacheRetryAvailable:true}:{})
+					}:{};
+					return { sessionId: activeSessionId, chatReadyId, lifecycleRevision:Number(record?.context?.lifecycleRevision||0), ...spReadiness, ...(mvuCompanionFailure()?{initializationBlocked:true,initializationBlockReason:mvuCompanionFailure()}:{}), frameCount: records.size, scriptIds: scripts.map(function (script) { return script.id; }), localScriptIds:[...records.values()].filter(record=>!record.remoteOwner).flatMap(record=>[...record.scripts.keys()]), scripts: scripts, ...(record && record.mvuCoreId ? { mvuDataReady: mvuDataReady(record), mvuVersionSelection:record.mvuVersionSelection } : {}), ...(record && record.mvuLoadState ? { mvuLoadState: record.mvuLoadState } : {}), ...(mvuCoreFailed ? { mvuCoreFailed: true } : {}), ...(initializationError ? { initializationError: initializationError } : {}) };
 				}
 			});
 		}
@@ -15211,6 +15636,13 @@ function tavernFrameAssetBootstrap(access) {
 		// companion waiting for it) is unready. Variable settlement still needs full readiness.
 		function tavernScriptGeneralReady(inspection) {
 			if (tavernScriptRuntimeReady(inspection)) return true;
+			if (inspection?.spDatabaseReady === false && inspection.spCacheRetryAvailable === true) {
+				const script = inspection.scripts?.[0];
+				return Boolean(inspection.chatReadyId) &&
+					!inspection.initializationError && !inspection.initializationBlocked && inspection.mvuDataReady !== false &&
+					inspection.scripts?.length === 1 && script?.id === 'extension-sp-database' &&
+					script.loaded === true && script.subscriptionsReady === true && !script.initializationFailed;
+			}
 			// A core that is still loading keeps the full wait, so a normal start delivers
 			// every event; only an ended, failed core attempt releases the ordinary scripts.
 			if (!inspection || inspection.mvuCoreFailed !== true) return false;

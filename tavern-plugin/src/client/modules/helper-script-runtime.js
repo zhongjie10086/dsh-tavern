@@ -86,17 +86,33 @@
                 return kind === (record.uiKind || "shared") || (kind.startsWith('script:') && record.scripts.has(kind.slice(7)));
             }
             let initializationStateKey = "";
+            // A cache rejection is evidence about an already running original.
+            // It must never complete the script's first CHAT_CHANGED or hydration.
+            function updateOwnedSpReadiness(record,script) {
+                const started=records.size===1&&!record.remoteOwner&&record.sessionId===activeSessionId&&record.scripts.size===1&&
+                    record.context.chatId&&script.sourceDigest&&record.loaded&&script.loaded&&record.readyAnnounced&&
+                    record.subscriptionsReady&&script.subscriptionsReady&&script.subscriptions?.size>0&&record.subscriptions.size>0&&
+                    !record.initializationWorkPending&&!record.initializationWorkWaiting&&!record.initializationWorkFailed&&
+                    !record.initializationWorkTimedOut&&!record.initializationCancelled&&!record.initializationFailed&&!script.initializationFailed;
+                if(started&&record.databaseReady===true)record.spStarted=true;
+                record.cacheRetryAvailable=Boolean(started&&record.spStarted&&record.databaseReady===false&&record.cacheRetrySignal);
+                if(!started)record.cacheRetrySignal=false;
+            }
             function publishInitializationState() {
                 // Formal failures invalidate unsent work even if the owner is
                 // still waiting for an explicit native confirmation/recovery.
                 // Presentation-only waiting/timed-out flags are not failures.
                 databaseProviders.invalidate();
                 const scripts = Array.from(records.values()).flatMap(record => Array.from(record.scripts.values()).map(script => ({ record, script })));
+                if(options?.ownedSp===true||options?.spOwned===true)for(const {record,script} of scripts){
+                    if(script.id==='extension-sp-database')updateOwnedSpReadiness(record,script);
+                }
                 const pending = scripts.filter(({ record, script }) => record.initializationWorkPending || record.initializationWorkWaiting || (!script.subscriptionsReady && !script.initializationFailed) || ((options?.ownedSp===true||options?.spOwned===true)&&script.id==='extension-sp-database'&&record.databaseReady!==true&&!script.initializationFailed&&!record.initializationWorkFailed&&!record.initializationWorkTimedOut)).length;
                 const failed = scripts.filter(({ record, script }) => script.initializationFailed || record.initializationWorkFailed || record.initializationWorkTimedOut || (script.id === record.mvuCoreId && mvuInitializationError(record))).length;
                 const mvuPending = Array.from(records.values()).some(record => record.mvuCoreId && !mvuInitializationError(record) && !mvuDataReady(record));
                 const state = scripts.length ? { sessionId: activeSessionId, phase: mvuCompanionFailure() ? "failed" : pending || mvuPending ? "initializing" : failed ? "failed" : "ready", total: scripts.length, pending, failed:Math.max(failed,mvuCompanionFailure()?1:0), spTimedOut: Array.from(records.values()).some(record => record.initializationWorkTimedOut === true) } : null;
-                const key = JSON.stringify(state);
+                // Notify the lease even when presentation remains "initializing".
+                const key = JSON.stringify(state)+(scripts.some(({record})=>record.cacheRetryAvailable)?':cache-retry':'');
                 if (key === initializationStateKey) return;
                 initializationStateKey = key;
                 options?.onInitializationState?.(state);
@@ -198,12 +214,7 @@
 				if (!context.scriptVariables || typeof context.scriptVariables !== "object") context.scriptVariables = clone(previous.scriptVariables || {});
 				context.playerName = String(context.playerName || "你");
 				context.characterName = String(context.characterName || context.character && context.character.name || "角色");
-				function decorate(message) {
-					message.is_user = message.role === "user";
-					message.is_system = message.role === "system";
-					if (!message.name) message.name = message.is_user ? context.playerName : context.characterName;
-					message.mes = String(message.message || "");
-				}
+				function decorate(message) { decorateScriptMessage(message, context); }
 				if (history) context.messages = decorateOwnedHistory(history, context, decorate);
 				else for (const message of Array.isArray(context.messages) ? context.messages : []) decorate(message);
 				return context;
@@ -223,7 +234,29 @@
 				context.playerName = String(view && view.playerName || "你");
 				context.characterName = String(character && character.name || "角色");
 				context.worldbook = view && view.tavernHelperWorldbook || null;
-                const decorated=decorateHelperContext(context);helperContextMemo=revision?{revision,context:decorated}:null;return decorated;
+                // A single local consumer has no sibling to reuse its row
+                // signatures. The remote SP placeholder has no script document.
+                const rows = context.messages;
+                const shared = options?.spOwned !== true && scripts.length > 1 && Array.isArray(rows)
+                    && scripts.filter(script => !script.remoteSp).length > 1
+                    && !("toJSON" in context || "toJSON" in Array.prototype);
+                let historyJson, history;
+                if (shared) {
+                    // Split the existing JSON clone at the original field position.
+                    // Keep the original key even if an earlier getter installs
+                    // rows.toJSON. JSON.stringify looks it up exactly once.
+                    context.messages = {toJSON() {
+                        historyJson = JSON.stringify({__proto__: null, messages: rows});
+                        return [];
+                    }};
+                }
+                const decorated = decorateHelperContext(context);
+                if (shared) {
+                    history = restoreLocalScriptHistory(historyJson, decorated, helperContextMemo?.history);
+                    prepareScriptFields(decorated);
+                }
+                helperContextMemo = revision || history ? {revision, context: decorated, history} : null;
+                return decorated;
 			}
 			function post(record, message, delivery) {
                 if(record.remoteOwner){
@@ -299,7 +332,7 @@
 			}
             const remoteUiClosures=new Set();
             function closeRemoteSpUi(record){
-                if(!record.remoteOwner||!record.remoteIdentity)return Promise.resolve();
+                if(!record.remoteOwner||record.backgroundRemoteSp||!record.remoteIdentity)return Promise.resolve();
                 if(record.remoteClosePromise)return record.remoteClosePromise;
                 // Start the authenticated keepalive while the viewer lease and
                 // record are still valid. Retirement waits for this reply.
@@ -335,9 +368,9 @@
 				if (record.initializationTimer) hostWindow.clearTimeout(record.initializationTimer);
                 if (record.initializationWorkTimer) hostWindow.clearTimeout(record.initializationWorkTimer);
 				if (record.mvuDataTimer) hostWindow.clearTimeout(record.mvuDataTimer);
-				if (record.trustedCardMode) releaseTavernHostJQueryHandlers(hostWindow, record.frame.contentWindow);
+				if (record.trustedCardMode && record.frame) releaseTavernHostJQueryHandlers(hostWindow, record.frame.contentWindow);
 				record.window?.dispose(); record.container?.remove(); uiRoots.delete(id); if (id === "shared") root = null;
-                record.frame.remove();
+                record.frame?.remove();
 				if (record.hostArtifacts) record.hostArtifacts.dispose();
                 if (record.releaseInsertions) record.releaseInsertions();
 				records.delete(id);
@@ -352,6 +385,7 @@
                 }
             }
             function openRecordUi(record) {
+                if(record.backgroundRemoteSp)return;
                 requestedUi.add(record.uiKind || "shared");
                 if(record.remoteOwner){
                     if(!record.window)record.window=createTavernScriptWindow(hostWindow,record.container,()=>closeRecordUi(record),()=>retryRemoteSpSave(record).catch(error=>reportError('SP 原保存重试',error)), {key:record.id,title:record.name});
@@ -481,7 +515,7 @@
                 } catch(error) {closeEventId(key);throw error;}
                 finally {hostWindow.clearTimeout(timer);pendingEvents.delete(key);}
             }
-			async function emitToRecord(record, name, args, context, diagnostics, hostEventId, excludedScriptIds, onlyScriptIds, relay) {
+			async function emitToRecord(record, name, args, context, diagnostics, hostEventId, excludedScriptIds, onlyScriptIds, relay, general=false) {
 				if (Array.isArray(excludedScriptIds) && Array.from(record.scripts.keys()).every(id => excludedScriptIds.includes(id))) return Promise.resolve(args);
                 if(record.remoteOwner&&(!record.loaded||!record.subscriptionsReady)&&!record.initializationFailed){
                     hostEventId=String(hostEventId||'')||'remote-sp-event-'+(++eventSequence);
@@ -500,12 +534,20 @@
 					if (diagnostics) diagnostics.push({ kind: "initialization", name: name, level: "error", ready: false, initializationFailed: true, scriptId: "__dsh_official_mvu__", message: initializationError });
 					return Promise.reject(new Error(initializationError));
 				}
-				if (diagnostics) diagnostics.push({ kind: "dispatch", name: name, ready: record.subscriptionsReady, initializationFailed: record.initializationFailed, subscribed: record.subscriptions.has(String(name)) });
-				if (!record.loaded || !record.subscriptionsReady || record.initializationFailed) return Promise.resolve(args);
-				if (context && typeof context === "object") {
+                const ready=record.loaded&&record.subscriptionsReady&&!record.initializationFailed;
+				if (ready && context && typeof context === "object") {
+                    if(record.backgroundRemoteSp&&(context.chatId!==record.context.chatId||Number(context.lifecycleRevision||0)!==Number(record.context.lifecycleRevision||0)))throw Error('SP 后台事件对话身份已变化，事件未执行');
 					record.context = decorateHelperContext(context, record.context);
 					post(record, { type: "dsh-tavern-helper-context", context: record.context });
 				}
+                // A refresh may change the subscription list or require manual recovery.
+                if(record.backgroundRemoteSp&&record.remoteRefreshing)await record.remoteRefreshing;
+				if (diagnostics) diagnostics.push({ kind: "dispatch", name: name, ready: record.subscriptionsReady, initializationFailed: record.initializationFailed, subscribed: record.subscriptions.has(String(name)) });
+                if(record.backgroundRemoteSp){
+                    if(!ready||record.initializationWorkFailed||record.initializationCancelled)throw Error(record.initializationWorkError||'SP 后台附着未完成，事件未执行');
+                    if(records.get(record.id)!==record||record.remoteDisposed||!record.remoteIdentity?.ownerId||!record.remoteIdentity.capability)throw Error('SP 后台连接已失效，事件未执行');
+                }
+				if (!ready) return Promise.resolve(args);
 				const coreStartup = Boolean(record.mvuCoreId && name === "CHAT_CHANGED" && hostEventId === "startup:"+record.token && record.initializationWorkPending && args[0] && args[0] === record.context.chatId && onlyScriptIds?.includes(record.mvuCoreId));
                 // Card-provided cores may initialize during module evaluation without a chat listener.
                 if (!record.subscriptions.has(String(name))) {
@@ -516,6 +558,7 @@
                     return Promise.resolve(args);
                 }
                 if(record.remoteOwner){
+                    if(record.remoteSaveRecoveryRequired||record.remoteCacheRetry&&(!record.backgroundRemoteSp||!general))throw Error('SP 查看缓存尚未恢复，事件未执行');
                     const eventId=String(hostEventId||'')||'remote-sp-event-'+(++eventSequence),pendingKey=record.id+'\n'+eventId;
                     if(closedEventIds.has(pendingKey)||pendingEvents.has(pendingKey))return Promise.reject(Error('SP 远程事件标识已使用'));
                     const delivery=new Promise((resolve,reject)=>{
@@ -597,7 +640,8 @@
                     throw Object.assign(new Error(blocked),{code:'DSH_MVU_VALIDATION_PENDING'});
                 }
 				const general = workContract?.general === true && !settlement && !cardSettlement;
-				if(!general && !Array.isArray(onlyScriptIds) && [...records.values()].some(record=>!record.loaded||!record.subscriptionsReady) && ![...records.values()].some(record=>record.initializationFailed||mvuInitializationError(record)))return current;
+                let remoteInitializationError;
+				if(!general && !Array.isArray(onlyScriptIds) && [...records.values()].some(record=>!record.backgroundRemoteSp&&(!record.loaded||!record.subscriptionsReady)) && ![...records.values()].some(record=>record.initializationFailed||mvuInitializationError(record)))return current;
 				for (const record of records.values()) {
 					if(Array.isArray(onlyScriptIds)&&!onlyScriptIds.some(id=>record.scripts.has(String(id))))continue;
 					// R8 1.5: an ordinary event passes over a core that is not usable instead of
@@ -606,8 +650,11 @@
 						if(name==="MESSAGE_RECEIVED" && record.scripts.get(record.mvuCoreId)?.system==="card-mvu" && String(hostEventId||"").startsWith("journal:") && Array.isArray(diagnostics))diagnostics.push({kind:"card-mvu-deferred-v1",name:String(name),scriptId:record.mvuCoreId,message:"卡核心尚未就绪，变量结算延后"});
 						continue;
 					}
-					try { current = await emitToRecord(record, name, current, context, diagnostics, hostEventId, excludedScriptIds, onlyScriptIds); }
+					try { current = await emitToRecord(record, name, current, context, diagnostics, hostEventId, excludedScriptIds, onlyScriptIds, undefined, general); }
                     catch(error){
+                        // A failed attach has no SP delivery receipt. Let other ordinary
+                        // listeners run once, then fail the original host event.
+                        if(general&&record.backgroundRemoteSp&&record.initializationWorkFailed){remoteInitializationError=error;continue;}
                         if(record.remoteOwner&&record.remoteIdentity){
                             const later=[...records.values()].slice([...records.values()].indexOf(record)+1);
                             const outstanding=later.some(next=>next.loaded&&next.subscriptionsReady&&!next.initializationFailed&&next.subscriptions.has(String(name))&&(!Array.isArray(onlyScriptIds)||onlyScriptIds.some(id=>next.scripts.has(String(id))))&&(!Array.isArray(excludedScriptIds)||![...next.scripts.keys()].every(id=>excludedScriptIds.includes(id))));
@@ -616,6 +663,7 @@
                         throw error;
                     }
 				}
+                if(remoteInitializationError)throw remoteInitializationError;
 				return current;
 			}
 			function clear() {
@@ -631,6 +679,7 @@
                 for(const container of uiRoots.values()) container.remove(); uiRoots.clear();
 				root = null;
 				previous = null;
+                helperContextMemo = null;
 				readinessKey = "";
 				announcedReadinessKey = "";
 				closedEventIds.clear();
@@ -682,22 +731,61 @@
                 if(records.get(record.id)!==record||record.remoteDisposed)throw Object.assign(Error('SP 界面已退出，操作未完成'),{code:'DSH_TAVERN_RUNTIME_REPLACED'});
                 const expected=remoteSpIdentity(record),controller=new hostWindow.AbortController();
                 (record.remoteControllers||=new Set()).add(controller);
-                let timer;
+                let timer,abort,result;
                 const nativeDialogBudget=method==='attachTavernSpOwner'||method==='commandTavernSpOwner'&&args.operation?.kind==='ui'&&['input','open'].includes(args.operation.command?.operation);
-                if(nativeDialogBudget){let remaining=91000,last=now();const check=()=>{const at=now();if(!record.remoteNativeDialogPending)remaining-=Math.max(0,at-last);last=at;if(remaining<=0){controller.abort();return}timer=hostWindow.setTimeout(check,Math.min(1000,remaining))};check()}else timer=hostWindow.setTimeout(()=>controller.abort(),91000);
-                let result;
-                try{result=await invoke(method,{...args,...expected},record.sessionId,{signal:controller.signal});}
-                finally{hostWindow.clearTimeout(timer);record.remoteControllers?.delete(controller);}
-                if(records.get(record.id)!==record||record.remoteDisposed||Number(record.context.lifecycleRevision||0)!==expected.lifecycleRevision)throw Object.assign(Error('SP 对话身份已变化'),{code:'DSH_TAVERN_RUNTIME_REPLACED'});
+                if(record.backgroundRemoteSp)timer=hostWindow.setTimeout(()=>controller.abort(Error('SP 后台请求回执超时，操作结果未确认')),91000);
+                else if(nativeDialogBudget){let remaining=91000,last=now();const check=()=>{const at=now();if(!record.remoteNativeDialogPending)remaining-=Math.max(0,at-last);last=at;if(remaining<=0){controller.abort();return}timer=hostWindow.setTimeout(check,Math.min(1000,remaining))};check()}else timer=hostWindow.setTimeout(()=>controller.abort(),91000);
+                try{
+                    const request=invoke(method,{...args,...expected},record.sessionId,{signal:controller.signal});
+                    // The background bridge ignores the signal. Bound the local wait
+                    // without assuming the owner stopped or retrying its work.
+                    if(record.backgroundRemoteSp){
+                        const cancelled=new Promise((_,reject)=>{
+                            abort=()=>reject(controller.signal.reason);
+                            if(controller.signal.aborted)abort();
+                            else controller.signal.addEventListener('abort',abort,{once:true});
+                        });
+                        result=await Promise.race([request,cancelled]);
+                    }else result=await request;
+                }finally{
+                    if(abort)controller.signal.removeEventListener('abort',abort);
+                    hostWindow.clearTimeout(timer);record.remoteControllers?.delete(controller);
+                }
+                const current=remoteSpIdentity(record);
+                if(records.get(record.id)!==record||record.remoteDisposed||current.chatId!==expected.chatId||current.lifecycleRevision!==expected.lifecycleRevision||current.sourceDigest!==expected.sourceDigest||current.ownerId!==expected.ownerId||current.capability!==expected.capability)throw Object.assign(Error('SP 对话身份已变化'),{code:'DSH_TAVERN_RUNTIME_REPLACED'});
                 return result;
             }
             async function retryRemoteSpSave(record){
-                const reply=await remoteSpRequest(record,'commandTavernSpOwner',{operation:{kind:'retry-save'}});
-                if(reply?.completed!==true||reply.result?.saved!==true)throw Error('SP 仅保存恢复未获确认');
-                record.remoteSaveRecovered?.();return reply.result;
+                if(record.remoteRetryPending)return record.remoteRetryPending;
+                if(record.remoteSaveRecoveryRequired&&!record.remoteSaveRecovered)throw Error(record.remoteCacheRetry?'SP 正在重新连接原实例':'SP 保存已确认，正在重新连接原实例');
+                record.remoteRetryPending=(async()=>{
+                    const recheck=record.remoteCacheRecheck;
+                    if(!record.remoteSaveUnconfirmed){
+                        try{
+                            const reply=await remoteSpRequest(record,'commandTavernSpOwner',{operation:{kind:'retry-save'}});
+                            if(reply?.completed!==true||reply.result?.saved!==true)throw Error('SP 仅保存恢复未获确认');
+                            record.remoteSaveRecovered?.();return reply.result;
+                        }catch(error){
+                            if(!recheck)throw error;
+                            record.remoteSaveUnconfirmed={error};
+                        }
+                    }
+                    // A lost reply never authorizes replay. While even the read is
+                    // uncertain the next click can only inspect this attachment.
+                    const {error}=record.remoteSaveUnconfirmed;
+                    let state;
+                    try{state=await recheck();}
+                    catch(checkError){reportError('SP 查看缓存状态复核',checkError);throw error;}
+                    delete record.remoteSaveUnconfirmed;
+                    if(!state)throw error;
+                    record.remoteSaveRecovered({...state,cacheReconnected:true});
+                    return {cacheAvailable:true};
+                })();
+                try{return await record.remoteRetryPending;}finally{delete record.remoteRetryPending;}
             }
             async function remoteSpCommand(record,operation,delivery){
                 await record.remoteAttached;
+                if((record.remoteSaveRecoveryRequired||record.remoteCacheRetry)&&operation.operation?.kind!=='zero-stop')throw Object.assign(Error('SP 保存尚未恢复，操作未发送'),{code:'SP_DATABASE_NOT_EXECUTED',notExecuted:true});
                 if(delivery&&!delivery.begin())throw Object.assign(Error('数据库调用已取消或失效，操作未发送'),{code:'SP_DATABASE_NOT_EXECUTED',notExecuted:true});
                 const reply=await remoteSpRequest(record,'commandTavernSpOwner',{operation});
                 if(reply?.completed!==true)throw Error('SP 原API操作完成回执未获确认');
@@ -706,16 +794,62 @@
                 return reply.result;
             }
             function applyRemoteSpState(record,result){
-                const expected=remoteSpIdentity(record);
-                if(!result?.ownerId||result.sourceDigest!==expected.sourceDigest||Number(result.lifecycleRevision)!==expected.lifecycleRevision||result.loaded!==true||result.subscriptionsReady!==true||result.ready!==true||!Array.isArray(result.subscriptions)||typeof result.capability!=='string'||!result.capability)throw Error('SP 持久执行者初始化回执不完整');
-                if(record.remoteIdentity&&record.remoteIdentity.ownerId!==result.ownerId)throw Error('SP 持久执行者已替换，请重新打开界面');
-                record.remoteIdentity={ownerId:result.ownerId,capability:result.capability};
+                const cacheRetry=validateRemoteSpReceipt(record,result);
+                if(cacheRetry&&!record.backgroundRemoteSp)throw Error('SP 查看缓存尚未恢复');
+                record.remoteCacheRetry=cacheRetry;
                 record.remoteSyncedContextRevision=typeof result.contextRevision==='string'?result.contextRevision:'';
                 record.loaded=result.loaded;record.subscriptionsReady=result.subscriptionsReady;
                 record.subscriptions=new Set(result.subscriptions.map(String));
                 for(const script of record.scripts.values()){script.loaded=result.loaded;script.subscriptionsReady=result.subscriptionsReady;script.subscriptions=record.subscriptions;}
-                databaseProviders.receive(record,{type:'dsh-tavern-original-database-ready',ready:true,names:result.databaseTemplates||[]});
+                databaseProviders.receive(record,{type:'dsh-tavern-original-database-ready',ready:!cacheRetry,names:cacheRetry?[]:result.databaseTemplates||[]});
                 record.remoteSurface?.sync?.(result);
+            }
+            function validateRemoteSpReceipt(record,result){
+                const expected=remoteSpIdentity(record),cacheRetry=result?.cacheRetryAvailable===true;
+                if(result?.dialogRecoveryRequired||result?.recoveryRequired&&!cacheRetry)throw Error(result.error||'SP 需要打开游戏界面确认或恢复保存，后台不能代为处理');
+                if(!expected.ownerId||result?.ownerId!==expected.ownerId)throw Error('SP 持久执行者已替换，请重新打开界面');
+                if(!expected.capability||result.capability!==expected.capability||result.chatId!==expected.chatId||result.sourceDigest!==expected.sourceDigest||
+                    result.lifecycleRevision!==expected.lifecycleRevision||result.composerEpoch!==record.remoteComposerEpoch||result.initializationFailed||result.actualInitializationError||result.quarantined)throw Error('SP 附着身份或初始化状态无效');
+                if(result.loaded!==true||result.subscriptionsReady!==true||!Array.isArray(result.subscriptions)||
+                    !cacheRetry&&(result.ready!==true||result.databaseReady===false))
+                    throw Error('SP 持久执行者初始化回执不完整');
+                if(cacheRetry&&(result.recoveryRequired!==true||result.ready!==false||result.databaseReady!==false||result.quarantined!==false||
+                    !result.subscriptions.length||result.subscriptions.some(name=>typeof name!=='string'||!name)))
+                    throw Error('SP 查看缓存恢复回执不完整');
+                return cacheRetry;
+            }
+            async function recoverRemoteSp(record,result,dialogAnswersBeforeAttach,current){
+                const reattach=()=>remoteSpRequest(record,'attachTavernSpOwner');
+                while(result?.recoveryRequired===true||result?.dialogRecoveryRequired===true){
+                    if(result.cacheRetryAvailable===true)validateRemoteSpReceipt(record,result);
+                    record.remoteUiReady=false;
+                    record.remoteSaveRecoveryRequired=result.recoveryRequired===true;
+                    record.remoteCacheRetry=result.cacheRetryAvailable===true;
+                    if(record.remoteCacheRetry&&record.remoteRecoveryTimer)hostWindow.clearTimeout(record.remoteRecoveryTimer);
+                    if(record.remoteCacheRetry)databaseProviders.receive(record,{type:'dsh-tavern-original-database-ready',ready:false,names:[]});
+                    record.remoteSurface.sync?.(result);openRecordUi(record);
+                    let checked;
+                    if(result.dialogRecoveryRequired===true){
+                        if((record.remoteDialogAnswers||0)===dialogAnswersBeforeAttach)await new Promise((resolve,reject)=>{record.remoteDialogRecovered=resolve;record.remoteDialogRecoveryReject=reject;});
+                    }else{
+                        if(record.remoteCacheRetry)record.remoteCacheRecheck=async()=>{
+                            if(!current())throw Error('SP 缓存恢复界面已退出');
+                            const state=await reattach();
+                            if(!current()||!result.executionOwner||['executionOwner','ownerId','capability','composerEpoch','chatId','sourceDigest','lifecycleRevision'].some(key=>state?.[key]!==result[key]))throw Error('SP 缓存恢复执行者已变化');
+                            if(validateRemoteSpReceipt(record,state))return null;
+                            if(state.databaseReady!==true||!state.subscriptions.length||state.subscriptions.some(name=>typeof name!=='string'||!name))throw Error('SP 缓存就绪回执不完整');
+                            return state;
+                        };
+                        checked=await new Promise((resolve,reject)=>{record.remoteSaveRecovered=resolve;record.remoteSaveRecoveryReject=reject;});
+                        delete record.remoteCacheRecheck;
+                    }
+                    delete record.remoteSaveRecovered;delete record.remoteSaveRecoveryReject;delete record.remoteDialogRecovered;delete record.remoteDialogRecoveryReject;
+                    if(!current()||!record.remoteCacheRetry&&!remoteSpViewerCurrent(record))throw Error('SP 保存恢复界面已退出');
+                    dialogAnswersBeforeAttach=record.remoteDialogAnswers||0;
+                    result=checked||await reattach();
+                    if(!current())throw Error('SP 保存恢复界面已退出');
+                }
+                return result;
             }
             function refreshRemoteSp(record){
                 if(records.get(record.id)!==record||record.remoteDisposed||record.sessionId!==activeSessionId||record.initializationCancelled||record.initializationFailed||record.initializationWorkFailed||record.scripts.get('extension-sp-database')?.initializationFailed)return;
@@ -731,11 +865,21 @@
                         if(expectedContextRevision&&record.remoteSyncedContextRevision===expectedContextRevision)continue;
                         // attach refreshes the authoritative owner view; it does not
                         // initialize a second realm or re-emit CHAT_CHANGED.
-                        const result=await remoteSpRequest(record,'attachTavernSpOwner',{refresh:true,...(typeof expectedContextRevision==='string'&&expectedContextRevision?{expectedContextRevision}:{})});
+                        const dialogAnswers=record.remoteDialogAnswers||0;
+                        let result=await remoteSpRequest(record,'attachTavernSpOwner',{refresh:true,...(typeof expectedContextRevision==='string'&&expectedContextRevision?{expectedContextRevision}:{})});
                         if(!current())return;
+                        const recovering=!record.backgroundRemoteSp&&result?.cacheRetryAvailable===true&&result.recoveryRequired===true;
+                        if(recovering){
+                            result=await recoverRemoteSp(record,result,dialogAnswers,current);
+                            if(!current())return;
+                        }
                         applyRemoteSpState(record,result);
+                        if(recovering){
+                            record.remoteSaveRecoveryRequired=false;record.remoteUiReady=true;
+                            if(record.window&&!record.container.hidden)openRecordUi(record);
+                        }
                     }
-                })().catch(error=>{if(current()){record.initializationWorkFailed=true;reportError('SP 执行者状态同步',error);publishInitializationState();}}).finally(()=>{record.remoteRefreshing=null;if(record.remoteRefreshRequested&&current())refreshRemoteSp(record);});
+                })().catch(error=>{if(current()){record.initializationWorkFailed=true;record.initializationWorkError=String(error?.message||error);reportError('SP 执行者状态同步',error);publishInitializationState();}}).finally(()=>{record.remoteRefreshing=null;if(record.remoteRefreshRequested&&current())refreshRemoteSp(record);});
             }
             function remoteSpViewerCurrent(record){return records.get(record.id)===record&&!record.remoteDisposed&&record.sessionId===activeSessionId&&options?.background!==true&&hostDocument.visibilityState!=='hidden';}
             function startRemoteSpSurfaceRequests(record){
@@ -815,51 +959,54 @@
                     // Observation capability is not a loaded/ready receipt.
                     const prepared=await remoteSpRequest(record,'prepareTavernSpOwner');
                     if(!prepared?.ownerId||typeof prepared.capability!=='string'||!prepared.capability||!Number.isSafeInteger(prepared.composerEpoch)||prepared.composerEpoch<1||prepared.sourceDigest!==remoteSpIdentity(record).sourceDigest||Number(prepared.lifecycleRevision)!==Number(record.context.lifecycleRevision||0))throw Error('SP 持久执行者观察连接身份无效');
-                    record.remoteIdentity={ownerId:prepared.ownerId,capability:prepared.capability};record.remoteComposerEpoch=prepared.composerEpoch;
-                    if(typeof createTavernSpRemoteSurface!=='function')throw Error('SP 原界面代理尚未载入');
-                    const recoveryCommand=async operation=>{
-                        if(operation?.kind==='ui'&&['recover','dialog','files','close'].includes(operation.command?.operation)){
-                            const reply=await remoteSpRequest(record,'commandTavernSpOwner',{operation});if(reply?.completed!==true)throw Error('SP 恢复界面回执未确认');if(operation.command?.operation==='dialog'&&reply.result?.delivered===true){record.remoteDialogAnswers=(record.remoteDialogAnswers||0)+1;record.remoteDialogRecovered?.();}return reply.result;
-                        }
-                        return remoteSpCommand(record,operation);
-                    };
-                    record.remoteSurface=createTavernSpRemoteSurface({window:hostWindow,document:hostDocument,container:record.container,frame:record.frame,sessionId:record.sessionId,identity:()=>remoteSpIdentity(record),command:recoveryCommand,retrySave:()=>retryRemoteSpSave(record),externalRecovery:true,onClose:()=>closeRecordUi(record,true),onNativeDialogPending:pending=>{record.remoteNativeDialogPending=pending},report:error=>reportError('SP 原界面',error)});
-                    record.remoteSurface.sync?.(prepared);
-                    const recover=async()=>{
-                        if(records.get(record.id)!==record||record.remoteDisposed||record.remoteUiReady||record.initializationFailed)return;
-                        try{
-                            const result=await recoveryCommand({kind:'ui',command:{operation:'recover'}});
-                            if(result?.notices?.some(item=>item.kind==='dialog'||item.kind==='file'))openRecordUi(record);
-                            record.remoteSurface?.observeRecovery?.(result);
-                        }catch(error){
-                            if(records.get(record.id)!==record||record.remoteDisposed){if(error?.name!=='AbortError'&&error?.code!=='DSH_TAVERN_RUNTIME_REPLACED')reportError('SP 原界面恢复',error);return;}
-                            record.remoteRecoveryError=String(error?.message||error);openRecordUi(record);record.remoteSurface?.sync?.({recoveryError:record.remoteRecoveryError});
-                        }
-                        finally{if(records.get(record.id)===record&&!record.remoteDisposed&&!record.remoteUiReady&&!record.initializationFailed)record.remoteRecoveryTimer=hostWindow.setTimeout(recover,400);}
-                    };
-                    void recover();
-                    record.remoteComposer=installTavernSpRemoteComposer({window:hostWindow,input:migrationHost.composerInput(record.sessionId),composerEpoch:prepared.composerEpoch,getRoot:()=>migrationHost.composerRoot(record.sessionId),current:()=>remoteSpViewerCurrent(record),running:()=>migrationHost.composerRunning(record.sessionId),command:operation=>remoteSpRequest(record,'commandTavernSpOwner',{operation}).then(reply=>{if(reply?.completed!==true)throw Error('SP 输入桥回执未确认');return reply.result}),report:error=>reportError('SP 真实输入框',error)});
-                    startRemoteSpSurfaceRequests(record);
+                    record.remoteIdentity={ownerId:prepared.ownerId,capability:prepared.capability};
+                    record.remoteComposerEpoch=prepared.composerEpoch;
+                    if(!record.backgroundRemoteSp){
+                        if(typeof createTavernSpRemoteSurface!=='function')throw Error('SP 原界面代理尚未载入');
+                        const recoveryCommand=async operation=>{
+                            if(operation?.kind==='ui'&&['recover','dialog','files','close'].includes(operation.command?.operation)){
+                                const reply=await remoteSpRequest(record,'commandTavernSpOwner',{operation});if(reply?.completed!==true)throw Error('SP 恢复界面回执未确认');if(operation.command?.operation==='dialog'&&reply.result?.delivered===true){record.remoteDialogAnswers=(record.remoteDialogAnswers||0)+1;record.remoteDialogRecovered?.();}return reply.result;
+                            }
+                            return remoteSpCommand(record,operation);
+                        };
+                        record.remoteSurface=createTavernSpRemoteSurface({window:hostWindow,document:hostDocument,container:record.container,frame:record.frame,sessionId:record.sessionId,identity:()=>remoteSpIdentity(record),command:recoveryCommand,retrySave:()=>retryRemoteSpSave(record),externalRecovery:true,onClose:()=>closeRecordUi(record,true),onNativeDialogPending:pending=>{record.remoteNativeDialogPending=pending},report:error=>reportError('SP 原界面',error)});
+                        record.remoteSurface.sync?.(prepared);
+                        const recover=async()=>{
+                            if(records.get(record.id)!==record||record.remoteDisposed||record.remoteUiReady||record.initializationFailed)return;
+                            try{
+                                const result=await recoveryCommand({kind:'ui',command:{operation:'recover'}});
+                                if(record.remoteCacheRetry)return;
+                                if(result?.notices?.some(item=>item.kind==='dialog'||item.kind==='file'))openRecordUi(record);
+                                record.remoteSurface?.observeRecovery?.(result);
+                            }catch(error){
+                                if(records.get(record.id)!==record||record.remoteDisposed){if(error?.name!=='AbortError'&&error?.code!=='DSH_TAVERN_RUNTIME_REPLACED')reportError('SP 原界面恢复',error);return;}
+                                if(record.remoteCacheRetry){reportError('SP 原界面恢复',error);return;}
+                                record.remoteRecoveryError=String(error?.message||error);openRecordUi(record);record.remoteSurface?.sync?.({recoveryError:record.remoteRecoveryError});
+                            }
+                            finally{if(records.get(record.id)===record&&!record.remoteDisposed&&!record.remoteUiReady&&!record.remoteCacheRetry&&!record.initializationFailed)record.remoteRecoveryTimer=hostWindow.setTimeout(recover,400);}
+                        };
+                        void recover();
+                        record.remoteComposer=installTavernSpRemoteComposer({window:hostWindow,input:migrationHost.composerInput(record.sessionId),composerEpoch:prepared.composerEpoch,getRoot:()=>migrationHost.composerRoot(record.sessionId),current:()=>remoteSpViewerCurrent(record),running:()=>migrationHost.composerRunning(record.sessionId),command:operation=>remoteSpRequest(record,'commandTavernSpOwner',{operation}).then(reply=>{if(reply?.completed!==true)throw Error('SP 输入桥回执未确认');return reply.result}),report:error=>reportError('SP 真实输入框',error)});
+                        startRemoteSpSurfaceRequests(record);
+                    }
                     // The owner reads its complete context from storage. Attach
                     // carries only the authenticated identity, never a Chat copy.
-                    let dialogAnswersBeforeAttach=record.remoteDialogAnswers||0;let result=await remoteSpRequest(record,'attachTavernSpOwner');
-                    while(result?.recoveryRequired===true||result?.dialogRecoveryRequired===true){
-                        record.remoteSaveRecoveryRequired=result.recoveryRequired===true;record.remoteSurface.sync?.(result);openRecordUi(record);
-                        if(result.dialogRecoveryRequired===true){if((record.remoteDialogAnswers||0)===dialogAnswersBeforeAttach)await new Promise((resolve,reject)=>{record.remoteDialogRecovered=resolve;record.remoteDialogRecoveryReject=reject;});}
-                        else await new Promise((resolve,reject)=>{record.remoteSaveRecovered=resolve;record.remoteSaveRecoveryReject=reject;});
-                        if(!remoteSpViewerCurrent(record))throw Error('SP 保存恢复界面已退出');
-                        dialogAnswersBeforeAttach=record.remoteDialogAnswers||0;result=await remoteSpRequest(record,'attachTavernSpOwner');
-                    }
-                    record.remoteSaveRecoveryRequired=false;delete record.remoteSaveRecovered;delete record.remoteSaveRecoveryReject;delete record.remoteDialogRecovered;delete record.remoteDialogRecoveryReject;
+                    const dialogAnswers=record.remoteDialogAnswers||0;
+                    let result=await remoteSpRequest(record,'attachTavernSpOwner');
+                    if(!record.backgroundRemoteSp&&(result?.recoveryRequired===true||result?.dialogRecoveryRequired===true))
+                        result=await recoverRemoteSp(record,result,dialogAnswers,()=>records.get(record.id)===record&&!record.remoteDisposed&&activeSessionId===record.sessionId&&!record.initializationCancelled&&!record.initializationFailed&&record.remoteIdentity?.capability===prepared.capability);
                     applyRemoteSpState(record,result);
-                    record.remoteUiReady=true;if(record.remoteRecoveryTimer)hostWindow.clearTimeout(record.remoteRecoveryTimer);
-                    record.remoteSurface.sync?.(result);
-                    if(record.window&&!record.container.hidden||[...requestedUi].some(kind=>uiRequestMatchesRecord(kind,record)))openRecordUi(record);
+                    if(!record.backgroundRemoteSp){
+                        record.remoteSaveRecoveryRequired=false;
+                        record.remoteUiReady=true;if(record.remoteRecoveryTimer)hostWindow.clearTimeout(record.remoteRecoveryTimer);
+                        if(record.window&&!record.container.hidden||[...requestedUi].some(kind=>uiRequestMatchesRecord(kind,record)))openRecordUi(record);
+                    }
                     record.remoteAttachmentPending=false;if(record.remoteRefreshRequested)refreshRemoteSp(record);maybeAnnounceReady();return result;
                 })();
                 void record.remoteAttached.catch(error=>{
                     if(records.get(record.id)!==record)return;
                     record.remoteAttachmentPending=false;
+                    if(record.backgroundRemoteSp){record.initializationWorkPending=false;record.initializationWorkError=String(error?.message||error);}
                     record.initializationFailed=true;record.initializationWorkFailed=true;
                     for(const script of record.scripts.values())script.initializationFailed=true;
                     reportError('SP 持久执行者初始化',error);publishInitializationState();
@@ -868,8 +1015,10 @@
             function createRecord(sessionId, scripts, context, trustedCardMode, recordId = "shared", uiKind = "", policy = {}) {
                 const name = uiKind ? scripts[0].name : "共享脚本沙箱";
 				const artifactOwner=token();
-				const container = ensureRoot(recordId, uiKind ? name : "原版脚本界面");
-				const frame = hostDocument.createElement("iframe");
+                const remoteOwner=options?.spOwned!==true&&options?.ownedSp!==true&&scripts.length===1&&scripts[0].id==='extension-sp-database'&&scripts[0].remoteSp===true;
+                const backgroundRemoteSp=remoteOwner&&options?.background===true;
+				const container = backgroundRemoteSp ? null : ensureRoot(recordId, uiKind ? name : "原版脚本界面");
+				const frame = backgroundRemoteSp ? null : hostDocument.createElement("iframe");
 				const fingerprint = scripts.map(function (script) { return script.id + "\n" + (script.sourceDigest || script.content)+"\nstartup="+JSON.stringify(script.mvuInitialization||null)+'\nremoteSp='+String(script.remoteSp===true); }).join("\n---\n") + "\ntrusted=" + String(trustedCardMode) + "\nchat=" + String(context.chatId || "") + "\nlifecycle=" + Number(context.lifecycleRevision || 0) + "\npolicy=" + JSON.stringify(policy) + "\nmvu=" + JSON.stringify(mvuDependency);
 				const record = {
 					id: recordId, container, uiKind, policy, mvuEpoch:++mvuDependencyEpoch,
@@ -888,7 +1037,7 @@
 					compatibilityPending: new Map(),
 					compatibilityTail: Promise.resolve(),
 					compatibilityTimer: null,
-					hostArtifacts: trustedCardMode && !uiKind ? createTavernHostArtifactScope({ document: hostDocument,ownerToken:artifactOwner }) : null,
+					hostArtifacts: frame && trustedCardMode && !uiKind ? createTavernHostArtifactScope({ document: hostDocument,ownerToken:artifactOwner }) : null,
 					frame: frame,
 					loaded: false,
 					context: context,
@@ -899,10 +1048,10 @@
 					lastRuntimeError: "",
 					scripts: new Map(scripts.map(function (script) { return [String(script.id), { id: String(script.id), sourceDigest:script.sourceDigest || script.content, system:script.system || '', mvuInitialization:script.mvuInitialization || null, name: String(script.name || script.id), loaded: false, subscriptionsReady: false, initializationFailed: false }]; }))
 				};
-                if(options?.spOwned!==true&&options?.ownedSp!==true&&scripts.length===1&&scripts[0].id==='extension-sp-database'&&scripts[0].remoteSp===true){
-                    record.remoteOwner=true;record.initializationWorkPending=true;
-                    frame.title=name;frame.sandbox='allow-scripts';
-                    container.appendChild(frame);records.set(record.id,record);
+                if(remoteOwner){
+                    record.remoteOwner=true;record.backgroundRemoteSp=backgroundRemoteSp;record.initializationWorkPending=true;
+                    if(frame){frame.title=name;frame.sandbox='allow-scripts';container.appendChild(frame);}
+                    records.set(record.id,record);
                     attachRemoteSp(record);return record;
                 }
 				frame.title = uiKind ? name : "人物卡共享脚本沙箱";
@@ -912,7 +1061,8 @@
                 const mvuReady = dependency?.state.phase === 'ready' && !scripts.some(script => String(script.id) === mvuDependency.id) ? { events: dependency.state.events } : null;
                 const participants=scripts.map(script=>unloadAccess?.participants?.find(p=>p.scriptId===script.id&&p.sourceDigest===(script.sourceDigest||script.content)));
                 const spUnload=participants.length&&participants.every(Boolean)&&unloadAccess.lifecycleRevision===Number(context.lifecycleRevision||0)?{unloadId:unloadAccess.unloadId,participants}:null;
-                frame.srcdoc = buildTavernHelperScriptDocument({ ...(spUnload?{spUnload}:{}),token: record.token, scripts: scripts, officialMvu:Boolean(mvuDependency), mvuCoreId:mvuDependency?.id, mvuReady, background:options?.background===true, persistentOwner:options?.persistentOwner===true||options?.spOwned===true||options?.ownedSp===true, relayEvents:true, context: projectTavernScriptContext(context,scripts.map(script=>String(script.id)),policy), trustedCardMode: trustedCardMode, networkAllowed:policy.capabilities?.includes('network'),assetAccess:policy.assetAccess });
+                const projected = projectTavernScriptContext(context, scripts.map(script => String(script.id)), policy, false);
+                frame.srcdoc = buildTavernHelperScriptDocument({ ...(spUnload?{spUnload}:{}),token: record.token, scripts: scripts, officialMvu:Boolean(mvuDependency), mvuCoreId:mvuDependency?.id, mvuReady, background:options?.background===true, persistentOwner:options?.persistentOwner===true||options?.spOwned===true||options?.ownedSp===true, relayEvents:true, context: projected, trustedCardMode: trustedCardMode, networkAllowed:policy.capabilities?.includes('network'),assetAccess:policy.assetAccess });
 				frame.addEventListener("load", function () {
 					if (records.get(record.id) !== record) return;
 					record.loaded = true;
@@ -1045,7 +1195,7 @@
 			function receive(event) {
 				const data = event && event.data;
 				if (!data || !data.token) return;
-				const record = Array.from(records.values()).find(function (item) { return item.token === data.token && event.source === item.frame.contentWindow; });
+				const record = Array.from(records.values()).find(function (item) { return item.frame && item.token === data.token && event.source === item.frame.contentWindow; });
 				if (!record) return;
                 if(data.type==='dsh-tavern-helper-context-resync'){post(record,{type:'dsh-tavern-helper-context',context:record.context,forceSnapshot:true});return;}
                 const databaseMessage=data.type==='dsh-tavern-original-database-ready'&&(options?.ownedSp===true||options?.spOwned===true)?{...data,ready:data.ready===true}:data;
@@ -1057,7 +1207,10 @@
                         record.initializationWorkTimedOut = false;
                         publishInitializationState();
                     }
-                    if(data.type==='dsh-tavern-original-database-ready'&&(options?.ownedSp===true||options?.spOwned===true))publishInitializationState();
+                    if(data.type==='dsh-tavern-original-database-ready'&&(options?.ownedSp===true||options?.spOwned===true)){
+                        record.cacheRetrySignal=data.ready===false&&data.cacheRetryAvailable===true;
+                        publishInitializationState();
+                    }
                     return;
                 }
                 if(data.type==='dsh-tavern-helper-slash-commands'){
@@ -1287,7 +1440,7 @@
 						const relay = {rootEventId: parentEvent?.rootEventId || '', ancestors,displayTarget:parentEvent?.displayTarget,displayCurrent:parentEvent?.displayCurrent};
 						let args = clone(data.args.args);
 						for (const target of records.values()) {
-							if (target === record || (!target.subscriptions.has(name)&&!(target.remoteOwner&&(!target.loaded||!target.subscriptionsReady)&&!target.initializationFailed))) continue;
+							if (target === record || (!target.subscriptions.has(name)&&!(target.remoteOwner&&(!target.loaded||!target.subscriptionsReady)&&(!target.initializationFailed||target.backgroundRemoteSp)))) continue;
 							const access = tavernEventRelayAccess(record, target);
 							if (!access.deliver) continue;
 							if (records.get(record.id) !== record || (data.eventId && pendingEvents.get(record.id + '\n' + data.eventId) !== parentEvent)) throw Error('脚本事件已失效');
@@ -1460,7 +1613,10 @@
                     const record=[...records.values()].find(item=>!item.remoteOwner&&item.scripts.has('extension-sp-database'));
                     if(!record)return null;
                     const script=record.scripts.get('extension-sp-database');
-                    return {loaded:record.loaded,subscriptionsReady:record.subscriptionsReady,subscriptions:[...record.subscriptions],databaseReady:record.databaseReady===true,ready:record.databaseReady===true&&record.readyAnnounced===true&&!record.initializationWorkPending&&!record.initializationWorkWaiting&&!record.initializationWorkFailed&&!record.initializationWorkTimedOut&&!record.initializationFailed&&!script.initializationFailed,lifecycleRevision:Number(record.context.lifecycleRevision||0),chatId:record.context.chatId,sourceDigest:script.sourceDigest,contextRevision:record.context.contextRevision||'',databaseTemplates:record.databaseCatalog||[],initializationFailed:record.initializationFailed===true||record.initializationWorkFailed===true||script.initializationFailed===true,actualInitializationError:script.initializationFailed?String(script.initializationError||'SP 原包初始化失败'):record.initializationWorkFailed?String(record.initializationWorkError||'SP 原包初始化工作失败'):''};
+                    const started=record.readyAnnounced===true&&!record.initializationWorkPending&&!record.initializationWorkWaiting&&!record.initializationWorkFailed&&!record.initializationWorkTimedOut&&!record.initializationCancelled&&!record.initializationFailed&&!script.initializationFailed;
+                    return {loaded:record.loaded,subscriptionsReady:record.subscriptionsReady,subscriptions:[...record.subscriptions],databaseReady:record.databaseReady===true,ready:record.databaseReady===true&&started,
+                        ...(started&&record.cacheRetryAvailable===true&&records.size===1&&record.databaseReady===false?{cacheRetryAvailable:true}:{}),
+                        lifecycleRevision:Number(record.context.lifecycleRevision||0),chatId:record.context.chatId,sourceDigest:script.sourceDigest,contextRevision:record.context.contextRevision||'',databaseTemplates:record.databaseCatalog||[],initializationFailed:record.initializationFailed===true||record.initializationWorkFailed===true||script.initializationFailed===true,actualInitializationError:script.initializationFailed?String(script.initializationError||'SP 原包初始化失败'):record.initializationWorkFailed?String(record.initializationWorkError||'SP 原包初始化工作失败'):''};
                 },
                 emitOwned:async function(event){
                     if(options?.spOwned!==true&&options?.ownedSp!==true)throw Error('当前执行器不是 SP 持久执行者');
@@ -1592,7 +1748,11 @@
 						item.readyAnnounced && item.subscriptionsReady && !item.initializationWorkPending &&
 						!item.initializationWorkFailed && !item.initializationWorkWaiting && !item.initializationWorkTimedOut && !item.initializationFailed &&
 						[...item.scripts.values()].every(script=>script.subscriptionsReady && !script.initializationFailed)) ? readyChat : '';
-					return { sessionId: activeSessionId, chatReadyId, lifecycleRevision:Number(record?.context?.lifecycleRevision||0), ...((options?.ownedSp===true||options?.spOwned===true)?{spDatabaseReady:[...records.values()].some(item=>!item.remoteOwner&&item.scripts.has('extension-sp-database')&&item.databaseReady===true)}:{}), ...(mvuCompanionFailure()?{initializationBlocked:true,initializationBlockReason:mvuCompanionFailure()}:{}), frameCount: records.size, scriptIds: scripts.map(function (script) { return script.id; }), localScriptIds:[...records.values()].filter(record=>!record.remoteOwner).flatMap(record=>[...record.scripts.keys()]), scripts: scripts, ...(record && record.mvuCoreId ? { mvuDataReady: mvuDataReady(record), mvuVersionSelection:record.mvuVersionSelection } : {}), ...(record && record.mvuLoadState ? { mvuLoadState: record.mvuLoadState } : {}), ...(mvuCoreFailed ? { mvuCoreFailed: true } : {}), ...(initializationError ? { initializationError: initializationError } : {}) };
+					const spReadiness=(options?.ownedSp===true||options?.spOwned===true)?{
+						spDatabaseReady:localRecords.some(item=>item.scripts.has('extension-sp-database')&&item.databaseReady===true),
+						...(chatReadyId&&records.size===1&&localRecords[0]?.cacheRetryAvailable===true?{spCacheRetryAvailable:true}:{})
+					}:{};
+					return { sessionId: activeSessionId, chatReadyId, lifecycleRevision:Number(record?.context?.lifecycleRevision||0), ...spReadiness, ...(mvuCompanionFailure()?{initializationBlocked:true,initializationBlockReason:mvuCompanionFailure()}:{}), frameCount: records.size, scriptIds: scripts.map(function (script) { return script.id; }), localScriptIds:[...records.values()].filter(record=>!record.remoteOwner).flatMap(record=>[...record.scripts.keys()]), scripts: scripts, ...(record && record.mvuCoreId ? { mvuDataReady: mvuDataReady(record), mvuVersionSelection:record.mvuVersionSelection } : {}), ...(record && record.mvuLoadState ? { mvuLoadState: record.mvuLoadState } : {}), ...(mvuCoreFailed ? { mvuCoreFailed: true } : {}), ...(initializationError ? { initializationError: initializationError } : {}) };
 				}
 			});
 		}

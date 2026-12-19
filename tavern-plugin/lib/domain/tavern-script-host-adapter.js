@@ -528,7 +528,7 @@ export function createTavernScriptHostAdapter(options = {}) {
     const validation=request?.reload===true?{...request}:request
     if(request?.reload===true)delete validation.reload
     const revisions = validateChatPluginRequest(validation)
-    if(request.worldSimulationProjection){if(scriptId!=='extension-sp-database'||!options.assertSp129ProjectionOwner)throw Error('正文投影仅允许固定原版 SP');await options.assertSp129ProjectionOwner(sessionId,scriptId,request.lifecycleRevision)}
+    if(request.worldSimulationProjection){if(scriptId!=='extension-sp-database'||!options.assertSpProjectionOwner)throw Error('正文投影仅允许固定原版 SP');await options.assertSpProjectionOwner(sessionId,scriptId,request.lifecycleRevision)}
     const chat = await resolveChat(sessionId)
     await assertScriptEnabled(chat)
     if (chat.id !== request.chatId) throw new Error('聊天已切换，插件数据未保存')
@@ -557,7 +557,7 @@ export function createTavernScriptHostAdapter(options = {}) {
         }
         return [revision, view.chat]
       }))
-      if(request.worldSimulationProjection)await options.assertSp129ProjectionOwner(sessionId,scriptId,request.lifecycleRevision)
+      if(request.worldSimulationProjection)await options.assertSpProjectionOwner(sessionId,scriptId,request.lifecycleRevision)
       const merged=applyChatPluginData(currentView.chat, projectedBaselines, request)
       return persistTemplateInputView(applyWorldSimulationProjection(currentView.chat,merged,projectedBaselines,request), currentView.input)
     }

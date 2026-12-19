@@ -1,7 +1,13 @@
 function projectTavernScriptContext(value, scriptIds, policy = {}, copy = true) {
   const context = value ? (copy ? JSON.parse(JSON.stringify(value)) : {...value}) : {};
-  if(value?.extensionSettings&&Object.hasOwn(value.extensionSettings,'regex'))context.extensionSettings={...context.extensionSettings,regex:JSON.parse(JSON.stringify(value.extensionSettings.regex))};
-  if(value?.regexScripts&&Object.hasOwn(value.regexScripts,'global'))context.regexScripts={...context.regexScripts,global:JSON.parse(JSON.stringify(value.regexScripts.global))};
+  // Only the local multi-frame host has already materialized and detached
+  // these aliases for JSON documents / postMessage. Standalone projections
+  // and arbitrary inputs (including shallow freezes) still get copies.
+  function needsCopy(group,key) {
+    return group && Object.hasOwn(group,key) && (copy || typeof preparedScriptFields === 'undefined' || !preparedScriptFields.has(group));
+  }
+  if(needsCopy(value?.extensionSettings,'regex'))context.extensionSettings={...context.extensionSettings,regex:JSON.parse(JSON.stringify(value.extensionSettings.regex))};
+  if(needsCopy(value?.regexScripts,'global'))context.regexScripts={...context.regexScripts,global:JSON.parse(JSON.stringify(value.regexScripts.global))};
   const grants = new Set(policy.capabilities || []), ids = new Set(scriptIds);
   function own(values) { return Object.fromEntries(Object.entries(values || {}).filter(([key]) => ids.has(key))); }
   if (!grants.has('shared-settings')) {

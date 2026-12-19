@@ -374,6 +374,13 @@
 		// companion waiting for it) is unready. Variable settlement still needs full readiness.
 		function tavernScriptGeneralReady(inspection) {
 			if (tavernScriptRuntimeReady(inspection)) return true;
+			if (inspection?.spDatabaseReady === false && inspection.spCacheRetryAvailable === true) {
+				const script = inspection.scripts?.[0];
+				return Boolean(inspection.chatReadyId) &&
+					!inspection.initializationError && !inspection.initializationBlocked && inspection.mvuDataReady !== false &&
+					inspection.scripts?.length === 1 && script?.id === 'extension-sp-database' &&
+					script.loaded === true && script.subscriptionsReady === true && !script.initializationFailed;
+			}
 			// A core that is still loading keeps the full wait, so a normal start delivers
 			// every event; only an ended, failed core attempt releases the ordinary scripts.
 			if (!inspection || inspection.mvuCoreFailed !== true) return false;

@@ -13,7 +13,27 @@ function createTavernSpAuthorityBridge(options) {
  const scope=api=>typeof api?.__dshGetCurrentIsolationCode==='function'?api.__dshGetCurrentIsolationCode():undefined;
  const request=(data,isolationCode)=>({...(typeof isolationCode==='string'?{isolationCode}:{}),provider:'extension-sp-database',lifecycle:options.lifecycle,expectedRevision:revision,data});
  const status=(phase,error)=>{ready=phase==='ready';options.onStatus?.({phase,ready,error:error?.message||'',cacheOnly:!ready})};
- async function publish(confirmed=false,recoveryCall=options.call,source='publish'){
+ // SP 2.2.0 passes its live table object. Keep the original queued export
+ // and payload. Only on refusal compare the notified snapshot with both
+ // the stamp at publication and the current live tables.
+ let callbackEpoch=0;
+ function captureCallback(live){
+  try{
+   if(closed||claim||!lastReceipt||!ready&&!stale?.proof||!options.cacheOwner?.()||!tableCount(live))return;
+   const api=options.getOriginalApi();
+   if(api&&typeof lastScope==='string'&&scope(api)===lastScope)return {live,data:structuredClone(live),epoch:callbackEpoch,scope:lastScope};
+  }catch(_){return} // An uncopyable callback cannot authorize a retry.
+ }
+ const receiptValid=result=>Number.isSafeInteger(result?.revision)&&Number.isSafeInteger(result.cacheRevision)&&typeof result.stamp==='string'&&result.stamp.length>0;
+ function confirmedData(proof){
+  try{
+   if(!proof||closed||claim||proof.epoch!==callbackEpoch||proof.revision!==revision||!receiptValid(lastReceipt)||lastReceipt.revision!==revision||
+    options.getOriginalApi()!==proof.api||!options.cacheOwner()||scope(proof.api)!==proof.scope||lastScope!==proof.scope)return;
+   const current=proof.api.exportTableAsJson();
+   if(stamp(current)===proof.stamp)return current;
+  }catch(_){return}
+ }
+ async function publish(confirmed=false,recoveryCall=options.call,source='publish',capture){
   const api=options.getOriginalApi();if(!api)throw new Error('SP 原包未就绪，当前仅可查看缓存。');
   // The real getter is synchronous. Its null-to-{} export can be superseded by
   // original hydration while `await` yields; retain the scope of that export.
@@ -31,12 +51,47 @@ function createTavernSpAuthorityBridge(options) {
   const sent=Promise.resolve().then(()=>{
    const current=refreshEmpty(data);
    if(current!==data||(row.tables===0&&tableCount(current))){data=current;nextStamp=stamp(data);row.tables=tableCount(data)}
-   return recoveryCall('publishTavernSpAuthorityCache',{...request(data,isolationCode),confirmed:confirmed===true,...(claim?{claimId:claim}:{})});
+   const args={...request(data,isolationCode),confirmed:confirmed===true,...(claim?{claimId:claim}:{})};
+   // An earlier publication may have advanced the CAS while this callback waited.
+   if(capture){capture.eventId=options.captureOwner?.().eventId;capture.revision=args.expectedRevision}
+   return recoveryCall('publishTavernSpAuthorityCache',args);
   });
   publishing.add(sent);let result;
-  try{result=await sent}catch(error){note({...row,result:String(error?.message||error).slice(0,160)});if(error&&typeof error==='object')error.dshPublishedTables=row.tables;stale={confirmed:confirmed===true};throw error}finally{publishing.delete(sent)}
+  try{result=await sent}catch(error){
+   note({...row,result:String(error?.message||error).slice(0,160)});if(error&&typeof error==='object')error.dshPublishedTables=row.tables;
+   const proof=capture&&capture.live===data?{api,epoch:capture.epoch,scope:capture.scope,revision:capture.revision,stamp:stamp(capture.data),eventId:capture.eventId}:source==='flush'?stale?.proof:null;
+   stale={confirmed:confirmed===true,proof:confirmed===true&&proof?.stamp===nextStamp&&proof.scope===isolationCode&&confirmedData(proof)?proof:null};
+   throw error
+  }finally{publishing.delete(sent)}
   note({...row,result:'ok'});
   revision=result.revision;claim=null;lastStamp=nextStamp;lastScope=isolationCode;lastReceipt=result;stale=null;status('ready');return result;
+ }
+ async function retryCache(){
+  const proof=stale?.proof;
+  function validate(depth){
+   const data=confirmedData(proof);
+   if(!data||stale?.proof!==proof||!stale.confirmed||ready)throw Error('SP 缓存重试依据已失效，请核对原版表格。');
+   if(queued!==depth||publishing.size||!options.cacheIdle())throw Error('SP 原包仍有未完成的工作，请稍后重试。');
+   return data;
+  }
+  validate(0);
+  return queue(async()=>{
+   const data=validate(1);
+   // Dispatch synchronously after revalidation. No original work, settings
+   // flush, import or model request belongs to this operation.
+   const row={source:'retry',confirmed:true,tables:tableCount(data)};
+   let sent;
+   try{
+    sent=options.call('publishTavernSpAuthorityCache',{...request(data,proof.scope),confirmed:true});
+    publishing.add(sent);
+    const result=await sent;
+    if(!receiptValid(result)||result.revision!==revision+1||result.cacheRevision<=lastReceipt.cacheRevision)throw Error('SP 缓存保存回执无效。');
+    const current=confirmedData(proof)&&queued===1&&options.cacheIdle();
+    revision=result.revision;lastStamp=proof.stamp;lastScope=proof.scope;lastReceipt=result;stale=null;
+    if(!current)throw Error('SP 缓存已提交，但原包状态发生变化，请核对表格。');
+    note({...row,result:'ok'});status('ready');
+   }catch(error){note({...row,result:String(error?.message||error).slice(0,160)});status('unavailable',error);throw error}finally{publishing.delete(sent)}
+  });
  }
  // Event epilogue. `settle` (background instance or explicit drain) waits for the
  // whole queue; a visible page waits only for a publication already on the wire,
@@ -48,14 +103,33 @@ function createTavernSpAuthorityBridge(options) {
  async function flush({settle=true,call}={}){
   if(settle)await tail;else await Promise.allSettled([...publishing]);
   if(!stale||claim||closed||(!settle&&queued))return;
-  const {confirmed}=stale;
-  await queue(async()=>{if(!stale)return;try{return await publish(confirmed,call,'flush')}catch(error){status('unavailable',error);throw error}});
+  await queue(async()=>{
+   if(!stale||claim)return;
+   const {confirmed,proof}=stale;
+   // A previous callback's cache write still gets its own acknowledgement.
+   // Don't book a second rejection against the next story event. Its actual
+   // writes (including any new callback), startup and releases keep ownership.
+   if(!settle&&!call&&confirmed&&typeof proof?.eventId==='string')call=(method,args)=>{
+    const eventId=options.captureOwner().eventId;
+    if(eventId&&eventId!==proof.eventId&&!eventId.startsWith('startup:')&&proof===stale?.proof&&
+     proof.stamp===stamp(args.data)&&proof.scope===args.isolationCode&&confirmedData(proof))return options.call(method,args,{eventId:''});
+    return options.call(method,args);
+   };
+   try{return await publish(confirmed,call,'flush')}catch(error){status('unavailable',error);throw error}
+  });
  }
  function persistenceState(detail=false){
   const checks={};let persisted=true;const check=(name,read)=>{if(!detail&&!persisted)return;const value=read();checks[name]=Boolean(value);persisted=Boolean(persisted&&value)};
   try{const api=options.getOriginalApi();check('apiPresent',()=>api);check('ready',()=>ready);check('open',()=>!closed);check('unclaimed',()=>!claim);check('fresh',()=>!stale);check('queueEmpty',()=>!queued);check('publishingEmpty',()=>!publishing.size);check('receiptPresent',()=>lastReceipt);check('stampMatches',()=>lastStamp===stamp(api.exportTableAsJson()));check('scopeMatches',()=>lastScope===scope(api));return detail?{persisted,checks,queued,publishing:publishing.size}:persisted}catch(_){return detail?{persisted:false,checks,probeFailed:true}:false}
  }
  return {
+  callback:(live,persisted)=>{
+   const capture=persisted?captureCallback(live):null;
+   return queue(async()=>{try{return await publish(persisted,undefined,'callback',capture)}catch(error){status('unavailable',error);throw error}});
+  },
+  invalidateCallback:()=>{callbackEpoch++;return Boolean(stale?.proof)},
+  cacheRetryAvailable:()=>Boolean(confirmedData(stale?.proof)),
+  retryCache,
   connect:()=>queue(async()=>{try{const api=options.getOriginalApi();if(!api)throw new Error('SP 原包未就绪，当前仅可查看缓存。');const state=await options.call('beginTavernSpAuthority',request(await api.exportTableAsJson(),scope(api)));revision=state.revision;status(state.phase);return state}catch(error){status('unavailable',error);throw error}}),
   choose:side=>queue(async()=>{try{const choice=await options.call('chooseTavernSpAuthority',{side,lifecycle:options.lifecycle,expectedRevision:revision});revision=choice.revision??revision;if(choice.alreadyChosen)return choice;claim=choice.claimId;status('claiming');await options.importOriginal(choice.importToOriginal);return await publish(false,options.call,'choose')}catch(error){status('unavailable',error);throw error}}),
   publish:(confirmed,recoveryCall,source,validate)=>queue(async()=>{try{validate?.();return await publish(confirmed,recoveryCall,source)}catch(error){status('unavailable',error);throw error}}),
@@ -184,9 +258,18 @@ async function connectTavernSpSingleAuthority(win,options,nativeDatabase,descrip
   state.hiddenColumnRepair={[deferred?'deferred':'dropped']:dropped.map(row=>row.key),left:left.map(row=>row.key),ms:Date.now()-started,...(failure?{error:failure}:{})};
   return dropped.length>0&&!failure&&!deferred;
  }
- const lifecycle=Number(options.context().lifecycleRevision)||0;
+ const lifecycle=Number(options.context().lifecycleRevision)||0,chatId=options.context().chatId;
+ let hydrated=false;
+ const cacheOwner=()=>options.persistentOwner===true&&connected&&hydrated&&!internal&&!awaitingTables&&!hydration&&!hydrationFailure&&
+  win.__dshOriginalExtensionState===state&&!state.retired&&win.AutoCardUpdaterAPI===api&&options.context().chatId===chatId&&Number(options.context().lifecycleRevision)===lifecycle;
+ const cacheIdle=()=>api.__dshIsPersistenceIdle?.()===true&&win.__dshTavernIsPersisted?.()===true;
+ function postReady(names){
+  const ready=state.ready===true;
+  options.post?.({type:'dsh-tavern-original-database-ready',ready,names,...(!ready&&state.phase==='unavailable'&&bridge.cacheRetryAvailable()?{cacheRetryAvailable:true}:{})});
+ }
  const bridge=options.createAuthorityBridge({initialRevision:cached.database?.authority?.revision||0,lifecycle,getOriginalApi:()=>win.AutoCardUpdaterAPI===api?api:null,call:options.call,importOriginal,
-  onStatus:status=>{const ready=status.ready&&connected&&!hydration&&!hydrationFailure&&!state.retired&&win.AutoCardUpdaterAPI===api&&Number(options.context().lifecycleRevision)===lifecycle;Object.assign(state,status,{ready,cacheOnly:!ready});if(hydration)state.phase='hydrating';if(hydrationFailure){state.phase='unavailable';state.error=hydrationFailure.message}options.post?.({type:'dsh-tavern-original-database-ready',ready,names:api.getTemplatePresetNames?.()||[]});if(ready){delete state.error;delete state.notice;if(conflictPanel){conflictPanel.remove();conflictPanel=null}}},
+  cacheOwner,cacheIdle,captureOwner:options.captureOwner,
+  onStatus:status=>{const ready=status.ready&&connected&&!hydration&&!hydrationFailure&&!state.retired&&win.AutoCardUpdaterAPI===api&&Number(options.context().lifecycleRevision)===lifecycle;Object.assign(state,status,{ready,cacheOnly:!ready});if(hydration)state.phase='hydrating';if(hydrationFailure){state.phase='unavailable';state.error=hydrationFailure.message}postReady(api.getTemplatePresetNames?.()||[]);if(ready){delete state.error;delete state.notice;if(conflictPanel){conflictPanel.remove();conflictPanel=null}}},
   mutateOriginal:async operation=>{
    if(operation.kind==='mutate'){
     const original=structuredClone(api.exportTableAsJson()),originalScope=api.__dshGetCurrentIsolationCode?.()??null,prepared=await options.call('prepareTavernOriginalDatabaseMutation',{command:operation.command,expectedRevision:operation.expectedRevision,original});
@@ -215,6 +298,7 @@ async function connectTavernSpSingleAuthority(win,options,nativeDatabase,descrip
  // clears derived memory and emits persisted=true before its awaited hydration;
  // that empty callback is an intent, not an empty persisted checkpoint.
  win.__dshBeginOriginalDatabaseHydration=()=>{
+  hydrated=false;bridge.invalidateCallback();
   if(['choice','claiming'].includes(state.phase))return async error=>{if(error)bridge.unavailable(error)};
   if(!hydration)hydrationFailure=null;
   const work=hydration||(hydration={count:0,confirmed:false,error:null,epoch:++hydrationEpoch,scope:api.__dshGetCurrentIsolationCode?.(),lifecycle:Number(options.context().lifecycleRevision)});
@@ -231,6 +315,7 @@ async function connectTavernSpSingleAuthority(win,options,nativeDatabase,descrip
    // Re-export inside the ordinary queue and validate even an unchanged stamp:
    // hydration must not recover readiness by skipping the host lifecycle/CAS.
    await bridge.publish(work.confirmed,undefined,'hydration',validate);
+   hydrated=work.epoch===hydrationEpoch&&state.ready===true;
   };
  };
  // `awaitOriginalWork` is false only for an ordinary event on a visible page: the
@@ -242,6 +327,11 @@ async function connectTavernSpSingleAuthority(win,options,nativeDatabase,descrip
  }
  Object.defineProperty(win,'__dshOriginalDatabaseIsPersisted',{value:()=>originalPersistenceState()});
  Object.defineProperty(win,'__dshOriginalDatabasePersistenceDiagnostics',{value:()=>originalPersistenceState(true)});
+ if(options.persistentOwner===true)Object.defineProperty(win,'__dshRetryOriginalDatabaseCache',{value:async()=>{
+  await bridge.retryCache();
+  if(!cacheOwner()||!cacheIdle()||!originalPersistenceState())throw Error('SP 原版表格或缓存尚未确认保存。');
+  return {saved:true,cacheOnly:true};
+ }});
  const initial=await bridge.connect();connected=true;
  if(initial.phase==='choice'||initial.phase==='claiming'){
   conflictPanel=win.document.createElement('section');conflictPanel.setAttribute('role','alert');conflictPanel.style.cssText='position:fixed;inset:12px 12px auto;z-index:2147483647;background:Canvas;color:CanvasText;padding:16px;border:1px solid #b88';
@@ -253,8 +343,15 @@ async function connectTavernSpSingleAuthority(win,options,nativeDatabase,descrip
   catch(error){if(!awaitTablesAfter(error,'connect'))throw error}
  }
  win.__dshResolveDatabaseConflict=async side=>{await bridge.choose(side);if(await repairHiddenColumns())await bridge.publish(true,undefined,'resolve');return {resolved:true,reloadRequired:false}};
- api.registerTableUpdateCallback((_data,meta)=>{if(internal)return;const persisted=meta?.persisted===true,skipped=state.retired?'retired':!connected?'not-connected':meta?.persisted===false?'not-persisted':['choice','claiming'].includes(state.phase)?state.phase:hydrationFailure?'hydration-failed':awaitingTables&&!persisted&&!hasTables(api.exportTableAsJson())?'awaiting-tables':'';if(skipped){bridge.note({source:'original-callback',persisted,skipped});return}if(hydration&&!hasTables(api.exportTableAsJson())){hydration.confirmed||=persisted;bridge.note({source:'original-callback',persisted,skipped:'owned-hydration'});return}return bridge.publish(persisted,undefined,'callback').catch(error=>{if(!awaitTablesAfter(error,'callback'))win.toastr?.error?.(error.message)})});
- win.__dshOriginalDatabaseCatalogChanged=()=>{const names=api.getTemplatePresetNames?.()||[],signature=JSON.stringify(names);if(signature!==announced){announced=signature;options.post?.({type:'dsh-tavern-original-database-ready',ready:state.ready===true,names})}};
+ api.registerTableUpdateCallback((data,meta)=>{
+  if(internal)return;
+  const persisted=meta?.persisted===true,skipped=state.retired?'retired':!connected?'not-connected':meta?.persisted===false?'not-persisted':['choice','claiming'].includes(state.phase)?state.phase:hydrationFailure?'hydration-failed':awaitingTables&&!persisted&&!hasTables(api.exportTableAsJson())?'awaiting-tables':'';
+  if(bridge.invalidateCallback())postReady(api.getTemplatePresetNames?.()||[]);
+  if(skipped){bridge.note({source:'original-callback',persisted,skipped});return}
+  if(hydration&&!hasTables(api.exportTableAsJson())){hydration.confirmed||=persisted;bridge.note({source:'original-callback',persisted,skipped:'owned-hydration'});return}
+  return bridge.callback(data,persisted).catch(error=>{if(!awaitTablesAfter(error,'callback'))win.toastr?.error?.(error.message)});
+ });
+ win.__dshOriginalDatabaseCatalogChanged=()=>{const names=api.getTemplatePresetNames?.()||[],signature=JSON.stringify(names);if(signature!==announced){announced=signature;postReady(names)}};
  win.__dshOriginalDatabaseCommand=async operation=>{
   if(operation.kind==='list')return {success:true,names:api.getTemplatePresetNames?.()||[]};
   if(operation.kind==='zero-stop'){if(state.retired||win.AutoCardUpdaterAPI!==api||Number(options.context().lifecycleRevision)!==lifecycle)throw Error('零层实例已变化，停止已取消');api.stopZeroLayer();return {stopped:true}}

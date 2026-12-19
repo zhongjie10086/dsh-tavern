@@ -75,6 +75,13 @@ export function createTavernSpOwnerController({executor,dispatch,frontendDispatc
   const capability=randomUUID();attachments.set(capability,{sessionId:args.sessionId,runtimeId:args.runtimeId,ownerId:owner.id,owner,identity,composerEpoch,seenAt:now()})
   return {ownerId:owner.id,capability,composerEpoch,sourceDigest:identity.sourceDigest,lifecycleRevision:identity.lifecycleRevision}
  }
+ function canRetryCache(state,identity){
+  return state?.cacheRetryAvailable===true&&state.ready===false&&state.databaseReady===false&&
+   state.loaded===true&&state.subscriptionsReady===true&&Array.isArray(state.subscriptions)&&state.subscriptions.length>0&&
+   state.subscriptions.every(name=>typeof name==='string'&&name.length>0)&&
+   !state.initializationFailed&&!state.actualInitializationError&&state.chatId===identity.chatId&&
+   state.sourceDigest===identity.sourceDigest&&state.lifecycleRevision===identity.lifecycleRevision
+ }
  async function attach(args){
   let remaining=91000,last=monotonicNow(),chargedAt=-Infinity
   const charge=async()=>{
@@ -105,6 +112,12 @@ export function createTavernSpOwnerController({executor,dispatch,frontendDispatc
    const state=await inOwner(page=>page.evaluate(()=>window.__dshBackgroundEngine.ownedState()))
    if(state?.actualInitializationError||state?.initializationFailed)throw error(state.actualInitializationError||'原插件初始化失败，原实例保留')
    if(state&&(state.chatId!==identity.chatId||state.sourceDigest!==identity.sourceDigest||state.lifecycleRevision!==identity.lifecycleRevision))throw error('等待初始化期间原插件身份已变化')
+   if(state?.cacheRetryAvailable===true){
+    if(!canRetryCache(state,identity))throw error('原插件查看缓存恢复状态不完整')
+    if(await bounded(()=>attachment(args))!==entry||entry.composerEpoch!==entry.owner.composerEpoch)throw error('缓存恢复期间界面连接已变化')
+    return {...state,ownerId:entry.ownerId,capability:args.capability,composerEpoch:entry.composerEpoch,executionOwner:runtimeId,
+     recoveryRequired:true,quarantined:false,error:'SP 原表已确认保存，仅查看缓存更新失败。请重试保存，无需重新填表。'}
+   }
    if(state?.ready)return {...state,ownerId:entry.ownerId,capability:args.capability,composerEpoch:entry.composerEpoch,executionOwner:runtimeId}
    await bounded(()=>new Promise(resolve=>setTimeout(resolve,100)))
   }
@@ -184,8 +197,22 @@ export function createTavernSpOwnerController({executor,dispatch,frontendDispatc
    if(authenticated.composerEpoch!==authenticated.owner.composerEpoch)throw error('游戏表面界面epoch已失效');
    return {completed:true,result:await executor.withOwnedInstance(args.sessionId,({page})=>page.evaluate(value=>window.__dshBackgroundEngine.commandOwned({kind:'game-state',...value}),{ready:input.ready===true,composerEpoch:authenticated.composerEpoch}),{expectedScope:authenticated.identity})};
   }
-  if(input.kind==='retry-save'){if(typeof retrySave!=='function')throw error('仅保存恢复入口不可用');if(authenticated.composerEpoch!==authenticated.owner.composerEpoch)throw error('保存恢复界面连接已更换');return {completed:true,result:await retrySave(args.sessionId,authenticated.owner.runtimeId)}}
   const commandRuntimeId=authenticated.owner.runtimeId;
+  if(input.kind==='retry-save'){
+   if(typeof retrySave!=='function')throw error('仅保存恢复入口不可用')
+   if(authenticated.composerEpoch!==authenticated.owner.composerEpoch)throw error('保存恢复界面连接已更换')
+   const authorizeCacheRetry=async state=>{
+    if(!commandRuntimeId||!canRetryCache(state,authenticated.identity))throw error('当前原实例没有可重试的查看缓存')
+    const latest=await attachment(args)
+    return ()=>{
+     caller(args)
+     if(!frontendDispatch.availableFrontend(args.sessionId)||latest!==authenticated||attachments.get(args.capability)!==latest||
+        owners.get(args.sessionId)!==latest.owner||latest.composerEpoch!==latest.owner.composerEpoch||latest.owner.runtimeId!==commandRuntimeId)
+      throw error('查看缓存恢复界面连接已更换')
+    }
+   }
+   return {completed:true,result:await retrySave(args.sessionId,commandRuntimeId,authorizeCacheRetry)}
+  }
   const authority=input.kind==='composer-state'?{authorizeComposer:async()=>{
    const latest=await attachment(args,{starting:true});
    const validate=()=>{caller(args);if(latest!==authenticated||attachments.get(args.capability)!==latest||owners.get(args.sessionId)!==latest.owner||latest.composerEpoch!==latest.owner.composerEpoch)throw error('输入框界面epoch已失效');if(latest.owner.initializationError)throw latest.owner.initializationError};

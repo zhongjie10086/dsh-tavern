@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 
+export const cocktailCatalogVersion = '0.1.24'
 const keys = ['characters-all', 'version']
 const operations = new Set(['probe', 'status', 'warm', 'clear', 'characters', 'version'])
 
@@ -27,7 +28,7 @@ export function createCocktailCatalogService({store, fileResources, cardOrganiza
 
   async function execute(file, {cardPath, operation = 'warm', syncNative}) {
     if (!operations.has(operation)) throw Error('鸡尾酒+ 未接入该操作')
-    const result = {ok:true, version:'0.1.23 (DSH)'}
+    const result = {ok:true, version:cocktailCatalogVersion+' (DSH)'}
     let records = {}
     const counts = {...hits.get(file)}
     if (operation === 'clear') {

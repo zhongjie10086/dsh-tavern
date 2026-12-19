@@ -1,6 +1,7 @@
 import {randomBytes,createHash} from 'node:crypto'
 import {assertModuleResourceType} from './tavern-static-resource-cache.js'
 import {isFrozenJson} from './readonly-json.js'
+import {createSourcePreparationCache} from './source-preparation-cache.js'
 const root = '/api/dsh-tavern/frame-assets/'
 const origin = 'http://frame.invalid'
 const privateAsset = /\/api\/dsh-tavern\/(?:static-assets\?[^\s"'`<>\\)]+|remote-assets\/[^\s"'`<>\\)]+|(?:card-image|scene-image)\?[^\s"'`<>\\)]+|script-images\/[^\s"'`<>\\)]+)/g
@@ -21,53 +22,50 @@ export function scopeFrameResourceText(text, access) {
 export function createFrameResources({readResource,validateScope}) {
   const entries=new Map(),bySession=new Map(),sources=new WeakMap()
   // These caches contain preparation only, never a scope or an authorization.
-  const textMemo=new Map(),contentMemo=new Map(),jsonMemo=new WeakMap()
-  const memoEntries=32,memoBytes=32*1024*1024
-  let textBytes=0,contentBytes=0
-  function memoPut(cache,key,value,bytes,kind) {
-    if(bytes>memoBytes)return
-    let total=kind==='text'?textBytes:contentBytes
-    while(cache.size&&(cache.size>=memoEntries||total+bytes>memoBytes)) {
-      const oldest=cache.keys().next().value
-      total-=cache.get(oldest).bytes;cache.delete(oldest)
-    }
-    cache.set(key,{value,bytes});total+=bytes
-    if(kind==='text')textBytes=total;else contentBytes=total
-  }
-  function memoGet(cache,key) {
-    const entry=cache.get(key)
-    if(!entry)return undefined
-    cache.delete(key);cache.set(key,entry)
-    return entry.value
-  }
+  // Share the old text/content budgets and leave 4 MiB for MVU source analysis.
+  const memo=createSourcePreparationCache(32,60*1024*1024),jsonMemo=new WeakMap()
   function json(value) {
     if(!isFrozenJson(value))return JSON.stringify(value)
     if(!jsonMemo.has(value))jsonMemo.set(value,JSON.stringify(value))
     return jsonMemo.get(value)
   }
-  function contentJson(value) {
-    if(typeof value!=='string')return JSON.stringify(value)
-    const cached=memoGet(contentMemo,value)
-    if(cached!==undefined)return cached
-    const encoded=JSON.stringify(value)
-    memoPut(contentMemo,value,encoded,Buffer.byteLength(value)+Buffer.byteLength(encoded),'content')
-    return encoded
-  }
-  function prepareSource(text) {
-    const source=String(text),cached=memoGet(textMemo,source)
-    if(cached)return cached
+  function prepareText(source,parts) {
+    const cached=memo.find(entry=>entry.text===source)
+    if(cached)return cached.value
     const value=Object.freeze({})
-    sources.set(value,{text:source,digest:createHash('sha256').update(source).digest('hex')})
-    memoPut(textMemo,source,value,Buffer.byteLength(source),'text')
+    sources.set(value,{text:source,digest:createHash('sha256').update(source).digest('hex'),tag:Symbol()})
+    let bytes=Buffer.byteLength(source)
+    if(parts)for(const part of parts)bytes+=32+(typeof part==='string'?Buffer.byteLength(part):0)
+    memo.put({value,text:source,parts},bytes)
     return value
   }
-  function scriptJson(source) {
-    const fields=[['id',JSON.stringify(source.id)],['content',contentJson(source.content)],['data',json(source.data)]]
-    return '{'+fields.filter(([,value])=>value!==undefined).map(([key,value])=>JSON.stringify(key)+':'+value).join(',')+'}'
+  function prepareSource(text) {return prepareText(String(text))}
+  function preparedParts(parts) {
+    return memo.find(entry=>entry.parts?.length===parts.length&&parts.every((part,index)=>part===entry.parts[index]))?.value
   }
-  function prepareScriptSource(source) {return prepareSource(scriptJson(source))}
+  function prepareScriptSource(source) {
+    const id=JSON.stringify(source.id),content=source.content
+    const encoded=typeof content==='string'?undefined:JSON.stringify(content)
+    const data=json(source.data)
+    // Mutable wrappers and initial data must be read anew. Only a primitive
+    // string can be compared before JSON escaping without retaining a draft.
+    const parts=typeof content==='string'?['script',id,content,data]:undefined
+    const cached=parts&&preparedParts(parts)
+    if(cached)return cached
+    const fields=[['id',id],['content',parts?JSON.stringify(content):encoded],['data',data]]
+    const text='{'+fields.filter(([,value])=>value!==undefined).map(([key,value])=>JSON.stringify(key)+':'+value).join(',')+'}'
+    return prepareText(text,parts)
+  }
   function prepareBundleSource(card,scriptSources,displayScripts) {
-    return prepareSource('['+(json(card)??'null')+',['+scriptSources.map(scriptJson).join(',')+'],['+Array.from(displayScripts,value=>json(value)??'null').join(',')+']]')
+    const cardText=json(card)??'null'
+    const scripts=scriptSources.map(source=>sources.get(prepareScriptSource(source)))
+    const displays=Array.from(displayScripts,value=>json(value)??'null')
+    // A tag denotes exact prepared bytes. Keeping only the ordered tags
+    // lets an evicted script (including its text) be collected independently.
+    const parts=['bundle',cardText,...scripts.map(script=>script.tag),...displays]
+    const cached=preparedParts(parts)
+    if(cached)return cached
+    return prepareText('['+cardText+',['+scripts.map(script=>script.text).join(',')+'],['+displays.join(',')+']]',parts)
   }
   function seed(entry,text) {
     const candidates=String(text).match(privateAsset)||[]

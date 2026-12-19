@@ -5,7 +5,7 @@ import { mergeWorldBooks } from './worldbook-merge.js'
 import { exportCharacterBook, exportSillyTavernWorldBook, inspectWorldBookDocument, prepareWorldBookImport, updateWorldBookDocument } from './worldbook-resource.js'
 import {createDependencyProjectionCache} from './dependency-projection-cache.js'
 import { createVersionedJsonCache } from './versioned-json-cache.js'
-import { finishJsonDraft, mutableJsonDraft } from './json-draft.js'
+import { finishJsonDraft, mutableJsonDraft, readonlyDraftField } from './json-draft.js'
 
 function str(value) {
   return typeof value === 'string' ? value : (value === undefined || value === null ? '' : String(value))
@@ -314,10 +314,10 @@ export function createWorldBookLibrary(options = {}) {
     if(chat?.openingWorldbookSnapshot?.version===1){chat=clone(chat);await migrateChat(chat)}
     const primary=await boundCard(cardPath,card,chat)
     if(!options.additionalSources)return primary
-    const records=primary?.mergedRecords|| (primary?[primary]:[]),seen=new Set(records.map(row=>worldbookSourceKey(row.source)))
+    const records=primary?.mergedRecords|| (primary?[primary]:[]),seen=new Set(records.map(row=>worldbookSourceKey(readonlyDraftField(row,'source'))))
     for(const locator of await options.additionalSources(chat)){
       const record=chat?await getForChat(chat,locator):await readRecord(locator);if(!record)continue
-      const key=worldbookSourceKey(record.source);if(seen.has(key))continue;seen.add(key);records.push(filterSpWorldbookOwner(record,chat))
+      const key=worldbookSourceKey(readonlyDraftField(record,'source'));if(seen.has(key))continue;seen.add(key);records.push(filterSpWorldbookOwner(record,chat))
     }
     if(!records.length)return null
     if(records.length===1)return records[0]

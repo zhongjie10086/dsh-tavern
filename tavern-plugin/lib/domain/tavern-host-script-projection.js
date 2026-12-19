@@ -12,9 +12,10 @@ function property(node) { return node?.computed ? node.property?.type === 'Liter
 function walk(node, visit, parent) {
   if (!node || typeof node !== 'object') return
   visit(node, parent)
-  for (const [key, value] of Object.entries(node)) {
-    if (key === 'start' || key === 'end') continue
-    if (Array.isArray(value)) value.forEach(item => walk(item, visit, node))
+  for (const key in node) {
+    if (key === 'start' || key === 'end' || key === 'type' || !Object.hasOwn(node,key)) continue
+    const value=node[key]
+    if (Array.isArray(value)) for(const item of value) walk(item, visit, node)
     else if (value && typeof value === 'object') walk(value, visit, node)
   }
 }
@@ -46,7 +47,10 @@ function projectHostScript(source, {isolatedDocument,storageOwner,preserveJQuery
     if (!node || typeof node !== 'object') return
     // Retain projection order and parent identity while collecting all bindings.
     // Replay only relevant nodes afterwards, including references before declarations.
-    if (node.type === 'MemberExpression' || storageOwner && node.type === 'Identifier' && node.name === 'localStorage' || !isolatedDocument && node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && ['createElement', 'createElementNS'].includes(property(node.callee))) candidates.push([node, parent])
+    if (node.type === 'MemberExpression') {
+      const name=property(node)
+      if (isolatedDocument || hostNames.has(name) || storageOwner && name==='localStorage') candidates.push([node, parent])
+    } else if (storageOwner && node.type === 'Identifier' && node.name === 'localStorage' || !isolatedDocument && node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && ['createElement', 'createElementNS'].includes(property(node.callee))) candidates.push([node, parent])
     if (node.type === 'FunctionDeclaration' && node.id) bind(node.id, lexical)
     if (/Function(?:Expression|Declaration)$/.test(node.type || '')) {
       functional = node; lexical = node
@@ -56,9 +60,10 @@ function projectHostScript(source, {isolatedDocument,storageOwner,preserveJQuery
     if (node.type === 'VariableDeclaration') node.declarations.forEach(item => bind(item.id, node.kind === 'var' ? functional : lexical))
     if (node.type === 'ClassDeclaration') bind(node.id, lexical)
     if (node.type === 'ImportDeclaration') node.specifiers.forEach(item => bind(item.local, lexical))
-    for (const [key, value] of Object.entries(node)) {
-      if (key === 'start' || key === 'end') continue
-      if (Array.isArray(value)) value.forEach(item => scopes(item, lexical, functional, node))
+    for (const key in node) {
+      if (key === 'start' || key === 'end' || key === 'type' || !Object.hasOwn(node,key)) continue
+      const value=node[key]
+      if (Array.isArray(value)) for(const item of value) scopes(item, lexical, functional, node)
       else if (value && typeof value === 'object') scopes(value, lexical, functional, node)
     }
   }
@@ -92,7 +97,9 @@ function projectHostScript(source, {isolatedDocument,storageOwner,preserveJQuery
   }
   for (const [node, parent] of candidates) project(node, parent)
   const selected = []
-  for (const edit of edits.sort((a, b) => a.start - b.start || b.end - a.end)) if (!selected.some(other => edit.start >= other.start && edit.end <= other.end)) selected.push(edit)
+  // Starts are nondecreasing, so any earlier edit containing this one must
+  // reach its end. Selected ends therefore increase strictly.
+  for (const edit of edits.sort((a, b) => a.start - b.start || b.end - a.end)) if (!selected.length || edit.end>selected[selected.length-1].end) selected.push(edit)
   // AST spans are nested or disjoint. Build disjoint edits in one pass instead
   // of copying a multi-megabyte extension once for every replaced identifier.
   if(selected.every((edit,index)=>index===0||edit.start>=selected[index-1].end)){

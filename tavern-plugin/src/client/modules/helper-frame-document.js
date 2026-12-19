@@ -1,3 +1,34 @@
+// JSON.stringify emits compact keys. An object literal treats "__proto__"
+// specially, so parse that case as data. Ordinary rows need no second parse.
+function tavernScriptJsonExpression(json) {
+    const source = json.includes('"__proto__":') ? 'JSON.parse(' + JSON.stringify(json) + ')' : json;
+    return source.replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+// Only detached, decorated host rows reach this path. Leave placeholders in
+// their original key positions and keep the index list outside user data.
+function tavernScriptHistoryExpression(rows, signatures) {
+    const aliases = [];
+    const parts = rows.map((row, index) => {
+        if (!Object.hasOwn(row, "message") || typeof row.message !== "string" ||
+            !Object.hasOwn(row, "mes") || row.mes !== row.message ||
+            !Object.hasOwn(row, "swipes") || !Array.isArray(row.swipes) ||
+            row.swipes.length !== 1 || row.swipes[0] !== row.message) return signatures[index];
+        aliases.push(index);
+        return JSON.stringify({...row, mes: null, swipes: null});
+    });
+    const source = tavernScriptJsonExpression("[" + parts.join(",") + "]");
+    if (!aliases.length) return source;
+    // Restore after per-frame asset scoping, before the bootstrap sees any row.
+    function restore(messages, indexes) {
+        for (const index of indexes) {
+            const row = messages[index];
+            row.mes = row.message;
+            row.swipes = [row.message];
+        }
+        return messages;
+    }
+    return "(" + restore.toString() + ")(" + source + "," + JSON.stringify(aliases) + ")";
+}
 function buildTavernHelperScriptParts(input) {
 	if(input.assetAccess) input = Object.assign({},input,{scripts:(input.scripts || (input.script ? [input.script] : [])).map(script=>Object.assign({},script,{content:scopeTavernAssetText(rewriteTavernStaticMarkup(script.content || ''),input.assetAccess)}))});
 	const scripts = Array.isArray(input && input.scripts)
@@ -40,7 +71,16 @@ function buildTavernHelperScriptParts(input) {
 	};
 	const context = input && input.context && typeof input.context === "object" ? input.context : {};
 	const safeMetadata = JSON.stringify(metadata).replace(/</g, "\\u003c");
-	const safeContext = JSON.stringify(context).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+    const rows = Object.getOwnPropertyDescriptor(context, "messages")?.value;
+    const history = scriptHistoryEncoding(rows);
+    let safeContext;
+    if (history) {
+        history.literal ||= tavernScriptHistoryExpression(rows, history.signatures);
+        const fields = tavernScriptJsonExpression(JSON.stringify({...context, messages: null}));
+        safeContext = 'Object.assign(' + fields + ',{messages:' + history.literal + '})';
+    } else {
+        safeContext = tavernScriptJsonExpression(JSON.stringify(context));
+    }
 	const bootstrap = '(' + tavernHelperScriptBootstrap.toString() + ')(' + safeMetadata + ',' + safeContext + ',{'
 		+ 'createInitializationTiming:' + createTavernInitializationTiming.toString() + ','
 		+ 'installMvuGlobalDependency:' + installTavernMvuGlobalDependency.toString() + ','

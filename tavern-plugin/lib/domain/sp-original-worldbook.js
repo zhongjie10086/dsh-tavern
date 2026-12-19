@@ -1,31 +1,30 @@
-import {walkSp129} from './sp129-source.js'
+import {walkSp} from './sp-original-source.js'
 
-// 1.4.2 reads the native world-info module dynamically. The isolated host
+// The publisher reads the native world-info module dynamically. The isolated host
 // supplies the same live catalog and bindings through its scoped Helper API.
 // Keep the original read guards, native entry conversion and error handling.
-export function adaptSp142Worldbook(ctx) {
- if(!ctx.since142)return
+export function adaptSpWorldbook(ctx) {
  const reader=ctx.function('createFreshWorldbookReader_ACU')
  const statements=reader.body.body
  const load=statements.flatMap(node=>node.declarations||[]).find(node=>node.id.name==='loadModule')
  const capability=statements.find(node=>node.id?.name==='canLoadModule')
  const capture=statements.find(node=>node.id?.name==='captureScope')
  const modules=[],primaries=[]
- // 2.1.9 captures just the current character's additional books. Its helper
+ // 2.2.0 captures just the current character's additional books. Its helper
  // holds the module binding, while captureScope has a shadowing character.
- const extras=ctx.version==='2.1.9'?statements.find(node=>node.id?.name==='captureCurrentCharExtraBooks'):capture
- if(ctx.version==='2.1.9'&&(!capture||!ctx.text(capture).includes('captureCurrentCharExtraBooks(')))throw Error('SP 2.1.9 世界书作用域检查改变')
- if(extras)walkSp129(extras,node=>{
+ const extras=statements.find(node=>node.id?.name==='captureCurrentCharExtraBooks')
+ if((!capture||!ctx.text(capture).includes('captureCurrentCharExtraBooks(')))throw Error('SP 2.2.0 世界书作用域检查改变')
+ if(extras)walkSp(extras,node=>{
   if(node.type==='MemberExpression'&&node.property.name==='world_info')modules.push(node.object)
  })
- walkSp129(reader,node=>{
+ walkSp(reader,node=>{
   if(node.type==='ChainExpression'&&node.expression.property?.name==='world'&&node.expression.object.property?.name==='extensions'){
    const character=node.expression.object.object.object
    if(character?.type==='Identifier')primaries.push({node,character})
   }
  })
  if(load?.init?.type!=='ArrowFunctionExpression'||!capability||modules.length!==1||modules[0].type!=='Identifier'||primaries.length!==2)
-  throw Error('SP '+ctx.version+' 世界书读取协议与已验证原包不符')
+  throw Error('SP 世界书读取协议与已验证原包不符')
  ctx.replace(capability.body,`{
   const win=host();
   return typeof win?.getWorldbookNames==='function'&&typeof win?.getCharWorldbookNames==='function';

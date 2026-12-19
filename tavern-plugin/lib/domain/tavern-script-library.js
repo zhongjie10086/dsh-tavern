@@ -1,4 +1,4 @@
-import {isDeepStrictEqual} from 'node:util'
+import {isDeepStrictEqual,types} from 'node:util'
 import {inspectImportedVariables} from './import-variable-review.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { presetHelperScripts, nativeScriptAdapter } from './st-preset-compatibility.js'
@@ -251,7 +251,27 @@ export function createTavernScriptLibrary({ store, chats, readCardScripts, histo
     return {tavernScriptTrees:{...trees,character},tavernHelperLifecycleRevision:Number(chat.tavernHelperLifecycleRevision||0)+1,
       tavernScriptTreeRevision:Number(chat.tavernScriptTreeRevision||0)+1}
   }
-  const followCache=new WeakMap()
+  // A comparison may borrow storage JSON, but must not hide structuredClone
+  // errors or its conversion of accessors, custom prototypes and hidden keys.
+  function plainSnapshot(root) {
+    const graph=new Set([root])
+    for(const value of graph){
+      const array=Array.isArray(value)
+      if(!isFrozenJson(value)||types.isProxy(value)||Object.getPrototypeOf(value)!==(array?Array.prototype:Object.prototype))return false
+      for(const key of Reflect.ownKeys(value)){
+        if(array&&key==='length')continue
+        const own=Object.getOwnPropertyDescriptor(value,key)
+        if(typeof key!=='string'||!own.enumerable||!Object.hasOwn(own,'value'))return false
+        if(typeof own.value==='function'||typeof own.value==='symbol')return false
+        // Separate clones never match object-valued IDs by reference.
+        if(own.value&&typeof own.value==='object'){
+          if(key==='id')return false
+          graph.add(own.value)
+        }
+      }
+    }
+    return true
+  }
   async function follow(chat,modes={}) {
     let saved=await state();const raw=await readCardScripts(chat),cardDigest=hash(raw)
     const path=chat.cardPath,origin=saved.cardVersions?.[path],characterKey='character:'+path,characterApiDefault=await resourceVariableDefault('character',chat)
@@ -277,22 +297,42 @@ export function createTavernScriptLibrary({ store, chats, readCardScripts, histo
         return changed?current:undefined
       });saved=await state()
     }
-    const source=finishJsonDraft(chat.tavernScriptTrees),modeKey=JSON.stringify(modes),preset=finishJsonDraft(chat.runtimePresetSnapshot?.compatibilityPresetDocument)
-    const cacheable=source&&isFrozenJson(source)&&isFrozenJson(saved)&&isFrozenJson(raw)
-    const cached=cacheable?followCache.get(source):null
-    if(cached&&cached.saved===saved&&cached.card===raw&&cached.preset===preset&&cached.modeKey===modeKey)return cached.result
-    const trees=scriptScopeTrees(chat,raw),current=trees
-    function preserveData(incoming,previous){const byId=new Map(scriptNodes(previous).map(item=>[item.id,item]));function visit(item){if(item.type==='folder')return {...item,scripts:item.scripts.map(visit)};const old=byId.get(item.id);return old?{...preserveLegacyVariableScope(item,old,chat),data:{...item.data,...old.data}}:item}return clone(incoming).map(visit)}
+    const source=chat.tavernScriptTrees
+    const compareFirst=isFrozenJson(saved)&&isFrozenJson(source)&&!Array.isArray(source)
+      &&plainSnapshot(source)&&scopes.every(scope=>Array.isArray(source[scope]))
+    let pending=compareFirst?[]:null
+    let trees=pending?{...source}:scriptScopeTrees(chat,raw)
+    function preserveData(incoming,previous){
+      const byId=new Map(scriptNodes(previous).map(item=>[item.id,item]))
+      function visit(item){
+        if(item.type==='folder')return {...item,scripts:item.scripts.map(visit)}
+        const old=byId.get(item.id)
+        return old?{...preserveLegacyVariableScope(item,old,chat),data:{...item.data,...old.data}}:item
+      }
+      return incoming.map(visit)
+    }
+    // Keep aliases within the chat and within each import, never across them.
+    function materialize(){
+      trees=scriptScopeTrees(chat,raw)
+      for(const [scope,incoming] of pending)trees[scope]=preserveData(clone(incoming),trees[scope])
+      pending=null
+    }
     for(const scope of scopes.filter(scope=>scope!=='chat')){
       if(modes[scope]==='pinned')continue
       let incoming;try{incoming=saved.scopes[key(scope,chat)]}catch{}
-      if(incoming===undefined&&scope==='preset')incoming=presetHelperScripts(chat.runtimePresetSnapshot?.compatibilityPresetDocument)
-      if(incoming===undefined&&scope==='character')incoming=cardTree(current.character||[],raw,[],characterApiDefault)
-      if(incoming!==undefined)trees[scope]=preserveData(incoming,current[scope]||[])
+      if(incoming===undefined&&scope==='preset'){
+        incoming=presetHelperScripts(chat.runtimePresetSnapshot?.compatibilityPresetDocument)
+        if(!incoming.length)incoming=emptyResolutionScripts
+      }
+      if(incoming===undefined&&scope==='global')continue
+      if(pending&&(!Array.isArray(incoming)||!plainSnapshot(incoming)))materialize()
+      if(incoming===undefined&&scope==='character')incoming=cardTree(trees.character||[],raw,[],characterApiDefault)
+      pending?.push([scope,incoming])
+      trees[scope]=preserveData(pending?incoming:clone(incoming),trees[scope]||[])
     }
-    const result={trees:isDeepStrictEqual(trees,chat.tavernScriptTrees)?chat.tavernScriptTrees:trees,revision:saved.revision,cardDigest}
-    if(cacheable)followCache.set(source,{saved,card:raw,preset,modeKey,result})
-    return result
+    if(isDeepStrictEqual(trees,source))trees=source
+    else if(pending)materialize()
+    return {trees,revision:saved.revision,cardDigest}
   }
   async function versionStatus(chat,current) {
     const saved=await state(),changes=[]

@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {parse} from 'acorn'
+import {cocktailCatalogVersion} from './cocktail-catalog-service.js'
 
 // Both importers hash the original files for provenance. Only the two exact
 // known entries get a projection. No upstream program is shipped here.
@@ -47,7 +48,7 @@ function plusEntry(source) {
       pieces.push(`function renderPanel() {
         const root=ensurePanelShell(), s=ensureLocalSettings();
         if (!root) throw Error("扩展设置面板不可用");
-        root.innerHTML=\`<p>DSH 角色库 · 当前扩展的服务端缓存 · 兼容接口 0.1.23</p>
+        root.innerHTML=\`<p>DSH 角色库 · 当前扩展的服务端缓存 · 兼容接口 ${cocktailCatalogVersion}</p>
           <div class="cp-actions">${controls.join('\n')}
           <button id="cp_characters" class="menu_button">查看角色列表</button></div>
           <div class="cp-grid">${settings.join('\n').replace('ASYNC-MISS 后缓存就绪自动刷新角色列表','预热后同步游玩选卡器和人物卡库')}</div>

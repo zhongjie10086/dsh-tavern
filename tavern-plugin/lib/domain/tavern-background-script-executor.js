@@ -1,8 +1,9 @@
 import {isMvuSettlementWork} from './tavern-script-dispatch.js'
 import {prepareMvuStartupView} from './mvu-companion-plan.js'
 import {randomUUID} from 'node:crypto'
-import {isDeepStrictEqual} from 'node:util'
+import {isDeepStrictEqual,types} from 'node:util'
 import {isFrozenJson} from './readonly-json.js'
+import {isPristineJsonDraftOf} from './json-draft.js'
 import {spAuthorityStamp} from './sp-authority.js'
 import {createBackgroundContext,launchBackgroundBrowser,installBackgroundNetworkBoundary,backgroundFrameSources,createBackgroundBrowserOwner} from './background-browser.js'
 import {readFile} from 'node:fs/promises'
@@ -30,23 +31,198 @@ export function projectOwnedSpBackgroundView(view){
  if(scripts.length!==1)throw new Error('SP 专用后台需要唯一原SP脚本')
  return {...view,tavernHelperScripts:scripts,tavernMvuRuntime:null,tavernSpOwnedRealm:true}
 }
+// Playwright preserves shared references. Replaying a separate reply tree would
+// break an alias to e.g. a status panel or a replacement history row. Examine
+// only this packet (unchanged history already lives on the other side).
+function independentReplies(rows,packet,base){
+ const replies=new Set([rows])
+ // A hidden or inherited array slot can still expose a reply on the wire.
+ const reusable=rows===base?plainGraph(replies,undefined,true):equivalentReplies(base,rows,replies)
+ return reusable&&plainGraph(new Set([packet]),replies,true,new Set())
+}
+// A fresh projection can have the same values. Compare only ordinary trees:
+// replay must preserve key order and cannot introduce or lose shared children.
+function equivalentReplies(before,after,replies){
+ try{
+  const aliases=new Set()
+  if(!plainGraph(new Set([before]),undefined,true,aliases)||aliases.size||
+     !plainGraph(replies,undefined,true,aliases)||aliases.size)return false
+  const pending=[[before,after]]
+  while(pending.length){
+   const [a,b]=pending.pop()
+   if(Object.getPrototypeOf(a)!==Object.getPrototypeOf(b)||Array.isArray(a)!==Array.isArray(b)||
+      Array.isArray(a)&&a.length!==b.length)return false
+   const keys=Object.keys(a),other=Object.keys(b)
+   if(keys.length!==other.length)return false
+   for(let i=0;i<keys.length;i++){
+    const key=keys[i]
+    if(key!==other[i])return false
+    const x=a[key],y=b[key]
+    if(x&&typeof x==='object'&&y&&typeof y==='object')pending.push([x,y])
+    else if(typeof x==='symbol'||!Object.is(x,y))return false
+   }
+  }
+  return true
+ }catch{return false}
+}
+function plainGraph(graph,excluded,save=false,aliases){
+ for(const value of graph){
+  if(excluded?.has(value))return false
+  // Regex anchors also need a stable Playwright serialization, including
+  // the type checks that precede traversal of enumerable fields.
+  if(aliases&&types.isProxy(value))return false
+  if(!Array.isArray(value)&&Object.getPrototypeOf(value)!==Object.prototype&&Object.getPrototypeOf(value)!==null)return false
+  const keys=Object.keys(value)
+  if(aliases&&(Object.hasOwn(value,'__proto__')||Reflect.ownKeys(value).length!==keys.length+Number(Array.isArray(value))))return false
+  // Playwright visits every array index, including hidden or inherited
+  // ones. Drafts only copy enumerable own keys.
+  if(save&&Array.isArray(value)){
+   if(Object.getPrototypeOf(value)!==Array.prototype)return false
+   if(aliases&&keys.length!==value.length)return false
+   for(let i=0;i<value.length;i++)if(keys[i]!==String(i))return false
+  }
+  for(const key of keys){
+   const property=Object.getOwnPropertyDescriptor(value,key)
+   if(!Object.hasOwn(property,'value'))return false
+   const child=property.value
+   if(aliases&&typeof child==='function')return false
+   if(save&&key==='__proto__'&&child&&typeof child==='object')return false
+   if(child&&typeof child==='object'){
+    if(aliases&&graph.has(child))aliases.add(child)
+    graph.add(child)
+   }
+  }
+ }
+ return true
+}
+// Only the private binding opts into [fullResult] or [packet, true]. No
+// response property is reserved and no successful write is ever replayed.
+const saveFields=new Set(['version','serverEvents','chatId','branchId','nativeInput','databaseInitialized','legacyChatFileName','personaDescription','scriptPrompts','chatMetadata','mvuEnabled','mvuSettlementPaused','stateRevision','lifecycleRevision','messages','turnMessageIds','chatVariables','scriptVariables'])
+const saveResultFields=new Set(['updated','context'])
+function exactDataFields(object,keys){
+ if(!object||Object.getPrototypeOf(object)!==Object.prototype||Reflect.ownKeys(object).length!==keys.size)return false
+ for(const key of keys){
+  const own=Object.getOwnPropertyDescriptor(object,key)
+  if(!own?.enumerable||!Object.hasOwn(own,'value'))return false
+ }
+ return true
+}
+const checkedRows=new WeakSet()
+function saveReceiptPacket(result,base,scope){
+ const full=[result]
+ if(!base)return full
+ try{
+  if(!exactDataFields(result,saveResultFields)||result.updated!==true||!exactDataFields(result.context,saveFields))return full
+  const context=result.context,rows=context.messages
+  if(context.version!==1||!Number.isSafeInteger(context.stateRevision)||context.stateRevision<0||
+     !scope.chatId||!Number.isSafeInteger(scope.lifecycleRevision)||scope.lifecycleRevision<0||
+     context.chatId!==scope.chatId||context.branchId!==scope.branchId||context.lifecycleRevision!==scope.lifecycleRevision||
+     !Array.isArray(rows)||Object.getPrototypeOf(rows)!==Array.prototype||Object.getPrototypeOf(base)!==Array.prototype||
+     rows.length!==base.length||Reflect.ownKeys(rows).length!==rows.length+1)return full
+  const omitted=new Set([result,context,rows]),messages=[]
+  for(let i=0;i<rows.length;i++){
+   const slot=Object.getOwnPropertyDescriptor(rows,i),origin=Object.getOwnPropertyDescriptor(base,i)
+   if(!slot?.enumerable||!origin?.enumerable)return full
+   const row=slot.value,source=origin.value
+   if(!row||typeof row!=='object'||omitted.has(row))return full
+   if(!checkedRows.has(source)){
+    if(!isFrozenJson(source)||!plainGraph(new Set([source]),undefined,true))return full
+    checkedRows.add(source)
+   }
+   if(isPristineJsonDraftOf(row,source)){omitted.add(row);messages.push(null)}
+   else messages.push(row)
+  }
+  if(omitted.size===3)return full
+  const packet={...result,context:{...context,messages}}
+  // Only the roots of pristine drafts exist. Reject aliases to any replaced
+  // container, including ones nested in a retained row or metadata.
+  return plainGraph(new Set([packet]),omitted,true)?[packet,true]:full
+ }catch{return full} // Optimization failed. The original RPC already resolved.
+}
+// Fixed slots only. Keep the strings common to each raw/projected pair,
+// never a row, an entire view or a page-selected reference.
+const viewFields=new Set(['view'])
+function initialRegexText(view){
+ try{
+  if(!plainGraph(new Set([view]),undefined,true,new Set()))return
+  const h=view.tavernHelper,r=h.regexScripts
+  const lists=[h.extensionSettings?.regex,view.card?.extensions?.regex_scripts,r?.global,r?.character]
+  if(!lists.every(a=>Array.isArray(a)&&a.length<=4096))return
+  const saved=[new Map(),new Map()]
+  let remaining=2*1024*1024
+  for(let k=0;k<2;k++)for(let i=0;i<lists[k].length&&i<lists[k+2].length;i++){
+   const value=lists[k][i]?.replaceString
+   if(typeof value!=='string'||value.length<4096||value!==lists[k+2][i]?.replaceString)continue
+   if((remaining-=value.length)<0)return
+   saved[k].set(i,value)
+  }
+  if(saved[0].size||saved[1].size)return saved
+ }catch{} // An unusual initial graph can still use the ordinary history bridge.
+}
+function compactRegexText(packet,saved){
+ try{
+  const aliases=new Set()
+  if(!plainGraph(new Set([packet]),undefined,true,aliases))return packet
+  // Copy only the paths we change. A second reference from anywhere in the
+  // packet (including a replacement floor) must still see the very same row.
+  function copy(o){
+   if(aliases.has(o)||Object.getPrototypeOf(o)!==Object.prototype)throw Error()
+   return {...o}
+  }
+  const view=copy(packet.view),h=view.tavernHelper=copy(view.tavernHelper)
+  const e=h.extensionSettings=copy(h.extensionSettings),r=h.regexScripts=copy(h.regexScripts)
+  const c=view.card=copy(view.card),x=c.extensions=copy(c.extensions)
+  const text=[[],[],[],[]]
+  function rows(a,k){
+   if(!Array.isArray(a)||aliases.has(a)||a.length>4096)throw Error()
+   const result=[...a]
+   for(const [i,value] of saved[k%2]){
+    if(i>=a.length)continue
+    const row=a[i]
+    if(!row||!Object.hasOwn(row,'replaceString')||row.replaceString!==value)continue
+    result[i]=copy(row)
+    result[i].replaceString=null
+    text[k].push(i)
+   }
+   return result
+  }
+  e.regex=rows(e.regex,0);x.regex_scripts=rows(x.regex_scripts,1)
+  r.global=rows(r.global,2);r.character=rows(r.character,3)
+  if(text.some(list=>list.length))return {...packet,view,historyPatch:{...packet.historyPatch,regexText:text}}
+ }catch{} // Fall back without modifying the source or the original packet.
+ return packet
+}
 // One baseline per authenticated, branch-bound page. Only immutable projected
 // rows qualify, and only after the ordinary getSession and scope checks. A lost
 // response leaves the receiver's sequence behind and forces a complete view.
 function ownedHistorySender(initial) {
- let previous=initial.tavernHelper.messages, sequence=0
- return (view,known)=>{
+ // A mutable list might be edited and only then frozen under the same identity.
+ const eligible=rows=>Array.isArray(rows)&&rows.length&&isFrozenJson(rows)?rows:null
+ let previous=initial.tavernHelper.messages, previousReplies=eligible(initial.replyProjections), sequence=0
+ const forSave=helper=>helper.version===1&&typeof helper.branchId==='string'&&eligible(helper.messages)
+ let saveBase=forSave(initial.tavernHelper)
+ const send=(view,known,replyReady)=>{
   const messages=view.tavernHelper.messages
   if(!Number.isSafeInteger(known)||known<0||!Array.isArray(messages)||!isFrozenJson(messages))return {view}
-  const base=previous,baseSequence=sequence
-  previous=messages;sequence++
+  const base=previous,baseSequence=sequence,replies=previousReplies
+  previous=messages;previousReplies=eligible(view.replyProjections);sequence++
+  saveBase=forSave(view.tavernHelper)
   if(known!==baseSequence||!Array.isArray(base)||!isFrozenJson(base))return {view,historySequence:sequence}
   const replace=[]
   if(messages!==base)for(let i=0;i<messages.length;i++)if(messages[i]!==base[i])replace.push([i,messages[i]])
   if(replace.length===messages.length)return {view,historySequence:sequence}
   const {messages:omitted,...helper}=view.tavernHelper
-  return {view:{...view,tavernHelper:helper},historySequence:sequence,historyPatch:{baseSequence,length:messages.length,replace}}
+  const packet={view:{...view,tavernHelper:helper},historySequence:sequence,historyPatch:{baseSequence,length:messages.length,replace}}
+  const current=previousReplies
+  if(replyReady&&replies&&current){
+   packet.view.replyProjections=null
+   if(independentReplies(current,packet,replies))packet.historyPatch.reuseReplies=true
+   else packet.view.replyProjections=current
+  }
+  return packet
  }
+ send.capture=known=>known===sequence&&saveBase
+ return send
 }
 /** Start the same script/lease implementation only when no visible executor owns the game. */
 for(const method of ['getSpDatabase','beginTavernSpAuthority','chooseTavernSpAuthority','publishTavernSpAuthorityCache','prepareTavernOriginalDatabaseMutation'])methods.add(method)
@@ -386,10 +562,17 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
      void Promise.resolve(instance.hasOriginal?discardRetained(instance,'后台脚本页面已崩溃，未保存的 SP 实例已放弃'):disposeOne(instance)).catch(()=>{})
     })
     const transferHistory=ownedMode?ownedHistorySender(initial):null
-    await page.exposeBinding('__dshHelperRpc',async({frame},method,args={})=>{
+    let regexText
+    await page.exposeBinding('__dshHelperRpc',async({frame},method,args={},saveSequence)=>{
      if(frame!==page.mainFrame())throw new Error('脚本子页面不能直接调用宿主桥接')
      if(instance.closed)throw new Error('脚本执行器已结束');if(!allowedMethods.has(method)&&pageOnlyMethods.has(method))throw new Error('后台实例不提供「'+method+'」：它只能在打开的游戏页面里使用');if(!allowedMethods.has(method)||args.sessionId!==sessionId)throw new Error('脚本后台操作超出当前游戏范围')
      if(ownedMode&&args.scriptId&&args.scriptId!=='extension-sp-database')throw new Error('SP 专用后台不能调用其他脚本身份');
+     // Capture before even the scope await. A concurrent refresh may replace
+     // both ends of the history while the save is pending.
+     const savePacket=ownedMode&&method==='saveTavernChatData'&&Number.isSafeInteger(saveSequence)
+     const saveBase=savePacket&&args.scriptScope==='frame'&&args.scriptId===instance.ownedScope.scriptId&&
+      args.request?.chatId===instance.ownedScope.chatId&&args.request?.lifecycleRevision===instance.ownedScope.lifecycleRevision&&
+      args.expectedLifecycleRevision===instance.ownedScope.lifecycleRevision&&transferHistory.capture(saveSequence)
      if(ownedMode&&args.scriptScope==='frame'){const currentScope=await ownedOptions.scope(sessionId);if(!isDeepStrictEqual(currentScope,instance.ownedScope)||args.expectedLifecycleRevision!==undefined&&args.expectedLifecycleRevision!==currentScope.lifecycleRevision)throw new Error('SP 专用后台原包、卡片或剧情身份已变化')}
 
      if(['claimTavernScriptWork','heartbeatTavernScriptRuntime'].includes(method)){if(!String(args.runtimeId).startsWith('background:')||ownedMode&&instance.runtimeId&&instance.runtimeId!==args.runtimeId)throw new Error('后台执行身份无效');instance.runtimeId=args.runtimeId}
@@ -404,7 +587,9 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
      if(ownedMode&&method==='registerTavernSpOwnedTask')admitOriginalWork(sessionId)
      const registrationOrigin=ownedMode&&method==='registerTavernSpOwnedTask'?dispatch.executingEvent?.(sessionId,instance.runtimeId,args.apiCallOrigin?.eventId):null;
      const known=ownedMode&&method==='getSession'?args.ownedHistorySequence:undefined
-     if(known!==undefined){args={...args};delete args.ownedHistorySequence}
+     const repliesAcknowledged=known!==undefined&&args.ownedRepliesReady===true
+     const regexReady=known!==undefined&&args.ownedRegexTextReady===true
+     if(known!==undefined){args={...args};delete args.ownedHistorySequence;delete args.ownedRepliesReady;delete args.ownedRegexTextReady}
      let result
      try{result=await rpc(method,args)}catch(error){if(method==='pollTavernHelperGeneration'){instance.generations.delete(args.id);if(!instance.busy)armIdle(instance)}throw error}
      if(ownedMode&&['claimTavernScriptWork','heartbeatTavernScriptRuntime'].includes(method)&&result?.active===true)instance.ownedLeaseRegistered=true;
@@ -415,7 +600,10 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
       const ownedView=projectOwnedSpBackgroundView(result?.view)
       assertOwnedSpView(ownedView,instance.ownedScope)
       await assertOwnedRealmScope(sessionId,instance)
-      result={...result,...transferHistory(ownedView,known)}
+      const replyReady=repliesAcknowledged&&Object.keys(result).every(key=>key==='view')
+      const packet=transferHistory(ownedView,known,replyReady)
+      result=packet.historyPatch&&regexReady&&regexText&&!types.isProxy(result)&&exactDataFields(result,viewFields)?
+       compactRegexText(packet,regexText):{...result,...packet}
      }else if(method==='getSession'&&result?.view)result={...result,view:projectView(result.view)}
      if(method==='getSession'&&(['official','card'].includes(result?.view?.tavernMvuRuntime?.owner)||result?.view?.tavernHelperScripts?.some(script=>['official-mvu','card-mvu'].includes(script.system)))){
       if(!instance.hasMvu&&retainedInstances().length>=maxRetained)throw retainedCapacityError();
@@ -441,16 +629,33 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
      }
      if(method==='pollTavernHelperGeneration'&&result?.status!=='running'){instance.generations.delete(args.id);if(!instance.busy)armIdle(instance)}
      if(instance.closed)throw new Error('脚本执行器已结束')
-     return result
+     return savePacket?saveReceiptPacket(result,saveBase,instance.ownedScope):result
     })
     await page.goto(origin,{waitUntil:'load',timeout:timeoutMs})
     if(instance.closed||instance.quarantined||cancelled())throw new Error('后台脚本启动已取消')
     if(ownedMode)await assertOwnedRealmScope(sessionId,instance)
     instance.engineStarted=true;
+    // No await between capturing these values and Playwright serializing initial.
+    if(ownedMode)regexText=initialRegexText(initial)
     await page.evaluate(async({sessionId,initial,ownedMode})=>{
      const ui=window.__dshHelper,id=crypto.randomUUID?.bind(crypto)||(()=>Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));Object.defineProperty(crypto,'randomUUID',{value:()=> 'background:'+id(),configurable:true})
      // Match the existing foreground HTTP JSON wire contract before Playwright can preserve undefined.
-     const invoke=(method,args,_sessionId)=>window.__dshHelperRpc(method,ownedMode?JSON.parse(JSON.stringify({...args,sessionId})):{...args,sessionId})
+     const invoke=(method,args,_sessionId)=>{
+      const request=ownedMode?JSON.parse(JSON.stringify({...args,sessionId})):{...args,sessionId}
+      if(!ownedMode||method!=='saveTavernChatData'||!Array.isArray(history)||request.request?.reload===true)return window.__dshHelperRpc(method,request)
+      const base=history
+      return window.__dshHelperRpc(method,request,historySequence).then(packet=>{
+       if(!Array.isArray(packet))return packet
+       const [result,compact]=packet
+       if(compact){
+        const rows=result.context.messages
+        // Each server draft owns its own graph, even when frozen sources
+        // share children. Never let a mutable receipt alias the private input.
+        for(let i=0;i<rows.length;i++)if(rows[i]===null)rows[i]=copyReplies([base[i]])[0]
+       }
+       return result
+      })
+     }
      // The execution module projects its own writable frame context. Its
      // authoritative input stays private, including the prefetched old floors.
      const pinned=new WeakSet()
@@ -461,19 +666,68 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
       for(const child of Object.values(value))pinHistory(child)
       return value
      }
+     // inspect().input.view is writable. Keep a private copy and give each
+     // sync fresh containers while sharing only immutable string values.
+     const copyReplies=rows=>{
+      if(!Array.isArray(rows)||!rows.length)return null
+      const copies=new Map([[rows,new Array(rows.length)]])
+      for(const [source,target] of copies)for(const key of Object.keys(source)){
+       let value=source[key]
+       if(value&&typeof value==='object'){
+        if(!copies.has(value))copies.set(value,Array.isArray(value)?new Array(value.length):{})
+        value=copies.get(value)
+       }
+       Object.defineProperty(target,key,{value,enumerable:true,writable:true,configurable:true})
+      }
+      return copies.get(rows)
+     }
+     let replies=ownedMode?copyReplies(initial.replyProjections):null
      let historySequence=0,history=ownedMode?pinHistory(initial.tavernHelper.messages):null
+     const regexLists=v=>[v.tavernHelper.extensionSettings?.regex,v.card?.extensions?.regex_scripts,
+      v.tavernHelper.regexScripts?.global,v.tavernHelper.regexScripts?.character]
+     // Capture before the first sync exposes writable containers to scripts.
+     const captureRegexText=lists=>{
+      const saved=[new Map(),new Map()]
+      if(!lists.every(a=>Array.isArray(a)&&a.length<=4096))return
+      let remaining=2*1024*1024
+      for(let k=0;k<2;k++)for(let i=0;i<lists[k].length&&i<lists[k+2].length;i++){
+       const value=lists[k][i]?.replaceString
+       if(typeof value!=='string'||value.length<4096||value!==lists[k+2][i]?.replaceString)continue
+       if((remaining-=value.length)<0)return
+       saved[k].set(i,value)
+      }
+      if(saved[0].size||saved[1].size)return saved
+     }
+     const regexText=ownedMode&&captureRegexText(regexLists(initial))
      const refreshView=async()=>{
-      const result=await invoke('getSession',ownedMode?{ownedHistorySequence:historySequence}:{})
+      const result=await invoke('getSession',ownedMode?{ownedHistorySequence:historySequence,ownedRepliesReady:!!replies,ownedRegexTextReady:!!regexText}:{})
       const {view,historyPatch:patch}=result
-      if(ownedMode&&result.historySequence!==undefined){
+      if(ownedMode&&(patch||result.historySequence!==undefined)){
        if(patch){
-        if(patch.baseSequence!==historySequence||!Array.isArray(history))throw Error('SP 历史同步基线已变化')
+        if(patch.baseSequence!==historySequence||result.historySequence!==historySequence+1||!Array.isArray(history))throw Error('SP 历史同步基线已变化')
+        if(Object.hasOwn(patch,'regexText')){
+         const lists=regexLists(view),text=patch.regexText
+         if(!regexText||!Array.isArray(text)||text.length!==4)throw Error('SP 正则同步基线已变化')
+         for(let k=0;k<4;k++){
+          if(!Array.isArray(text[k])||!Array.isArray(lists[k]))throw Error('SP 正则同步位置无效')
+          for(const i of text[k]){
+           const value=regexText[k%2].get(i)
+           if(!value||!Object.hasOwn(lists[k],i)||Object.getOwnPropertyDescriptor(lists[k][i],'replaceString')?.value!==null)throw Error('SP 正则同步位置无效')
+           lists[k][i].replaceString=value
+          }
+         }
+        }
+        if(patch.reuseReplies){
+         if(!replies)throw Error('SP 回复投影同步基线已变化')
+         view.replyProjections=copyReplies(replies)
+        }
         if(patch.replace.length||patch.length!==history.length){
          history=history.slice(0,patch.length)
          for(const [index,row] of patch.replace)history[index]=row
         }
         view.tavernHelper.messages=pinHistory(history)
        }else history=pinHistory(view.tavernHelper.messages)
+       if(!patch?.reuseReplies)replies=copyReplies(view.replyProjections)
        historySequence=result.historySequence
       }
       return result
@@ -751,9 +1005,10 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
   if(observe)await assertOwnedRealmScope(sessionId,instance)
   return result
  }
- async function ownedCommand(sessionId,command,{authorizeUi,initializingScope,authorizeComposer}={}){
+ async function ownedCommand(sessionId,command,{authorizeUi,initializingScope,authorizeComposer,authorizeCacheRetry}={}){
   requireOwned();
   admitOriginalWork(sessionId)
+  if(command?.kind==='cache-retry')return retryOwnedCache(sessionId,command.runtimeId,authorizeCacheRetry)
   let validateComposer;
   if(command?.kind==='composer-state'){
    if(typeof authorizeComposer!=='function')throw new Error('SP 输入框状态缺少认证');
@@ -849,6 +1104,54 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
     throw Error('Unsupported SP owner command')
    },command)
   }finally{instance.ownedCommands--;armIdle(instance)}
+ }
+ // The cache belongs to a confirmed save in this live frame. Never start a
+ // replacement or retry an evaluation whose publication receipt was lost.
+ async function retryOwnedCache(sessionId,runtimeId,authorize){
+  const instance=instances.get(sessionId)
+  if(!instance?.page||!runtimeId||typeof authorize!=='function'||!instance.ownedLeaseRegistered||!instance.ownedOwnerBound||
+     instance.runtimeId!==runtimeId||instance.ownedCommands||queues.has(sessionId))throw new Error('SP 原查看缓存恢复窗口不可用或正忙')
+  const validate=()=>{
+   admitOriginalWork(sessionId)
+   const status=dispatch.status(sessionId)
+   if(instances.get(sessionId)!==instance||instance.closed||instance.crashed||instance.starting||instance.closePromise||
+      instance.initializationBlocked||instance.quarantined||instance.drainError||instance.busy||instance.generations.size||
+      instance.ownedUi?.hasNativeDialog?.()||instance.runtimeId!==runtimeId||!dispatch.available(sessionId,runtimeId)||
+      status.draining||status.busy||status.initializationError)throw new Error('SP 原查看缓存执行权已失效或正忙')
+  }
+  validate()
+  // Reserve the existing event queue while the explicit retry is in progress.
+  // An overlapping click is rejected, never queued as a second publication.
+  instance.ownedCommands=1
+  const task=(async()=>{
+   await assertOwnedOwner(sessionId,runtimeId)
+   const originals=[]
+   for(const frame of instance.page.frames())if(await frame.evaluate(()=>window.__dshOriginalExtensionState?.id==='sp-database'))originals.push(frame)
+   if(originals.length!==1)throw new Error('SP 专用后台原包窗口缺失或不唯一')
+   const state=await instance.page.evaluate(id=>{
+    const engine=window.__dshBackgroundEngine,current=engine.inspect()
+    if(current.active!==true||current.runtime?.sessionId!==id||current.runtime.initializationError||current.runtime.initializationBlocked)throw Error('SP 原插件当前未取得执行权')
+    return engine.ownedState()
+   },sessionId)
+   const validateViewer=await authorize(state)
+   await assertOwnedRealmScope(sessionId,instance)
+   validateViewer();validate()
+   const result=await originals[0].evaluate(identity=>{
+    const original=window.__dshOriginalExtensionState,scope=window.__dshSpOwnedTaskIdentity?.()
+    if(original?.id!=='sp-database'||original.retired||!scope||Object.keys(identity).some(key=>scope[key]!==identity[key]))throw Error('SP 原插件身份已变化')
+    if(typeof window.__dshRetryOriginalDatabaseCache!=='function')throw Error('SP 查看缓存恢复入口不可用')
+    return window.__dshRetryOriginalDatabaseCache()
+   },instance.ownedScope)
+   if(result?.saved!==true||result.cacheOnly!==true)throw new Error('SP 查看缓存更新未获确认')
+   await assertOwnedRealmScope(sessionId,instance)
+   validateViewer();validate()
+   return {saved:true,cacheOnly:true}
+  })()
+  queues.set(sessionId,task)
+  try{return await task}finally{
+   if(queues.get(sessionId)===task)queues.delete(sessionId)
+   instance.ownedCommands--;armIdle(instance)
+  }
  }
  async function ownedInspect(sessionId){
   requireOwned();const instance=instances.get(sessionId);if(!instance)return {active:false}

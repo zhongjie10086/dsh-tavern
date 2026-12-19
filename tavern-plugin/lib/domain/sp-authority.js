@@ -1,4 +1,4 @@
-import {originalSpTableFields,originalSp129MaterialFields,originalSp129CarrierFields,originalSp129RecoveryFields,originalSp219RecoveryFields,originalSpSwipeField} from './sp-original-fields.js'
+import {originalSpTableFields,originalSpMaterialFields,originalSpCarrierFields,originalSpRecoveryFields,originalSpSwipeField} from './sp-original-fields.js'
 import {createHash,randomUUID} from 'node:crypto'
 import {publicSpTables,validateTableData} from './sp-database.js'
 import {finishJsonDraft} from './json-draft.js'
@@ -31,11 +31,11 @@ export function captureOriginalSpPersistence(chat){
 }
 // Same canonical form as the original's rollback-deletion receipt (key order free).
 export const originalSpFieldsDigest=value=>JSON.stringify(value,(key,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.keys(item).sort().map(name=>[name,item[name]])):item)
-export const originalSpFloorFields=originalSp219RecoveryFields
-export function originalSpFloorCarries(message){return [...tableFields.slice(0,4),...originalSp129MaterialFields,...originalSp129CarrierFields,originalSpSwipeField].some(key=>Object.hasOwn(message?.tavernPluginData||{},key))}
+export const originalSpFloorFields=originalSpRecoveryFields
+export function originalSpFloorCarries(message){return [...tableFields.slice(0,4),...originalSpMaterialFields,...originalSpCarrierFields,originalSpSwipeField].some(key=>Object.hasOwn(message?.tavernPluginData||{},key))}
 export function restoreOriginalSpPersistence(chat,saved,{deletion}={}){
  const receiptFields=deletion?.receipt?.fieldNames
- const deletionFields=receiptFields===undefined?tableFields:[originalSp129RecoveryFields,originalSp219RecoveryFields].find(keys=>JSON.stringify(keys)===JSON.stringify(receiptFields))
+ const deletionFields=receiptFields===undefined?tableFields:JSON.stringify(receiptFields)===JSON.stringify(originalSpFloorFields)?originalSpFloorFields:null
  if(!deletionFields)throw Error('SP 原包删楼字段契约无效，未回退')
  const matched=new Set()
  for(const [index,message]of (chat.messages||[]).entries()){

@@ -1,3 +1,4 @@
+import {ownedOriginalSpVersion} from './sp-current.js'
 import {createHash} from 'node:crypto'
 
 export const SP_TEMPLATE_NAMESPACE='shujuku_v120__userscript_settings_v1'
@@ -19,16 +20,13 @@ function catalog(settings) {
  for(const row of Object.values(value.presets))if(typeof row?.templateStr!=='string'||!JSON.parse(row.templateStr))throw Error('原版 SP 模板内容损坏，原件已保留')
  return value
 }
-/** SP 1.2.9 retains 9.2.4/9.2.5's shujuku_v120 namespace and version-1
- * {presets:{name:{templateStr,updatedAt}}} storage. Genuine preset-service tests
- * cover both reads of migrated data and writes/deletions by the new service.
- * This adapter only
- * appends named templates at migration; all subsequent management stays in SP. */
+// Keep the publisher's shujuku_v120 namespace and version-1 preset schema.
+// After importing named templates, all management stays with original SP.
 export function createOriginalSpCatalog({store,legacy,status,fault=async()=>{}}) {
  let migrationError=''
  const owns=()=>status()?.installed?.source==='sillytavern'
  async function readSettingsNamespace(){
-  if(status()?.installed?.version!=='2.1.9')throw Error('此 SP 版本不使用首写核对')
+  if(!ownedOriginalSpVersion(status()?.installed?.version))throw Error('此 SP 版本不使用首写核对')
   const namespace=settingsNamespace(await store.readJson(settingsFile))
   return {__userscripts:namespace==null?{}:{[SP_TEMPLATE_NAMESPACE]:structuredClone(namespace)}}
  }
@@ -36,7 +34,7 @@ export function createOriginalSpCatalog({store,legacy,status,fault=async()=>{}})
  async function migrate() {
   if(!owns())return null
   const version=status().installed.version
-  if(!['9.2.4','9.2.5','1.2.9','1.4.2','2.1.9'].includes(version))throw Error('原版 SP '+version+' 模板存储尚未验证，已保留旧库并停止迁移')
+  if(!ownedOriginalSpVersion(version))throw Error('原版 SP '+version+' 模板存储尚未验证，已保留旧库并停止迁移')
   let manifest=await store.readJson(manifestFile)
   if(manifest?.status==='completed')return manifest
   if(!manifest){
