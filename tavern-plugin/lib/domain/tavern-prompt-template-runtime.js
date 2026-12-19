@@ -182,7 +182,9 @@ function sandboxSource(compiled, context) {
       if (name === 'initial') return __scopes.initial;
       return variables;
     };
+    let __readVariable = false;
     const getvar = (name, options = {}) => {
+      __readVariable = true;
       options = __options(options);
       let value = __get(__scope(options), name, options.defaults);
       if (options.index !== undefined) {
@@ -299,7 +301,7 @@ function sandboxSource(compiled, context) {
     const __template = (${compiled});
     const text = await __template.call(locals, locals);
     if (String(text).length > ${MAX_OUTPUT_CHARS}) throw new Error('__DSH_EJS_OUTPUT_LIMIT__');
-    return JSON.stringify({ text: String(text), scopes: __scopes });
+    return JSON.stringify({ text: String(text), scopes: __scopes, readVariable: __readVariable });
   })()`
 }
 
@@ -359,7 +361,7 @@ export class TavernPromptTemplateRuntime {
       settled.value.dispose()
       let value
       try { value = JSON.parse(dumped) } catch { return { ok: false, kind: 'runtime-error' } }
-      return { ok: true, text: String(value.text ?? ''), scopes: object(value.scopes), evaluated: true }
+      return { ok: true, text: String(value.text ?? ''), scopes: object(value.scopes), evaluated: true, ...(context.captureDecisions && value.readVariable ? {readVariable:true} : {}) }
     } catch (error) {
       return { ok: false, kind: failureKind(error) }
     } finally {

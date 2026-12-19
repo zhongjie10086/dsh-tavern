@@ -6,6 +6,9 @@ function projectTavernScriptContext(value, scriptIds, policy = {}, copy = true) 
   function own(values) { return Object.fromEntries(Object.entries(values || {}).filter(([key]) => ids.has(key))); }
   if (!grants.has('shared-settings')) {
     context.globalVariables = {};
+    // Pass only the host's effective task switch, outside writable settings.
+    const whitebox = value?.extensionSettings?.LittleWhiteBox;
+    if (whitebox?.enabled === false || whitebox?.tasks?.enabled === false) context.whiteboxTasksDisabled = true;
     const readable = new Set([...ids,'regex','tavern_helper','EjsTemplate','SPreset',...(policy.namespaces || []),...(ids.has('__dsh_official_mvu__')?['mvu_settings']:[])]);
     context.extensionSettings = Object.fromEntries(Object.entries(context.extensionSettings || {}).filter(([key])=>readable.has(key)));
     const storage = own(value?.extensionSettings?.__userscripts);

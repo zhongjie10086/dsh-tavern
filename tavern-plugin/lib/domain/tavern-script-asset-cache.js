@@ -1,3 +1,4 @@
+import stModules from '../../src/client/st-compat/modules.cjs'
 import {analyzeMvuInitialization} from './mvu-companion-plan.js'
 import {createHash} from 'node:crypto'
 import {finishJsonDraft} from './json-draft.js'
@@ -15,7 +16,7 @@ function describeScript(content) {
  const cocktailChat = content.startsWith('/* tavernOriginalUi: extension-github cocktail-chat */')
   return Object.freeze({...(cocktailChat ? {cocktailChat:true} : {}),mvuInitialization:startup,requiresNativePresetApi,
    requiresPresetApi:/\b(getPreset|getPresetNames|replacePreset|createOrReplacePreset|updatePresetWith|getLoadedPresetName|loadPreset)\b/.test(content),
-   originalUi, uiKind})
+   ...(!['extension-github','extension-sp-database'].includes(uiKind) ? {stFeatures:Object.freeze(stModules.tavernStFeatures(content))} : {}),originalUi, uiKind})
 }
 /** Immutable sources are fetched through the existing authenticated session RPC. */
 export function createTavernScriptAssetCache({maxBytes=64*1024*1024,maxOwners=256}={}){

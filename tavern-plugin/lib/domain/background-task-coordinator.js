@@ -176,7 +176,8 @@ export function createBackgroundTaskCoordinator(options = {}) {
                 stateChanged: input.stateChanged === true,
                 participant: input.participant || null
               },
-              apply: input.apply
+              apply: input.apply,
+              applyFailure: input.applyFailure
             })
             status = completed.value.status
             return completed.chat

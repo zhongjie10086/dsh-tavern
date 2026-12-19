@@ -1163,6 +1163,30 @@ html.dsh-tavern-hide-process [data-chat-flow-kind="context"]:has(.dsh-tavern-sto
 .dsh-tavern-card-filename { display:block; margin-top:4px; font-size:12px; line-height:1.4; font-weight:400; color:var(--dsw-alias-label-secondary); overflow-wrap:anywhere; }
 .dsh-tavern-creation-hint { margin:4px 0 8px; font-size:13px; line-height:1.6; color:var(--dsw-alias-label-secondary); }
 .dsh-tavern-picker-dialog { padding:0; border:0; background:transparent; color:var(--dsw-alias-label-primary); max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); overflow:visible; }
+.dsh-tavern-visibility-list { overflow:auto; min-height:5em; overflow-wrap:anywhere; }
+.dsh-tavern-visibility-list article { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 4px; border-top:1px solid color-mix(in srgb,currentColor 16%,transparent); }
+.dsh-tavern-visibility-list p { margin:4px 0 0; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+.dsh-tavern-visibility-list button { flex-shrink:0; }
+.dsh-tavern-visibility-list [data-hidden=true] b { color:var(--dsw-alias-text-secondary,currentColor); }
+.dsh-tavern-visibility-list [data-hidden=true] button { background:color-mix(in srgb,currentColor 9%,transparent); }
+.dsh-tavern-attachment-reader {
+  width:min(680px,calc(100vw - 44px)); max-height:calc(100dvh - 68px);
+  display:flex; flex-direction:column; gap:14px; padding:20px; overflow:auto;
+  background:var(--dsw-alias-bg-base,Canvas); color:var(--dsw-alias-text-primary,CanvasText);
+  border-radius:16px; font-size:14px; line-height:1.6; box-sizing:border-box;
+}
+.dsh-tavern-attachment-reader :is(header,footer,form) { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:8px; }
+.dsh-tavern-attachment-reader header strong { font-size:18px; }
+.dsh-tavern-attachment-reader :is(button,input,select) { color:inherit; font:inherit; background:transparent; border:1px solid color-mix(in srgb,currentColor 24%,transparent); border-radius:8px; padding:6px 10px; }
+.dsh-tavern-attachment-reader button:not(:disabled) { cursor:pointer; }
+.dsh-tavern-attachment-reader button:disabled { opacity:.5; }
+.dsh-tavern-attachment-reader button[type="submit"] { background:var(--dsh-tavern-accent,#915a2b); color:white; }
+.dsh-tavern-attachment-reader :focus-visible { outline:2px solid var(--dsh-tavern-accent,#915a2b); outline-offset:2px; }
+.dsh-tavern-attachment-reader select { width:100%; }
+.dsh-tavern-attachment-reader input { flex:1; min-width:100px; }
+.dsh-tavern-attachment-reader [role=alert] { color:var(--dsw-alias-text-danger,#c55b43); }
+.dsh-tavern-attachment-page { min-height:3em; overflow:auto; overflow-wrap:anywhere; }
+.dsh-tavern-attachment-page :is(pre,p) { white-space:pre-wrap; font:inherit; }
 .dsh-tavern-picker-dialog::backdrop { background:rgba(20,18,24,.42); backdrop-filter:blur(2px); }
 .dsh-tavern-picker-dialog .dsh-tavern-card-picker { max-height:calc(100dvh - 48px); }
 
@@ -1266,3 +1290,77 @@ html.dsh-tavern-hide-process [data-chat-flow-kind="context"]:has(.dsh-tavern-sto
 .dsh-tavern-colored-markdown pre.dsh-cocktail-code {cursor:pointer}
 .dsh-tavern-colored-markdown pre.dsh-cocktail-code::before {content:attr(aria-label);display:block;font:inherit;color:inherit;opacity:.75}
 .dsh-tavern-colored-markdown pre.dsh-cocktail-code[aria-expanded="false"] > * {display:none}
+
+/* Shared gallery and compact history */
+.dsh-gallery-tools,.dsh-tag-options,.dsh-history-filters {display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:13px;padding-block:6px}
+.dsh-gallery-tools > span {margin-inline-start:auto;color:var(--dsw-alias-label-secondary)}
+.dsh-tag-picker {min-width:0;max-width:100%;overflow-wrap:anywhere}
+.dsh-tag-picker[open] {flex-basis:100%}
+.dsh-tag-picker summary {cursor:pointer;padding:6px}
+.dsh-tag-options {max-height:min(30vh,220px);overflow:auto}
+.dsh-tag-options :is(button,select),.dsh-history-filters button,.dsh-session-star {cursor:pointer;color:inherit;background:transparent;border:1px solid var(--dsw-alias-border-l2);padding:5px 9px;font:inherit;border-radius:9px;overflow-wrap:anywhere;max-width:100%}
+.dsh-tag-options select {background:var(--dsw-specific-input-major)}
+:is(.dsh-tag-options,.dsh-history-filters) button[aria-pressed=true],.dsh-session-star[aria-pressed=true],.dsh-gallery-grid > div > button[aria-pressed=true] {background:color-mix(in srgb,#ad713b 16%,transparent);color:color-mix(in srgb,#b97635 60%,currentColor)}
+.dsh-gallery-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(166px,100%),1fr));gap:12px;align-items:start;padding:5px 2px}
+.dsh-gallery-grid > div {width:100%;box-sizing:border-box;margin:0;padding:0 8px 8px;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px;border:1px solid var(--dsw-alias-border-l2);border-radius:13px;background:color-mix(in srgb,#b37440 5%,transparent)}
+.dsh-gallery-grid > div:hover {border-color:#b47a47}
+.dsh-gallery-grid > div > :is(.dsh-tavern-card-pick,.dsh-tavern-library-card) {display:flex;flex-direction:column;align-items:stretch;gap:9px;order:-1;flex:1 1 100%;margin:0;padding:8px 0 2px;max-width:100%;line-height:1.5}
+.dsh-gallery-grid :is(.dsh-tavern-card-pick,.dsh-tavern-library-card) .dsh-tavern-card-thumb {width:100%;height:auto;aspect-ratio:4/5;max-height:300px;flex:none;background:linear-gradient(145deg,#b579493d,#92654714)}
+.dsh-gallery-grid .dsh-tavern-card-thumb img {object-position:center 25%}
+.dsh-gallery-grid :is(.dsh-tavern-card-pick,.dsh-tavern-library-card) .dsh-tavern-card-thumb > span {font:500 34px/1 serif}
+@media(max-width:480px){.dsh-gallery-grid {grid-template-columns:repeat(auto-fill,minmax(min(126px,100%),1fr));gap:8px}}
+.dsh-gallery-grid .dsh-tavern-card-list-copy > b {display:block;white-space:normal;overflow-wrap:anywhere}
+.dsh-gallery-grid .dsh-tavern-card-list-copy > span {display:block;overflow-wrap:anywhere;white-space:normal}
+.dsh-gallery-grid .dsh-tavern-card-list-copy > .dsh-gallery-tags {font-size:12px;color:color-mix(in srgb,#b97635 55%,currentColor)}
+.dsh-gallery-grid .dsh-tavern-card-detail-body {padding:6px;margin:0}
+.dsh-gallery-grid :is(.dsh-tavern-btn,.dsh-tavern-resource-at) {white-space:normal;overflow-wrap:anywhere;max-width:100%}
+.dsh-history-filters {padding:4px 12px;font-size:12px;justify-content:space-between}
+.dsh-session-star {border:0;font-size:16px;padding:4px;min-width:28px}
+.dsh-tavern-side-row .dsh-tavern-side-row-more {opacity:.85}
+.dsh-tavern-side-list.compact .dsh-tavern-side-row-meta {display:none}
+.dsh-tavern-side-list.compact .dsh-tavern-side-row-main {padding-block:5px}
+
+:is(.dsh-tavern-action-menu-body,.dsh-tavern-side-row-menu,.dsh-tavern-more-menu,.dsh-tavern-card-row-popup,.dsh-tavern-group-menu)[popover] {width:max-content;color:var(--dsw-alias-label-primary);overscroll-behavior:contain}
+.dsh-tavern-action-menu-body[popover] {width:min(280px,calc(100vw - 16px))}
+:is(.dsh-tavern-action-menu-body,.dsh-tavern-side-row-menu,.dsh-tavern-more-menu,.dsh-tavern-card-row-popup,.dsh-tavern-group-menu)[popover] button {white-space:normal;overflow-wrap:anywhere}
+
+.dsh-director-queue,.dsh-design-editor {min-width:0;overflow-wrap:anywhere;font-size:13px;line-height:1.65}
+.dsh-director-queue {padding:10px 0;margin:10px 0;border-block:1px solid var(--dsw-alias-border-l2)}
+.dsh-director-queue h4 {margin:2px 0;font-size:14px}
+.dsh-queue-entry {padding:8px 10px;margin:9px 0;border-radius:10px;background:color-mix(in srgb,#ae7945 9%,transparent)}
+:is(.dsh-director-queue,.dsh-design-editor) :is(input,textarea,select) {box-sizing:border-box;width:100%;max-width:100%;background:var(--dsw-specific-input-major);color:inherit;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;font:inherit;padding:8px}
+:is(.dsh-director-queue,.dsh-design-editor) button {margin:4px 5px 0 0}
+
+.dsh-reading-reference .dsh-tavern-status-section {padding:8px 0}
+.dsh-reading-reference .dsh-game-lore summary {cursor:pointer;padding:10px 0}
+.dsh-script-reader :is(nav,.dsh-tavern-status-head) {display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px}
+.dsh-script-reader :is(pre,.dsh-tavern-status-title),[aria-label="随卡文风"] pre {white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8}
+.dsh-script-reader :is(input,textarea),[aria-label="随卡文风"] textarea {box-sizing:border-box;display:block;width:100%;max-width:100%;padding:10px 12px;line-height:1.8;border-radius:9px;color:inherit;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-specific-input-major);font-family:inherit}
+[aria-label="随卡文风"] fieldset {min-width:0;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;padding:9px}
+[aria-label="随卡文风"] :is(small,legend) {display:block;overflow-wrap:anywhere;max-width:100%;margin-block:5px}
+.dsh-tavern-resource-more-items[popover] {padding:8px;gap:6px;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-specific-sidebar-fill);border-radius:10px;box-shadow:0 8px 24px #0003;flex-direction:column}
+
+.dsh-personas {overflow-wrap:anywhere;line-height:1.65}
+.dsh-personas :is(fieldset,article,.dsh-persona-current) {min-width:0;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;margin:12px 0}
+.dsh-personas .dsh-persona-current {background:color-mix(in srgb,#b17740 10%,transparent)}
+.dsh-personas :is(article,.dsh-persona-current) p {white-space:pre-wrap;max-height:200px;overflow:auto}
+.dsh-personas summary {cursor:pointer}
+.dsh-personas small {padding-inline-start:9px;color:var(--dsw-alias-label-secondary)}
+.dsh-personas button {margin:5px 6px 0 0;white-space:normal;overflow-wrap:anywhere}
+.dsh-personas :is(textarea,input) {background:var(--dsw-specific-input-major);color:inherit;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;box-sizing:border-box;width:100%;max-width:100%;padding:9px;font:inherit}
+.dsh-personas .dsh-tavern-library-search {margin-top:14px}
+
+.dsh-tavern-task-status { max-width:100%; min-width:0; }
+.dsh-tavern-task-status > button.dsh-tavern-choice-trigger { color:var(--dsw-alias-label-primary); }
+.dsh-tavern-task-status > button { display:inline-flex; gap:6px; align-items:center; max-width:100%; cursor:pointer; white-space:normal; overflow-wrap:anywhere; }
+.dsh-tavern-task-status > button.dsh-tavern-status-settle { border:none; background:none; padding:4px 0; font-size:12px; }
+.dsh-tavern-task-list { width:350px; padding:14px; border-radius:14px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-specific-sidebar-fill); color:var(--dsw-alias-label-primary); box-shadow:0 10px 30px #24160730; font-size:13px; line-height:1.55; text-align:start; overflow-wrap:anywhere; overscroll-behavior:contain; z-index:12; }
+.dsh-tavern-task-list header { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.dsh-tavern-task-list header > strong { min-width:0; flex:1; }
+.dsh-tavern-task-list header > button.dsh-tavern-btn { flex:none; width:auto; white-space:nowrap; }
+.dsh-tavern-task-list ul { padding:0; margin:8px 0; }
+.dsh-tavern-task-list li { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:4px 10px; padding:9px 0; border-top:1px solid var(--dsw-alias-border-l2); }
+.dsh-tavern-task-list li > small { grid-column:2/-1; font-size:12px; color:var(--dsw-alias-label-secondary); }
+.dsh-tavern-task-list li > button { grid-column:2/-1; justify-self:end; }
+.dsh-tavern-task-status .dsh-tavern-status-dot { flex-shrink:0; }
+@media(prefers-reduced-motion:reduce) { .dsh-tavern-status-dot.running { animation:none; } }

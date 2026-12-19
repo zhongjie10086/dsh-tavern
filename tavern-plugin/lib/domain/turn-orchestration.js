@@ -1,3 +1,4 @@
+import { nativeDecisions, recordWorldBookDecisions } from './worldbook-decisions.js'
 import { reorderPreparedWorldbook } from './worldbook-order.js'
 import { composeTavernRegexScripts } from './card-extension-reading.js'
 import { personaFrameInput } from './play-management.js'
@@ -19,13 +20,7 @@ import {discardTemplateInput} from './full-prompt-template-input.js'
 import {seededTavernRandom} from './tavern-macro-engine.js'
 
 export const cordisToolNames = Object.freeze([
-  'cordis_inspect_list',
-  'cordis_inspect_query',
-  'cordis_inspect_self',
-  'cordis_define',
-  'cordis_run',
-  'cordis_stop',
-  'cordis_undefine'
+  'cordis_inspect'
 ])
 
 // DSH keeps the legacy editor package while the Web profile enables the newer
@@ -429,6 +424,7 @@ export function createTurnOrchestrator(options) {
     consumeOpeningCommandPrompt(chat, frame.source.openingCommandPrompt, { turn, requestId })
     consumeScriptPrompts(chat)
     rememberFrame(chat, frame)
+    recordWorldBookDecisions(chat, foregroundOperation.operationId, nativeDecisions(chat, templateWorldBook, scriptWorldBook))
     chatChanged = true
     if (chatChanged) await store.writeChat(chat, { source: 'foreground.prepare' })
     return { ready: true, mode, cardName: card.name, userText: runtimeUserText, frame, runtimePreset: resolved.snapshot,
@@ -580,7 +576,7 @@ export function createTurnOrchestrator(options) {
     }
     if (mode === 'story' || mode === 'script') {
       if (renderMacros !== null && assistantText.includes('{{')) assistantText = renderMacros(assistantText, chat)
-      previousMvuVariables = lastTavernHelperVariables(chat.messages)
+      previousMvuVariables = lastTavernHelperVariables(chat.messages, chat.variables)
       const extensions = typeof store.readCardExtensions === 'function'
         ? await store.readCardExtensions(cardPathOf(chat))
         : null
@@ -709,6 +705,7 @@ export function createTurnOrchestrator(options) {
           mvu: { pending: true, modified: false, diagnostics: [], events: [] }
         })
         bindSceneWorldbook(assistantMessage, rememberedFrame(chat, operation.id)?.source?.sceneWorldbook || operation.sceneWorldbook)
+        if(operation.directorGuide)assistantMessage.directorGuide={...operation.directorGuide}
         if(operation.playChecks)assistantMessage.playChecks=structuredClone(operation.playChecks)
         if(!draft.regenInProgress)delete draft.pendingPlayChecks
         draft.messages.push(assistantMessage)
@@ -737,7 +734,7 @@ export function createTurnOrchestrator(options) {
           apply(draft) {
             const merged=mergeForegroundChat(base,latest,prepared)
             // Timeline owns its transaction; the merged remainder also carries deletions.
-            for(const key of Object.keys(draft))if(key!=='timeline'&&!Object.hasOwn(merged,key))delete draft[key]
+            for(const key of Object.keys(draft))if(key!=='timeline'&&key!=='_storageRevision'&&!Object.hasOwn(merged,key))delete draft[key]
             Object.assign(draft,merged)
             commitManualMvuNotice(draft,{turn,requestId})
           }
@@ -811,9 +808,10 @@ export function createTurnOrchestrator(options) {
     const writingTools = Array.isArray(chat.disabledWritingSkills) ? ['skill'] : []
     const webTools = chat.webSearchEnabled === true ? ['web_search'] : []
     if (mode !== 'card' && chat.requestMode === 'sillytavern') return webTools
-    if (mode === 'script') return ['tavern_read_script', 'tavern_recall_history', 'worldbook_search', ...writingTools, ...webTools]
+    const fileTools = ['story','script'].includes(mode) && options.attachmentReader ? ['tavern_read_attachment'] : []
+    if (mode === 'script') return [...fileTools, 'tavern_read_script', 'tavern_recall_history', 'worldbook_search', ...writingTools, ...webTools]
     if (mode === 'card') return [...webTools, shellToolName, ...dshFileToolNames, 'skill', 'tavern_save_skill', ...cordisToolNames, 'tavern_user_profile_read', 'tavern_user_profile_save_draft', 'tavern_user_profile_confirm', 'tavern_convert_to_mvu', 'tavern_design_mvu_appearance', 'tavern_validate_mvu_conversion', 'tavern_read_card', 'tavern_read_card_raw', 'tavern_search_card', 'tavern_replace_card_text', 'tavern_read_play_chat', 'tavern_read_script', 'tavern_read_worldbook', 'tavern_update_worldbook', 'tavern_read_preset', 'tavern_update_preset', 'tavern_update_card', 'tavern_restore_card', 'tavern_validate_card', 'tavern_test_response']
-    return ['tavern_recall_history', 'worldbook_search', ...writingTools, ...webTools]
+    return [...fileTools, 'tavern_recall_history', 'worldbook_search', ...writingTools, ...webTools]
   }
 
   async function modeFor(sessionId) {

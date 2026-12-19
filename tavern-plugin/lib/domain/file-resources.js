@@ -193,14 +193,14 @@ export function createFileResourceStore(options = {}) {
   async function writeNew(target, data) {
     await mkdir(path.dirname(target), { recursive: true })
     if (await exists(target)) throw new Error('文件已存在: ' + path.relative(dataRoot, target))
-    await writeFile(target, data)
+    await writeFile(target, data, {flag: 'wx'})
   }
 
   async function writeWorking(relative, data, { expectedText } = {}) {
     const normalized = await canonicalPath(relative)
     const target = absolute(normalized)
     if (expectedText !== undefined) return durableFiles.update(target, current => {
-      if (current?.toString('utf8') !== expectedText) throw new Error('资源已被其他操作修改，请刷新')
+      if ((current?.toString('utf8') ?? null) !== expectedText) throw Object.assign(new Error('资源已被其他操作修改，请刷新'), {code:'RESOURCE_VERSION_CONFLICT'})
       return Buffer.isBuffer(data) ? data : Buffer.from(data)
     })
     await durableFiles.write(target, data)
@@ -1000,7 +1000,7 @@ export function createFileResourceStore(options = {}) {
     return Object.fromEntries(replacements)
   }
 
-  async function migrateLegacy(index, readLegacyJson, writeIndex, readChat, writeChat) {
+  async function migrateLegacy(index, readLegacyJson, writeIndex, readChat, writeChat, updateIndex) {
     await ensure()
     if (await exists(markerPath)) {
       const marker = JSON.parse(await readFile(markerPath, 'utf8'))
@@ -1090,7 +1090,19 @@ export function createFileResourceStore(options = {}) {
       delete row.cardId
     }
     const nextIndex = { schemaVersion: 2, chats: index.chats || [] }
-    await writeIndex(nextIndex)
+    if (updateIndex) {
+      const converted = new Map(nextIndex.chats.map(row => [row.id,row]))
+      await updateIndex(current => {
+        const {cards, sources, scripts, ...live} = current || {}
+        return {...live, schemaVersion:2, chats:(live.chats || []).map(row => {
+          const migrated = converted.get(row.id)
+          if (!migrated) return row
+          const {cardId, ...next} = row
+          if (!next.cardPath) next.cardPath = migrated.cardPath
+          return next
+        })}
+      })
+    } else await writeIndex(nextIndex)
     await mkdir(legacyRoot, { recursive: true })
     for (const folder of ['cards', 'sources', 'scripts', 'initial']) {
       const from = path.join(dataRoot, folder)

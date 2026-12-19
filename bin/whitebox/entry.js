@@ -1,5 +1,5 @@
 // This entry runs inside the existing script-library frame. Its relative imports
-// come from the user-selected LittleWhiteBox 3.2.9 installation.
+// come from the user-selected LittleWhiteBox installation.
 import {getContext} from '/scripts/extensions.js'
 import './dsh-whitebox-host.js'
 import {installSettingsMenu} from './dsh-whitebox-menu.js'
@@ -24,7 +24,7 @@ panel.innerHTML = `<h2>小白X 离线工具</h2>
 <button id="wb-last">载入最后一条消息</button> <button id="wb-preview">预演变量变化</button> <button id="wb-apply">写入当前楼层</button>
 <pre aria-live="polite" id="wb-result"></pre></details>
 <details open data-feature="tasks"><summary>角色循环任务</summary><button id="wb-refresh">读取当前角色任务</button>
-<p>可查看角色任务，修改保存在当前聊天中。自动调度需要原版扩展宿主。</p>
+<p>查看角色任务，或保存一份供当前聊天手动运行的命令。</p>
 <label>任务 <select id="wb-tasks"></select></label><p id="wb-timing"></p>
 <textarea rows="6" aria-label="任务命令" id="wb-commands"></textarea>
 <button id="wb-save">保存任务命令</button> <button id="wb-run">手动运行斜杠命令</button><p role="status" id="wb-task-status"></p></details>
@@ -44,7 +44,7 @@ panel.innerHTML = `<h2>小白X 离线工具</h2>
 const style = document.createElement('style')
 style.textContent = '#whitebox-offline {padding:12px;max-width:58rem} #whitebox-offline details {padding:.7rem 0;border-bottom:1px solid #888} #whitebox-offline summary {cursor:pointer;font-weight:bold} #whitebox-offline label {display:block;margin:.7rem 0} #whitebox-offline textarea {box-sizing:border-box;width:100%;display:block;margin:.5rem 0;font:inherit} #whitebox-offline pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow:auto}'
 style.textContent += '.whitebox-template-dialog{box-sizing:border-box;width:min(48rem,95vw);max-height:90vh;overflow:auto;border:1px solid #747a83;border-radius:.5rem;background:#242930;color:#f4f4f4;padding:1.2rem;font:inherit}.whitebox-template-dialog textarea{box-sizing:border-box;width:100%;font:inherit}.whitebox-template-dialog .flex-container{display:flex;gap:.5rem;align-items:center}.whitebox-template-dialog .flexFlowColumn{flex-direction:column;align-items:stretch}.whitebox-template-dialog footer{position:sticky;bottom:0;display:flex;justify-content:flex-end;gap:.7rem;padding:.8rem;background:inherit}.whitebox-template-dialog button{font:inherit}'
-style.textContent += '#whitebox-offline .settings-menu-vertical{display:flex;flex-wrap:wrap;gap:.4rem;margin:.8rem 0} #whitebox-offline .menu-tab{cursor:pointer;padding:.45rem .7rem;border:1px solid #657078;border-radius:.4rem} #whitebox-offline .menu-tab.active{background:#405c68} #whitebox-offline .settings-section label{display:inline} #whitebox-offline .settings-section input[type=checkbox]{margin-right:.4rem}'
+style.textContent += '#whitebox-offline .settings-menu-vertical{display:flex;flex-wrap:wrap;gap:.4rem;margin:.8rem 0} #whitebox-offline .menu-tab{cursor:pointer;padding:.45rem .7rem;border:1px solid #657078;border-radius:.4rem} #whitebox-offline .menu-tab.active{background:#405c68;color:#fff;border-color:#96cee5} #whitebox-offline .settings-section label{display:inline} #whitebox-offline .settings-section input[type=checkbox]{margin-right:.4rem}'
 style.textContent += 'body.whitebox-open #extensionsMenu,body.whitebox-open #send_form,body.whitebox-open #extensions_settings2,body.whitebox-open #chat{display:none}#whitebox-offline{margin:auto}#whitebox-offline h2{font-size:1.25rem}#whitebox-offline button:not(.menu-tab),#whitebox-offline select,#whitebox-offline input[type=search],.whitebox-template-dialog button{font:inherit;line-height:1.35;padding:.35rem .6rem;border:1px solid #626c75;border-radius:.3rem;background:#293642;color:#f5f5f5}#whitebox-offline button:disabled{opacity:.55}#whitebox-offline input[type=file]{max-width:100%}#whitebox-offline input:focus-visible,#whitebox-offline button:focus-visible,#whitebox-offline .menu-tab:focus-visible{outline:2px solid #8ecde5}'
 document.head.append(style)
 document.querySelector('#extensions_settings').append(panel)
@@ -144,7 +144,7 @@ field('run').onclick = async () => {
       throw Error('当前角色已变化，请重新读取')
     }
     const source = field('commands').value.trim()
-    if (!source.startsWith('/') || /<<\/?taskjs>>/i.test(source)) throw Error('此入口支持斜杠命令。TaskJS 需要原版调度宿主。')
+    if (!source.startsWith('/') || /<<\/?taskjs>>/i.test(source)) throw Error('此入口仅支持斜杠命令。TaskJS 请使用角色卡自带的任务脚本。')
     const result = await ctx.executeSlashCommandsWithOptions(ctx.substituteParams(source))
     if (result?.isError) throw Error(String(result.errorMessage || result.pipe || '执行失败'))
     field('task-status').textContent = '命令已执行 ' + String(result?.pipe ?? '')

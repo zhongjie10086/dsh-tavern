@@ -2,6 +2,7 @@ import { appendAssistantEvent, pendingAssistantEdit, recoverAssistantEdits, sync
 import { createHash, randomUUID } from 'node:crypto'
 import { editableReplyParts, polishArtifacts } from './reply-presentation.js'
 import { locateRegenerationSurface } from './rollback-surface.js'
+import { previewNativeSession } from './native-session-replay.js'
 import { sessionEvents, appendSessionEvent } from './session-events.js'
 
 function latest(chat) {
@@ -146,7 +147,7 @@ export function createBodyEditor({ chats, sessions, timeline, activity, project,
       // A rejected host event must never publish an edit that future requests
       // will keep trying (and failing) to synchronize. Accepted writes retain
       // the existing journal-first recovery path for disk/flush failures.
-      const preview = agent.session.constructor.fromRestore(agent.session.id, structuredClone(agent.session.snapshotEvents ? agent.session.snapshotEvents() : sessionEvents(agent.session)), structuredClone(agent.session.header), agent.session.inheritedEventCount, 'detached')
+      const preview = previewNativeSession(agent.session, sessions.messageProjections)
       await synchronizeBodyEdits(preview, { messages: [{ ...message, ...patch }] }, async () => {})
       const saved = await chats.update(chat.id, current => {
         idle(current, agent)

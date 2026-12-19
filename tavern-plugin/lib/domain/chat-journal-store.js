@@ -1,3 +1,4 @@
+import { storyRevisionReferences } from './story-checkpoint-revisions.js'
 import {createStorageFormat} from './storage-format.js'
 import { appendFile, link, mkdir, open, readFile, readdir, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -369,7 +370,7 @@ export function createChatJournalStore(options = {}) {
     if (!latest) return {dryRun,files:[],bytes:0}
     const encoded=await readJson(latest.path),verified=resources?await resources.decodeChat(encoded):encoded
     if (!verified || revisionOf(verified)!==latest.revision || verified.id!==paths.id) throw Error('最新 Chat 快照未通过回读验证，停止清理')
-    const needed=[...protectedRevisions,...[...revisionProtectors].flatMap(provider=>provider(paths.id)),...await options.protectedRevisions?.(paths.id,chat)||[],...(chat?.timeline?.checkpoints||[]).filter(c=>c.before===undefined).map(c=>c.beforeRevision),...Object.values(chat?.timeline?.operations||{}).filter(op=>op.status==='running').map(op=>op.beforeRevision)].filter(n=>Number.isSafeInteger(n)&&n>=0)
+    const needed=[...protectedRevisions,...[...revisionProtectors].flatMap(provider=>provider(paths.id)),...await options.protectedRevisions?.(paths.id,chat)||[],...storyRevisionReferences(chat?.timeline)].filter(n=>Number.isSafeInteger(n)&&n>=0)
     const retained=snapshots.slice(-Math.max(1,options.snapshotLimit||3))
     const target=Math.min(retained[0].revision,...needed),anchor=snapshots.findLast(s=>s.revision<=target)
     if (!anchor) return {dryRun,files:[],bytes:0,protected:['missing-reference-anchor']}

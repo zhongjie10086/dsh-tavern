@@ -1,5 +1,6 @@
 import {isDeepStrictEqual} from 'node:util'
 import {createHash} from 'node:crypto'
+import {isFrozenJson} from './readonly-json.js'
 
 // Interaction model learned from dsh-preset-enhance 9727634: groups, tri-state
 // overrides, retained unresolved references, one resolver for schema and execution.
@@ -54,7 +55,7 @@ export function readToolWorkbenchPackage(document) {
   if(document?.format!=='dsh-tavern-tool-workbench'||document.version!==1||document.sha256!==hash(document.configuration))throw Error('工具分享包格式或摘要校验失败')
   return normalizeToolWorkbench(document.configuration)
 }
-export function createToolWorkbench({store,chatForSession,updateChat,catalog,isBusy,recentTools}) {
+export function createToolWorkbench({store,chatForSession,updateChat,catalog,isBusy,recentTools,syncShared}) {
   const read=async()=>await store.readJson(file)||empty()
   async function context(sessionId){const chat=sessionId?await chatForSession(sessionId):null;if(sessionId&&!chat)throw Error('会话不存在');return chat}
   async function view(sessionId,mode) {
@@ -75,6 +76,9 @@ export function createToolWorkbench({store,chatForSession,updateChat,catalog,isB
         if(isDeepStrictEqual(normalizeToolWorkbench(before),normalized))return undefined
         return {...normalized,revision:before.revision+1}
       })
+      // The same setting can be resubmitted to repair a failed Agent refresh.
+      try { await syncShared?.() }
+      catch (error) { throw Error('共享工具设置已保存，会话权限同步失败，请刷新后重试：'+String(error?.message||error),{cause:error}) }
     }else if(scope==='local'&&chat) {
       const normalized=normalizeToolOverrides(configuration)
       if(await isBusy(chat))throw Error('请等待本局生成与结算结束后修改工具设置')
@@ -87,7 +91,12 @@ export function createToolWorkbench({store,chatForSession,updateChat,catalog,isB
     }else throw Error('请选择共享或本局工具设置')
     return view(sessionId,mode)
   }
-  async function policy(chat){const shared=await read(),local=structuredClone(chat.toolWorkbench);return name=>toolWorkbenchDecision(shared,local,chat.mode,name).enabled}
+  async function policy({mode,toolWorkbench}) {
+    // Resolve external edits on every sync. Keep only policy inputs on the Agent.
+    const shared=store.readReadonly ? await store.readReadonly(file)||empty() : await read()
+    const local=isFrozenJson(toolWorkbench) ? toolWorkbench : structuredClone(toolWorkbench)
+    return name=>toolWorkbenchDecision(shared,local,mode,name).enabled
+  }
   async function preview(document,sessionId,mode) {
     const incoming=readToolWorkbenchPackage(document),current=await view(sessionId,mode),known=new Set(current.tools.map(row=>row.name))
     return {document:toolWorkbenchPackage(incoming),revision:current.shared.revision,groups:incoming.groups.map(group=>{

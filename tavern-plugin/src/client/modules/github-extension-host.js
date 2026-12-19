@@ -1,6 +1,6 @@
 // Runs in the existing script-owned frame. Original imports are real ESM live
 // bindings; host authority still comes from the frame transport, never manifest data.
-function installTavernGithubExtensionHost(win, {call, context, createCocktailChatView}) {
+function installTavernGithubExtensionHost(win, {call, context, writeExtensionFields, createCocktailChatView}) {
   let sync = () => {};
   // ST connection profiles expose a selection, never the host connection or its credentials.
   const hostProfile = Object.freeze({id:'dsh-current-chat',name:'DSH 当前会话连接',api:'openai',mode:'cc'});
@@ -136,73 +136,83 @@ function installTavernGithubExtensionHost(win, {call, context, createCocktailCha
     }
     Object.defineProperties(extensionContext,{
       getContext:{value:()=>extensionContext,enumerable:true},
+      loadWorldInfo:{value:loadWorldInfo,enumerable:true},
+      saveWorldInfo:{value:saveWorldInfo,enumerable:true},
       getWorldInfoPrompt:{value:getWorldInfoPrompt,enumerable:true},ConnectionManagerRequestService:{value:connectionManager,enumerable:true},extensionSettings:{value:extension_settings,enumerable:true},
       characters:{get:()=>characters,enumerable:true},chat:{get:chatView,enumerable:true},
       ...(input.rubyAgent?{addOneMessage:{value:addAgentMessage},saveChat:{value:saveAgentChat}}:{}),
       getCharacterCardFields:{value:()=>copy(ch?.data||{}),enumerable:true},
-      writeExtensionField:{value:async(id,field,value)=>{await st.writeExtensionField(id,field,value);if(ch){if(value===null)delete ch.data.extensions[field];else Object.defineProperty(ch.data.extensions,field,{value:copy(value),enumerable:true,writable:true,configurable:true})}return true},enumerable:true}
+      writeExtensionField:{value:async(id,field,value)=>{await st.writeExtensionField(id,field,value);reflectField(field,value);return true},enumerable:true}
     });
     win.SillyTavern=Object.freeze(extensionContext);win.getContext=()=>extensionContext;
     // Expose the current character and its per-chat extension overlay. Automatic
     // bindings never rewrite the shared source card.
     const characters = st.characters;
-    const ch = characters[0];
+    const ch = characters[0],savedFields=copy(ch?.data?.extensions||{});
     if (ch) {
       ch.data ||= copy(ch);
       ch.data.extensions ||= {};
       ch.data.extensions.regex_scripts = regexes('character');
       if (!ch.data.extensions.choice && context().characterVariables?.[owner]?.choice) ch.data.extensions.choice = copy(context().characterVariables[owner].choice);
-      ch.json_data = JSON.stringify({spec:'chara_card_v2',spec_version:'2.0',data:ch.data});
+
     }
-    async function saveCharacter(data = ch?.data, avatar = ch?.avatar) {
+    function reflectField(field,value){
+      for(const target of [savedFields,ch.data.extensions]){
+        if(value===null)delete target[field];
+        else Object.defineProperty(target,field,{value:copy(value),enumerable:true,writable:true,configurable:true});
+      }
+    }
+    async function saveCharacter(data, avatar) {
       if (!ch || avatar !== ch.avatar || !data) throw Error('只能保存当前角色的扩展绑定');
       const strip=value=>{const result=copy(value);delete result.extensions;return result};
       const base=context().character?.data||context().character||{};
       if(JSON.stringify(strip(data))!==JSON.stringify(strip(base)))throw Error('自动角色保存仅修改本局扩展字段；正文等卡片字段请在角色编辑器修改');
-      const before=st.characters[0]?.data?.extensions||{},next=data.extensions||{};
-      for(const field of new Set([...Object.keys(before),...Object.keys(next)]))if(field!=='regex_scripts'&&JSON.stringify(before[field])!==JSON.stringify(next[field]))await extensionContext.writeExtensionField(0,field,Object.hasOwn(next,field)?next[field]:null);
+      const current=st.characters[0]?.data?.extensions||{},next=data.extensions;
+      if(!next||typeof next!=='object'||Array.isArray(next))throw Error('角色扩展字段必须是对象');
+      const changes=[];
+      for(const field of new Set([...Object.keys(savedFields),...Object.keys(next)])){
+        const before=JSON.stringify(savedFields[field]),after=JSON.stringify(next[field]);
+        if(field==='regex_scripts'||before===after)continue;
+        if(JSON.stringify(current[field])!==before)throw Error('角色扩展字段已变化，请重新读取');
+        changes.push([field,Object.hasOwn(next,field)?next[field]:null]);
+      }
+      if(changes.length){
+        await writeExtensionFields(0,changes);
+        for(const [field,value] of changes)reflectField(field,value);
+      }
       return {ok:true};
     }
     const worldInfoCache = new Map(), selected_world_info = win.getGlobalWorldbookNames();
     const charBooks = win.getCharWorldbookNames();
     for (const name of charBooks.additional || []) if (!selected_world_info.includes(name)) selected_world_info.push(name);
     if (ch && charBooks.primary) ch.data.extensions.world = charBooks.primary;
-    async function loadWorldInfo(name) {
-      if (!worldInfoCache.has(name)) worldInfoCache.set(name, await st.loadWorldInfo(name));
-      return copy(worldInfoCache.get(name));
+    // ESM and Fetch both use this context. Keep the native read identity for
+    // saving, and expose a separate copy for Choice's temporary prompt edits.
+    let saveRevision = 0;
+    async function loadWorldInfo(name, ...args) {
+      const revision = saveRevision;
+      const document = await st.loadWorldInfo(name, ...args);
+      if (revision === saveRevision) worldInfoCache.set(name, copy(document));
+      return document;
+    }
+    async function saveWorldInfo(name, ...args) {
+      try { return await st.saveWorldInfo(name, ...args); }
+      finally {
+        // Refresh from the host after a merge, a conflict or an unknown outcome.
+        saveRevision++;
+        worldInfoCache.delete(name);
+        if (!name || name === 'current') worldInfoCache.delete(charBooks.primary);
+        if (name === charBooks.primary) worldInfoCache.delete('current');
+      }
     }
     async function getWorldInfoPrompt(messages, maxContext) {
       const names = [...new Set([...selected_world_info,ch?.data.extensions.world,st.chatMetadata.world_info || win.getChatWorldbookName()].filter(Boolean))];
       const documents = [];
-      for (const name of names) { await loadWorldInfo(name); documents.push(copy(worldInfoCache.get(name))); }
+      for (const name of names) documents.push(worldInfoCache.has(name) ? copy(worldInfoCache.get(name)) : await loadWorldInfo(name));
       return call('selectTavernFrontendWorldInfo',{input:{documents,messages,maxContext}});
     }
-    if (input.rubyAgent) {
-      const reads = new Map(), receiptField = '_dshRead_' + win.crypto.randomUUID();
-      win.__dshRubyWorldInfo = async function(path, body) {
-        const name = body?.name, bound = win.getCharWorldbookNames('current');
-        if (!name || ![bound.primary,...bound.additional,...win.getGlobalWorldbookNames(),win.getChatWorldbookName('current')].includes(name)) throw Error('世界书不在当前角色和聊天的授权范围内');
-        if (path === '/api/worldinfo/get') {
-          const data = await st.loadWorldInfo(name), receipt = win.crypto.randomUUID();
-          if (reads.size >= 16) reads.delete(reads.keys().next().value);
-          reads.set(receipt,{name,data});
-          return {...data,[receiptField]:receipt};
-        }
-        const document = body.data, receipt = document?.[receiptField], prior = reads.get(receipt);
-        if (!prior || prior.name !== name) throw Error('保存前请重新读取当前世界书');
-        delete document[receiptField];
-        // Keep the object identity of the original read so the existing sparse
-        // transport performs its per-entry CAS against that read.
-        for (const key of Object.keys(prior.data)) if (!Object.hasOwn(document,key)) delete prior.data[key];
-        for (const [key,value] of Object.entries(document)) Object.defineProperty(prior.data,key,{value,writable:true,enumerable:true,configurable:true});
-        await st.saveWorldInfo(name,prior.data);
-        reads.delete(receipt);
-        worldInfoCache.delete(name);
-        return {ok:true};
-      };
-    }
     const regex_placement = Object.freeze({MD_DISPLAY:0,USER_INPUT:1,AI_OUTPUT:2,SLASH_COMMAND:3,WORLD_INFO:5,REASONING:6});
-    const t = (strings,...values) => Array.isArray(strings) ? strings.reduce((text,part,i)=>text+part+(i<values.length?values[i]:''),'') : String(strings);
+    const {shared:bindings,moduleUrl}=win.__dshStModules;
     const moduleImports=Object.values(graph?.files||{}).flatMap(file=>file.imports||[]);
     const readsCompletionPresets=moduleImports.some(ref=>ref.kind==='builtin'&&ref.path==='scripts/openai.js')&&moduleImports.some(ref=>ref.kind==='builtin'&&ref.path==='scripts/preset-manager.js');
     let presetDocuments=new Map(),selectedPreset='';
@@ -213,13 +223,6 @@ function installTavernGithubExtensionHost(win, {call, context, createCocktailCha
     if(readsCompletionPresets){
       await refreshCompletionPresets();
       if(st.eventTypes.OAI_PRESET_CHANGED_AFTER)st.eventSource.makeFirst(st.eventTypes.OAI_PRESET_CHANGED_AFTER,refreshCompletionPresets);
-    }
-    function setExtensionPrompt(key,value,position,depth,scan=false,role=0,filter=null){
-      const id=owner+':'+key;
-      if(!value){win.uninjectPrompts([id]);return}
-      const placement=({'-1':'none',0:'after_prompt',1:'in_chat',2:'before_prompt'})[position],speaker=['system','user','assistant'][role];
-      if(!placement||!speaker||filter!=null)throw Error('扩展提示词位置、角色或过滤器暂不支持');
-      win.injectPrompts([{id,content:String(value),position:placement,depth,role:speaker,should_scan:scan}]);
     }
     const readyLibraries=new Map(), compiledTemplates=new Map();
     function library(name, file){
@@ -248,33 +251,25 @@ function installTavernGithubExtensionHost(win, {call, context, createCocktailCha
       const html=compiledTemplates.get(name)(data);
       return sanitize?(await purifier()).sanitize(html):html;
     }
-    const shared = {
+    const shared=Object.defineProperties(Object.create(null),Object.getOwnPropertyDescriptors(bindings));
+    Object.defineProperties(shared,Object.getOwnPropertyDescriptors({
       get DOMPurify(){return win.DOMPurify},get Handlebars(){return win.Handlebars},
-      characters, get chat_metadata(){return st.chatMetadata;}, get chat(){return chatView();}, this_chid:st.characterId,
-      saveSettingsDebounced:() => st.saveSettingsDebounced().catch(report),
-      saveCharacterDebounced:() => saveCharacter().catch(report),
-      saveMetadataDebounced:() => st.saveMetadataDebounced().catch(report),
-      saveChatDebounced:() => st.saveChat().catch(report),
-      substituteParams:value=>win.substitudeMacros(String(value)),
-      sendTextareaMessage:async()=>{await win.__dshTavernComposerReady;doc.getElementById('send_but').click();},
-      eventSource:st.eventSource,event_types:st.eventTypes,extension_settings,getContext:()=>extensionContext,renderExtensionTemplateAsync,
-      SlashCommand:win.SlashCommand,SlashCommandArgument:win.SlashCommandArgument,SlashCommandNamedArgument:win.SlashCommandNamedArgument,SlashCommandParser:win.SlashCommandParser,ARGUMENT_TYPE:win.ARGUMENT_TYPE,
-      isTrueBoolean:value=>['on','true','1'].includes(String(value).trim().toLowerCase()),
-      setExtensionPrompt,extension_prompt_roles:Object.freeze({SYSTEM:0,USER:1,ASSISTANT:2}),extension_prompt_types:Object.freeze({NONE:-1,IN_PROMPT:0,IN_CHAT:1,BEFORE_PROMPT:2}),
+      saveCharacterDebounced:()=>saveCharacter(ch?.data,ch?.avatar).catch(report),renderExtensionTemplateAsync,
       promptManager:{configuration:{promptOrder:{strategy:'global'}}},
-      world_names:win.getWorldbookNames(),selected_world_info,METADATA_KEY:'world_info',worldInfoCache,loadWorldInfo,getWorldInfoPrompt,
+      selected_world_info,worldInfoCache,getWorldInfoPrompt,
       regex_placement,getRegexedString:(text,placement,options={})=>win.formatAsTavernRegexedString(text,({1:'user_input',2:'ai_output',3:'slash_command',5:'world_info',6:'reasoning'})[placement] || 'ai_output',options.isMarkdown?'display':'prompt',options),
-      uuidv4:()=>win.crypto.randomUUID(),power_user:{...st.powerUserSettings,persona_description:context().personaDescription || ''},t,
+      power_user:{...st.powerUserSettings,persona_description:context().personaDescription || ''},
       getPresetManager:()=>({getAllPresets:()=>[...presetDocuments.keys()],getSelectedPresetName:()=>selectedPreset,
         getCompletionPresetByName:name=>presetDocuments.has(name)?copy(presetDocuments.get(name)):undefined,
         readPresetExtensionField:({path})=>{if(path!=='regex_scripts')throw Error('此扩展接口仅支持当前预设正则');return regexes('preset');}})
-    };
+    }));
     // A visible copy of the authenticated composer uses the same controls and CAS.
     const chatRoot = doc.createElement('div');chatRoot.id='chat';doc.body.appendChild(chatRoot);
     const controls = doc.querySelector('[data-dsh-script-composer]');
-    if (controls) { controls.id='send_form';controls.hidden=false;const area=doc.getElementById('send_textarea');area.placeholder='当前会话输入框';area.setAttribute('aria-label','当前会话输入框');const right=doc.createElement('div');right.id='rightSendForm';right.appendChild(doc.getElementById('send_but'));controls.appendChild(right);right.firstChild.textContent='发送到当前会话'; }
+    if (controls) { controls.id='send_form';controls.hidden=false;const area=doc.getElementById('send_textarea');area.placeholder='当前会话输入框';area.setAttribute('aria-label','当前会话输入框');doc.getElementById('send_but').textContent='发送到当前会话'; }
     const style=doc.createElement('style');style.textContent='#chat{padding:12px}#send_form{padding:12px;display:flex;gap:8px}#send_textarea{flex:1;min-height:70px;background:#171d21;color:inherit}#chat>.dsh-choice-context{white-space:pre-wrap;opacity:.75;margin-bottom:10px}';doc.head.appendChild(style);
     const last = doc.createElement('div');last.className='mes last_mes dsh-choice-context';chatRoot.appendChild(last);
+    const lastText=doc.createElement('div');lastText.className='mes_text';last.appendChild(lastText);
     const agentRows = new Map();
     function renderAgentMessages(){
       if (!input.rubyAgent) return;
@@ -295,7 +290,14 @@ function installTavernGithubExtensionHost(win, {call, context, createCocktailCha
       for (const [i,row] of agentRows) if (!visible.has(i)) {row.remove();agentRows.delete(i)}
     }
     const updaters=[];
-    sync = () => { renderAgentMessages();for (const update of updaters) update();const message=st.chat.findLast(m=>!m.is_user&&!m.is_system);last.textContent=String(message?.mes || '').slice(-2000); };
+    sync = () => {
+      renderAgentMessages();
+      for (const update of updaters) update();
+      const messages=st.chat,index=messages.findLastIndex(m=>!m.is_user&&!m.is_system);
+      last.hidden=index<0;
+      last.setAttribute('mesid',String(index));
+      lastText.textContent=String(messages[index]?.mes||'').slice(-2000);
+    };
     if(graph?.cocktail){
       style.textContent+='\n#send_form,#world_info_sort_order{display:none}';
       if(graph.cocktail==='cocktail-plus')chatRoot.hidden=true;
@@ -337,9 +339,7 @@ function installTavernGithubExtensionHost(win, {call, context, createCocktailCha
     win.addEventListener('pagehide',dispose,{once:true});
     try {
       for (const [path,names] of Object.entries(input.modules)) {
-        if (names.some(name=>!/^\w+$/.test(name) || !(name in shared))) throw Error('未知扩展模块接口');
-        const source='const bridge=window['+JSON.stringify(registry)+'];\n'+names.map(name=>'export let '+name+'=bridge.shared.'+name+';').join('\n')+'\nbridge.updaters.push(()=>{'+names.map(name=>name+'=bridge.shared.'+name+';').join('')+'});';
-        urls.set(path,URL.createObjectURL(new Blob([source],{type:'text/javascript'})));
+        urls.set(path,moduleUrl(registry,names));
       }
       let url;
       if(graph){
@@ -364,17 +364,9 @@ function installTavernGithubExtensionHost(win, {call, context, createCocktailCha
         let source=input.source;for(const item of input.imports.slice().reverse()){if(!urls.has(item.path))throw Error('扩展模块未登记');source=source.slice(0,item.start)+JSON.stringify(urls.get(item.path))+source.slice(item.end)}
         url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));urls.set('entry',url);
       }
-      const oldFetch=win.fetch.bind(win);
-      win.fetch=async function(resource,init={}) {
-        const url=new URL(typeof resource==='string'?resource:resource.url,doc.baseURI);
-        if(url.origin===new URL(doc.baseURI).origin&&url.pathname==='/api/characters/edit'&&init.body instanceof win.FormData) {
-          try { const result=await saveCharacter(JSON.parse(init.body.get('json_data')).data,init.body.get('avatar_url'));return new win.Response(JSON.stringify(result),{headers:{'content-type':'application/json'}}); }
-          catch(error){return new win.Response(JSON.stringify({error:error.message}),{status:409});}
-        }
-        return oldFetch(resource,init);
-      };
+      win.__dshStSaveCharacter = saveCharacter;
       // Upstream auto-imports the tagged translator as a global in Vue templates.
-      win.t=t;
+      win.t=bindings.t;
       sync();await import(url);
       await new Promise(resolve=>win.$(resolve));
       if(cocktailChat)cocktailChat.render(true);

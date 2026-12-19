@@ -151,8 +151,84 @@ function GameResearchWrite({sessionId}) {
         preview.changed?'确认写入本局世界书':'内容已一致'))))
 }
 
+function GameWorldbookDecisions({sessionId}) {
+  const h = React.createElement
+  const [data,setData] = React.useState(), [query,setQuery] = React.useState('')
+  const [error,setError] = React.useState(''), [refresh,setRefresh] = React.useState(0)
+  React.useEffect(() => {
+    let version = 0, previous
+    function load({view} = {}) {
+      const id = JSON.stringify([view?.worldBookDecisionId,view?.templateEngine?.resourceRevision])
+      if (version && previous === id) return
+      previous = id
+      const current = ++version
+      setError('')
+      setData(undefined)
+      rpc('getGameWorldBookDecisions',{sessionId,includeCurrent:true},sessionId).then(result => {
+        if (version === current) setData(result || {})
+      }).catch(cause => { if (version === current) setError(cause.message) })
+    }
+    load(liveTavernView.getSnapshot(sessionId))
+    const stop = liveTavernView.subscribe(sessionId, load, {reuseCurrent:true})
+    function changed(event) {
+      if (tavernDataChangeAffects(event,['worldbooks','cards'])) {
+        previous = undefined
+        load(liveTavernView.getSnapshot(sessionId))
+      }
+    }
+    window.addEventListener('dsh-tavern-data-changed',changed)
+    return () => { version++; stop(); window.removeEventListener('dsh-tavern-data-changed',changed) }
+  },[sessionId,refresh])
+
+  const labels = {
+    on:'静态开启',off:'静态关闭',eligible:'满足常驻条件','keyword-scan':'按正文关键词召回',
+    'no-scan':'暂无关键词召回记录','sticky-window':'持续期内',
+    'template-pending':'模板待判定','keyword-pending':'关键词待判定','probability-pending':'概率待判定',
+    'recursive-pending':'递归待判定','group-pending':'同组选择待判定',
+    'template-enabled':'模板启用并入选', resident:'常驻入选', 'keyword-hit':'关键词命中', 'recursive-hit':'递归命中', sticky:'持续生效',
+    'variable-hit':'读取变量后有输出', 'variable-empty':'读取变量后无输出', 'template-hit':'模板有输出',
+    'template-empty':'模板无输出', 'template-error':'模板执行失败', 'template-disabled':'模板停用',
+    filtered:'模板未返回此条目', disabled:'已停用', empty:'无文本', background:'仅后台变量更新',
+    miss:'关键词条件未命中', cooldown:'冷却中', limit:'命中但名额已满', group:'同组其他条目优先',
+    budget:'世界书 Token 预算不足', position:'位置不受支持', initial:'仅初始化变量',
+    delay:'尚未到启用轮次', recursion:'递归条件未满足', probability:'概率判定未通过', excluded:'未入选'
+  }
+  const record = data?.receipt ?? data
+  const receipt = Number.isSafeInteger(record?.turn) ? record : null
+  const prepared = data?.prepared
+  const recallTitle = (Number.isSafeInteger(prepared?.turn) ? '第 '+prepared.turn+' 轮' : '')+'结算时的关键词召回'
+  const groups = receipt?.groups || {}
+  const stages = Object.hasOwn(groups,'compatibility') ? [['compatibility','兼容预设']] :
+    [['residents','常驻与模板'],['dynamic',prepared?.sameAsBuild ? recallTitle : '上轮正文召回'],...(groups.scripts ? [['scripts','脚本扫描']] : [])]
+  const search = query.trim().toLocaleLowerCase()
+  function section(name,title,rows) {
+    const items = []
+    for (const [ref,label,reason] of rows || []) {
+      const description = [reason].flat().map(code=>labels[code]||'缺少判定记录').join(' · ')
+      if (search && ![ref,label,description].join(' ').toLocaleLowerCase().includes(search)) continue
+      items.push(h('li',{key:ref+':'+items.length},label || ref,' · ',h('strong',null,description),label && h('small',null,' （'+ref+'）')))
+    }
+    return h('div',{key:name},h('strong',null,title),items.length
+      ? h('ul',{style:{overflowWrap:'anywhere',maxHeight:'32vh',overflowY:'auto'}},items)
+      : h('p',null,!rows?'缺少本次记录':rows.length?'没有符合搜索的条目':'无条目'))
+  }
+  return h('section',{className:'dsh-game-lore-body','aria-label':'世界书命中记录'},
+    h('button',{className:'dsh-tavern-btn',onClick:()=>setRefresh(value=>value+1)},'刷新记录'),
+    error ? h('p',{role:'alert'},error) : !data ? h('p',{role:'status'},'读取中…') :
+      h(React.Fragment,null,
+        h('p',null,'当前条件按绑定条目的原始设置检查。待判定项在下次构建时计算，模板、脚本或预设仍可改写结果。'),
+        h('input',{type:'search',style:{width:'100%',maxWidth:'24em',marginBottom:'0.65em',padding:'0.4em',boxSizing:'border-box'},value:query,'aria-label':'查找世界书条目或原因',placeholder:'按条目名、编号或原因查找',onChange:e=>setQuery(e.target.value)}),
+        data.sourceError ? h('p',{role:'alert'},'当前世界书读取失败：'+data.sourceError) :
+          data.current && section('current','当前条件',data.current),
+        prepared?.rows && section('prepared',recallTitle,prepared.rows),
+        h('p',{role:'status'},!receipt?'当前分支暂无正文构建记录。':
+          '第 '+receipt.turn+' 轮 · 提示词构建记录'+(receipt.status==='failed'?'（生成失败）':receipt.status==='running'?'（生成中）':'')),
+        receipt && stages.map(([name,title])=>section(name,title,groups[name]))))
+}
+
 function GameWorldbookDetails({sessionId}) {
   const h = React.createElement
-  return h(React.Fragment,null,h(GameLoreDetails,{title:'本局多本世界书的注入顺序',component:GameWorldbookOrder,sessionId}),
+  return h(React.Fragment,null,h(GameLoreDetails,{title:'世界书命中与程序门控',component:GameWorldbookDecisions,sessionId}),
+    h(GameLoreDetails,{title:'本局多本世界书的注入顺序',component:GameWorldbookOrder,sessionId}),
     h(GameLoreDetails,{title:'研究结果与目标世界书',component:GameResearchWrite,sessionId}),h(TavernPrivateWorldbookChanges,{sessionId}))
 }

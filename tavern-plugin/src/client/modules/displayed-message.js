@@ -103,12 +103,13 @@ function createTavernDisplayedMessageRegistry(options = {}) {
 function TavernDisplayedMessage(props) {
   const native = React.useRef(null), layer = React.useRef(null);
   React.useLayoutEffect(function () {
+    if (!props.identity) return;
     const target = tavernDisplayedMessages.register(native.current,layer.current,props.identity);
     return () => target?.dispose();
-  }, [props.identity.key]);
+  }, [props.identity?.key]);
   return React.createElement('div',{className:'dsh-tavern-displayed-message'},
-    React.createElement('div',{ref:native,'data-dsh-native-message-text':true},props.children),
-    React.createElement('div',{ref:layer,hidden:true,className:'mes_text','data-mesid':props.identity.messageId,
+    React.createElement('div',{ref:native,'data-dsh-native-message-text':props.identity ? true : undefined},props.children),
+    props.identity && React.createElement('div',{ref:layer,hidden:true,className:'mes_text','data-mesid':props.identity.messageId,
       'data-dsh-session-id':props.identity.sessionId,'data-dsh-display-body-id':props.identity.bodyId,
       'data-dsh-display-swipe-id':props.identity.swipeId}));
 }

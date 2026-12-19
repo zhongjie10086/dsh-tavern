@@ -37,6 +37,7 @@ function createTavernHistoryViewport(initialLimit = 20) {
     return {
         subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
         snapshot() { return snapshot; },
+        registered(key) { return entries.has(key); },
         configure(sessionId,initial,batch) {
             const previous=preferences.get(sessionId);
             if(previous?.initial===initial&&previous?.batch===batch)return;
@@ -100,11 +101,21 @@ function TavernWindowedNode(props) {
     const pinned = panels.some(panel => panel.pinned && panel.sessionId === props.sessionId && panel.turn === turn);
     React.useLayoutEffect(()=>{if(managed)tavernHistoryViewport.configure(props.sessionId,initial,batch)},[key,managed,initial,batch]);
     React.useLayoutEffect(() => managed ? tavernHistoryViewport.register(props.sessionId, turn, () => {},props.node.kind) : undefined, [key, managed,props.node.kind]);
+    // The first published story snapshot may map a live host step to a different
+    // turn. Keep the already mounted body until the new key's layout registration
+    // has refreshed the window. Hidden rows and other host steps never inherit it.
+    const previous = React.useRef(null);
+    const remapping = managed && props.node.kind === 'assistant-step' && previous.current?.selected &&
+        previous.current.key !== key && !tavernHistoryViewport.registered(key) && previous.current.sessionId === props.sessionId &&
+        previous.current.nodeKey === props.node.key && previous.current.rawTurn === rawTurn;
+    React.useLayoutEffect(() => {
+        previous.current = { key, sessionId: props.sessionId, nodeKey: props.node.key, rawTurn, selected: managed && selected };
+    }, [key, managed, selected, rawTurn, props.node.key]);
     // Wait for the shared view once; mounting every body before it resolves defeats the window.
     if (!state.view && state.phase === "connecting") return null;
     if (native.hidden) return null;
     if (!managed) return React.createElement(props.bodyComponent, props);
-    const active = selected || pinned;
+    const active = selected || pinned || remapping;
     const controls = props.node.kind !== "user" && tavernHistoryViewport.first(props.sessionId, turn);
     function more() {
         const node = ref.current, top = node?.getBoundingClientRect().top;

@@ -8,7 +8,12 @@ function installTavernExtensionHost(win, options) {
   // about: URL is not that endpoint; expose the actual authenticated document
   // base as a read-only URL, without granting parent DOM or navigation access.
   const baseUrl=new URL(doc.baseURI),hostLocation=Object.freeze({href:baseUrl.href,origin:baseUrl.origin,protocol:baseUrl.protocol,host:baseUrl.host,hostname:baseUrl.hostname,port:baseUrl.port,pathname:baseUrl.pathname,search:baseUrl.search,hash:baseUrl.hash,toString:()=>baseUrl.href});
-  const nativeRequestLocation=input.id==='sp-database'&&['1.2.9','1.4.2'].includes(input.version);
+  const nativeRequestLocation=input.id==='sp-database'&&['1.2.9','1.4.2','2.1.9'].includes(input.version);
+  if(nativeRequestLocation&&input.version==='2.1.9')win.__dshSpReadSettings=async()=>{
+   const settings=await options.call('tavernHelperDatabaseTemplates',{operation:{kind:'read-settings-namespace'}});
+   if(!settings?.extension_settings?.__userscripts)throw Error('SP 首写核对缺少服务器回执');
+   return new win.Response(JSON.stringify({settings}),{headers:{'content-type':'application/json'}});
+  };
   if(nativeRequestLocation&&options.persistentOwner===true){
    const owner=()=>({scriptId:'extension-sp-database',lifecycleRevision:Number(options.context().lifecycleRevision)||0});
    const canonical=await options.call('getTavernSpOwnedTaskIdentity',{},owner());

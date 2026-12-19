@@ -3,7 +3,7 @@ import { sessionEvents } from './session-events.js'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { createDurableFilePromotion } from '../durable-file-promotion.js'
-import * as nativeSession from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 
 const EVENT = 'dsh-tavern/stable-prefix'
 const pending = new WeakMap()
@@ -108,8 +108,8 @@ export async function ensureSessionStablePrefix(session, text, storage, revision
   // Background Agents must leave the first surface slot to their native
   // system-prompt projection. The same immutable snapshot can be durable
   // plugin metadata without becoming a user input or manufacturing a turn.
-  const append = (message, intent = { surfaceOp: 'append' }) => !surface && typeof nativeSession.appendPluginRecord === 'function' && session?.header?.version >= 4 && intent.surfaceOp === 'append'
-    ? nativeSession.appendPluginRecord(session, 'plugin:' + EVENT, { version: 2, message })
+  const append = (message, intent = { surfaceOp: 'append' }) => !surface && session?.header?.version >= 4 && intent.surfaceOp === 'append'
+    ? appendPluginRecord(session, 'plugin:' + EVENT, { version: 2, message })
     : appendTavernEvent(session, 'user/message', message, intent)
   const existing = readSessionStablePrefix(session)
   const activeLegacy = sessionEvents(session).find(event => messageRecord(event)?.message.content.length && session.surface?.nodes.includes(event.seq))

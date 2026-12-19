@@ -9,11 +9,14 @@ import { authoredExecution, tavernAssistantTurn, createTavernTurnIndex } from '.
 const plugin = 'dsh-tavern-history-edit'
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const isHistoryEditMarker = event => event?.type === 'user/message' && event.data?.source?.plugin === plugin
-export function nativeHistoryItems(session) {
+// Request binding needs only immutable event references. Editing callers
+// still receive detached messages they can modify before planning a write.
+export function nativeHistoryItems(session, { readonly = false } = {}) {
   const events=sessionEvents(session), bySeq=new Map(events.map(event=>[event.seq,event])),turnIndex=createTavernTurnIndex(events)
   return session.surface.nodes.map(seq=>{
     const event=bySeq.get(seq)
-    return { event, message: structuredClone(event.type==='user/message'?event.data:event.data.message), logicalTurn: tavernAssistantTurn(event,events,turnIndex) }
+    const message=event.type==='user/message'?event.data:event.data.message
+    return { event, message: readonly ? message : structuredClone(message), logicalTurn: tavernAssistantTurn(event,events,turnIndex) }
   })
 }
 

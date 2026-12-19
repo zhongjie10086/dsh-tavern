@@ -1,3 +1,4 @@
+import { acknowledgeCommittedWrite } from './commit-recovery.js'
 import { isDeepStrictEqual } from 'node:util'
 import {createHash} from 'node:crypto'
 import {immutableJsonSnapshot} from './json-draft.js'
@@ -71,9 +72,30 @@ export function createTavernExtensionSettings(profileData, { templateRuntime } =
   }
   async function read() { return project(await (profileData.readReadonly||profileData.readJson)(settingsPath) ?? {}) }
 
+  // Only acknowledge writes that reached the mutator and persisted every
+  // touched namespace. An unrelated script may have saved after this writer.
+  async function persist(mutate, paths) {
+    let planned
+    return acknowledgeCommittedWrite(() => profileData.updateJson(settingsPath, async current => {
+      planned = await mutate(current)
+      return planned
+    }), async () => {
+      if (!planned) return
+      const actual = await (profileData.readReadonly || profileData.readJson)(settingsPath)
+      if (!actual) return
+      for (const [namespace, owner] of paths) {
+        const target = owner === undefined ? actual : actual[namespace] || {}
+        const expected = owner === undefined ? planned : planned[namespace] || {}
+        const key = owner ?? namespace
+        if (own(target,key) !== own(expected,key) || !isDeepStrictEqual(target[key],expected[key])) return
+      }
+      return actual
+    })
+  }
+
   async function savePatch(input,{assertCurrent=async()=>{}}={}){
     const patches=structuredClone(validateExtensionSettingsPatch(input)),receipts=[];let updated=false
-    await profileData.updateJson(settingsPath,async current=>{
+    await persist(async current=>{
       await assertCurrent()
       const merged=settingsObject(current??{}),comparable=writable(current??{})
       for(const item of patches){
@@ -89,7 +111,7 @@ export function createTavernExtensionSettings(profileData, { templateRuntime } =
       }
       if(isDeepStrictEqual(merged,current??{}))return undefined
       updated=true;return merged
-    })
+    }, patches.map(item=>item.path))
     for(const item of receipts)if(templateRuntime&&item.path[0]==='EjsTemplate'&&item.present)item.value=(await project({EjsTemplate:item.value})).EjsTemplate
     return {updated,settingsPatches:receipts}
   }
@@ -101,7 +123,7 @@ export function createTavernExtensionSettings(profileData, { templateRuntime } =
       own(base, key) !== own(next, key) || !isDeepStrictEqual(base[key], next[key]))
     if (!changed.length) return read()
     let didChange=false
-    const saved = await profileData.updateJson(settingsPath, current => {
+    const saved = await persist(current => {
       const merged = settingsObject(current ?? {}),comparable=writable(current??{})
       for (const key of changed) {
         const unchanged = own(comparable, key) === own(base, key) && isDeepStrictEqual(comparable[key], base[key])
@@ -115,7 +137,7 @@ export function createTavernExtensionSettings(profileData, { templateRuntime } =
       }
       if(isDeepStrictEqual(merged,current ?? {}))return undefined
       didChange=true;return merged
-    })
+    }, changed.map(key=>[key]))
     const result=await project(saved);if(didChange)savedChanges.add(result);return result
   }
 

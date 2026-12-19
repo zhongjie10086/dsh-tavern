@@ -141,7 +141,7 @@ export function createGamePackageResources({store,files,identities,worldBooks,re
   for(const row of payload.dependencies.filter(row=>row.kind==='resource')){
    const target=mapping.paths[row.path],current=await files.readText(target)
    if(current!==undefined&&current!==row.value)throw Error('整局导入目标资源已变化：'+target)
-   if(current===undefined)await files.writeWorking(target,row.value)
+   if(current===undefined)await files.writeWorking(target,row.value,{expectedText:null})
    const portrait=payload.dependencies.find(value=>value.kind==='portrait'&&value.path===row.path);await files.restoreOriginal?.(target,portrait?Buffer.from(portrait.value,'base64'):row.value,Boolean(portrait))
   }
   function resourceSources(value){if(!value||typeof value!=='object')return [];return (value.resourceId&&(value.path||value.cardPath)?[value]:[]).concat(Object.values(value).flatMap(resourceSources))}

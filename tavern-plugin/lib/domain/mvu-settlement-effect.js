@@ -1,3 +1,4 @@
+import { selectMvuSettlementBaseline, isExcludedVariableRow } from './tavern-helper-context.js'
 import { applyJsonChanges, diffJson } from './json-mutation.js'
 import { createHash } from 'node:crypto'
 
@@ -10,6 +11,11 @@ function pathHash(root,path){
   let value=root,present=true;
   for(const key of path){if(!value||typeof value!=='object'||!Object.hasOwn(value,key)){present=false;break}value=value[key]}
   return createHash('sha256').update(JSON.stringify([present,present?value:null],(_key,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item)).digest('hex');
+}
+
+function baselineHash(chat, messageId) {
+  const baseline = selectMvuSettlementBaseline(chat.messages, messageId, chat.variables)
+  return pathHash(baseline, [])
 }
 
 function assertIdentity(chat, effect) {
@@ -27,7 +33,7 @@ function assertIdentity(chat, effect) {
     throw error
   }
   const message = Array.isArray(chat && chat.messages) ? chat.messages[Number(effect.messageId)] : null
-  if (!message || Math.max(0, Number(message.swipeId) || 0) !== Number(effect.swipeId)) {
+  if (isExcludedVariableRow(message) || Math.max(0, Number(message.swipeId) || 0) !== Number(effect.swipeId)) {
     const error = new Error('MVU Settlement Effect Swipe 已变化')
     error.code = 'STALE_SETTLEMENT_EFFECT'
     throw error
@@ -49,6 +55,8 @@ export function createMvuSettlementEffect(input = {}) {
     expectedLifecycleRevision: Math.max(0, Number(input.expectedLifecycleRevision) || 0),
     messageId: Number(input.messageId),
     swipeId: Number(input.swipeId),
+    baselineBefore: baselineHash(input.before, input.messageId),
+    baselineAfter: baselineHash(input.after, input.messageId),
     changes: structuredClone(changes),
     // Independent plugin timers may persist while MVU evaluates its draft.
     // Check only changed paths so unrelated metadata survives; never silently
@@ -65,6 +73,12 @@ export function applyMvuSettlementEffect(chat, effect) {
     const hash=pathHash(chat,check.path);
     if(hash===check.after)already.add(JSON.stringify(check.path));
     else if(hash!==check.before)throw Object.assign(new Error('MVU 结算期间目标值已被其他操作修改，请重试结算：'+check.path.join('.')),{code:'MVU_SETTLEMENT_CONFLICT'});
+  }
+  if (effect.baselineBefore) {
+    const current = baselineHash(chat, effect.messageId)
+    if (current !== effect.baselineBefore && current !== effect.baselineAfter) {
+      throw Object.assign(new Error('MVU 结算基线已被其他操作修改，请重新结算'), {code:'MVU_SETTLEMENT_CONFLICT'})
+    }
   }
   const applied = applyJsonChanges(chat, effect.changes.filter(change=>!already.has(JSON.stringify(change.path))))
   for (const root of ALLOWED_ROOTS) {

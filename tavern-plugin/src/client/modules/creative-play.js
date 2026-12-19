@@ -6,7 +6,6 @@ function TavernCreativePlay({sessionId,view,blocked}) {
   const [span,setSpan]=React.useState("short")
   const [preview,setPreview]=React.useState(null)
   const [origin,setOrigin]=React.useState("")
-  const [design,setDesign]=React.useState(null)
   const [busy,setBusy]=React.useState(false)
   const [error,setError]=React.useState("")
   const [notice,setNotice]=React.useState("")
@@ -29,18 +28,6 @@ function TavernCreativePlay({sessionId,view,blocked}) {
     setOrigin(kind==="director"?"director":"creation")
     setPreview(await rpc("previewCreativePlay",{kind,guidance,horizon:span},sessionId))
   })}
-  function openDesign(name) {
-    const doc=view.characterDesigns||{},existing=(doc.characters||[]).find(c=>c.name===name)
-    const record={name:existing?.name||"",aliases:(existing?.aliases||[]).join("、"),...Object.fromEntries((existing?.sections||[]).map(s=>[s.key,s.text]))}
-    setDesign({existing:!!existing,revision:doc.revision||0,record})
-    setPreview(null);setError("")
-  }
-  function designField(key,value){setPreview(null);setDesign({...design,record:{...design.record,[key]:value}})}
-  function previewDesign(){return run(async()=>{
-    setOrigin("manual")
-    const person={...design.record,aliases:design.record.aliases.split(/[、,，]/).map(s=>s.trim()).filter(Boolean)}
-    setPreview(await rpc("previewCreativePlay",{kind:"character",draft:[person],designRevision:design.revision},sessionId))
-  })}
   async function pauseDirector(){
     try{await change({kind:"pauseDirector"});setSettings(null);setNotice("已暂停本局导演")}
     catch(e){setError(String(e.message||e))}
@@ -48,7 +35,7 @@ function TavernCreativePlay({sessionId,view,blocked}) {
   function save(){return run(async()=>{await change({kind:"settings",...draft});setSettings(null);setNotice("已保存本局设置")})}
   function adopt(){return run(async()=>{
     const result=await change(preview)
-    setPreview(null);if(preview.kind==="character")setDesign(null);setNotice((result.notes||[]).join("\n")||"已采用")
+    setPreview(null);setNotice((result.notes||[]).join("\n")||"已采用")
   })}
   function button(label,onClick,extra={}){return h("button",{type:"button",className:"dsh-tavern-btn",disabled,onClick,...extra},label)}
   function checkbox(key,label){return h("label",{className:"dsh-creative-check"},h("input",{type:"checkbox",checked:draft[key],disabled,onChange:e=>edit(key,e.target.checked)}),label)}
@@ -61,7 +48,7 @@ function TavernCreativePlay({sessionId,view,blocked}) {
     if(preview.kind==="routes")return h("div",{className:"dsh-creative-routes","aria-label":"剧情路线预览"},
       !Object.values(view.forkTurnsByMessageId||{}).includes(preview.turn)?h("p",null,"本轮暂时没有可用的原生分叉点。请在下一轮正文结算完成后重新预览。"):null,
       preview.proposal.map((r,i)=>h("article",{key:i},h("strong",null,r.title),h("p",null,r.preview),h("p",null,"行动："+r.action),button("分叉试玩「"+r.title+"」",()=>run(()=>tavernConversationForkRequests.request({sessionId,turn:preview.turn,route:{...r,expected:preview.expected,turn:preview.turn}})),{disabled:disabled||!Object.values(view.forkTurnsByMessageId||{}).includes(preview.turn)}))))
-    if(preview.kind==="director")return h("div",null,h("p",null,preview.proposal.review),h("p",null,"下一轮 Guide："+preview.proposal.guide),button("采用这条 Guide",adopt))
+    if(preview.kind==="director")return h("div",null,h("p",null,preview.proposal.review),field("下一轮 Guide",h("textarea",{rows:3,value:preview.proposal.guide,maxLength:400,disabled,onChange:e=>setPreview({...preview,proposal:{...preview.proposal,guide:e.target.value}})})),button("采用这条 Guide",adopt,{disabled:disabled||!preview.proposal.guide.trim()}))
     return h("div",{"aria-label":"预览变更"},preview.changes?.length?h("ul",null,preview.changes.map((d,i)=>h("li",{key:i},h("b",null,d.path),h("div",null,"原值："+show(d.before)),h("div",null,"采用后："+show(d.after))))):h("p",null,"没有变化"),button("确认采用",adopt,{disabled:disabled||!preview.changes?.length}))
   }
   function resultPanel(key){return preview && origin===key?h("div",{className:"dsh-creative-result"},diff(),button("关闭预览",()=>setPreview(null))):null}
@@ -72,18 +59,14 @@ function TavernCreativePlay({sessionId,view,blocked}) {
       field("创作要求",h("textarea",{rows:2,maxLength:4000,value:guidance,onChange:e=>setGuidance(e.target.value),placeholder:"输入方向，或要设计的人物及要求"})),
       field("路线跨度",h("select",{value:span,onChange:e=>setSpan(e.target.value)},[["short","短线 · 下一幕"],["medium","中线 · 数轮"],["long","长线 · 跨场景"]].map(([value,label])=>h("option",{key:value,value},label)))),
       button("预览三条路线",()=>request("routes")),button("预览人物设计",()=>request("character")),button("预览台账整理",()=>request("ledger")),resultPanel("creation")),
-    group("手工填写人物档案",
-      field("要编辑的人物",h("select",{value:design?.existing?design.record.name:"",onChange:e=>openDesign(e.target.value)},h("option",{value:""},"新增人物"),(view.characterDesigns?.characters||[]).map(c=>h("option",{key:c.name,value:c.name},c.name)))),
-      !design?button("填写新人物",()=>openDesign("")):h("div",null,
-        field("人物姓名",h("input",{value:design.record.name,readOnly:design.existing,onChange:e=>designField("name",e.target.value)})),
-        field("别名（用顿号分隔）",h("input",{value:design.record.aliases,onChange:e=>designField("aliases",e.target.value)})),
-        ...state.designFields.map(([key,label])=>h("label",{key,className:"dsh-sp-field"},label,h("textarea",{rows:2,value:design.record[key]||"",onChange:e=>designField(key,e.target.value)}))),
-        button("预览所填档案",previewDesign),button("取消填写",()=>{setDesign(null);setPreview(null)})),resultPanel("manual")),
+    group("手工填写人物档案",h(TavernDesignEditor,{sessionId,view,blocked:disabled})),
     group("故事导演",
       field("本局剧情总纲",h("textarea",{rows:3,maxLength:4000,value:draft.outline,onChange:e=>edit("outline",e.target.value)})),
       checkbox("autoDirector","每轮结算后自动复盘并采用一条 Guide"),checkbox("paused","暂停导演与 Guide"),
       button("保存导演设置",save),state.autoDirector&&!state.paused?button("立即暂停导演",pauseDirector,{disabled:false}):null,button("手动复盘",()=>request("director"),{disabled:disabled||!!settings||!state.outline||state.paused}),
-      state.review?h("div",null,h("p",null,state.review.error||state.review.review||(state.review.status==="running"?"正在复盘，可稍后手动复盘":"")),state.review.guide?h("p",null,(state.paused?"已暂停的 Guide：":"本轮 Guide：")+state.review.guide):null):null,resultPanel("director")),
+      state.queueStamp && h(TavernDirectorQueue,{state,disabled:disabled||!!settings,reviewGuide:preview?.kind==='director'?preview.proposal.guide:state.review?.guide,
+        save:(args,onSaved)=>run(async()=>{await change(args);onSaved()})}),
+      state.review?h("div",null,"导演复盘 · "+(state.review.error?"未完成":state.review.status==="running"?"进行中":state.review.adopted?"已采用":"待确认"),h("p",null,state.review.error||state.review.review||(state.review.status==="running"?"正在复盘，可稍后手动复盘":"")),state.review.guide?h("p",null,(state.paused?"已暂停的 Guide：":state.guideQueue?.length?"队列优先，本次复盘建议：":"本轮 Guide：")+state.review.guide):null):null,resultPanel("director")),
     group("行动检定",
       field("检定规则",h("textarea",{rows:3,value:draft.dice,maxLength:2000,onChange:e=>edit("dice",e.target.value)})),
       h("small",null,"每行一项：名称 | 2d6+1 | 难度。需要改变 MVU 数值时追加 | 路径 | 成功变化 | 失败变化，例如 体力 | 0 | -1。路径相对 stat_data。"),

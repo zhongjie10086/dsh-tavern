@@ -34,7 +34,19 @@ export function assertCompatibleDshVersion(currentVersion, host = 'cli') {
   throw new Error(`已停止安装：检测到非适配 DSH 版本，当前 ${currentVersion || '未知'}，必须使用 ${adaptedDshVersion}。${guidance}`)
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+export function assertCliNodeVersion(version = process.versions.node) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z.-]+)?$/.exec(version)
+  if (match) {
+    const [major, minor, patch] = match.slice(1).map(Number)
+    if (major === 24 && (minor > 22 || minor === 22 && patch >= 3)) return
+    if (major > 26 || major === 26 && (minor > 13 || minor === 13 && patch >= 1)) return
+  }
+  throw new Error(`DSH CLI 需要 Node.js ^24.22.3 || >=26.13.1（当前：${version}）。`)
+}
+
+if (import.meta.main ?? (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))) {
+  // Older bootstraps invoke the downloaded --notice before stopping or overwriting the app.
+  if (process.argv[2] === '--notice' && process.argv[3]?.toLowerCase() === 'cli') assertCliNodeVersion()
   if (process.argv[2] === '--check') {
     assertCompatibleDshVersion(extractDshVersion(process.argv[4]), process.argv[3])
   } else {

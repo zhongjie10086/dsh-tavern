@@ -1,3 +1,4 @@
+import { inheritMessageVisibility } from './message-visibility.js'
 import {mutableJsonDraft,immutableJsonSnapshot} from './json-draft.js'
 import {captureOriginalSpPersistence,restoreOriginalSpPersistence} from './sp-authority.js'
 import { restoreManualMvuState } from './manual-mvu-edit.js'
@@ -99,7 +100,7 @@ export function createStoryTimeline(options = {}) {
     }).sort(function (left, right) {
       return (Number(left.foregroundCompletedAt) || Number(left.createdAt) || 0) - (Number(right.foregroundCompletedAt) || Number(right.createdAt) || 0)
     })
-    for (const operation of legacyForeground) commitBody(chat, operation)
+    for (const operation of legacyForeground) commitBody(chat, operation, storageRevision(chat))
     return chat
   }
 
@@ -239,9 +240,11 @@ export function createStoryTimeline(options = {}) {
     return latest
   }
 
-  function commitBody(chat, operation) {
+  function commitBody(chat, operation, completedStorageRevision) {
     chat.timeline.checkpoints.push({
       id: makeId('checkpoint'),
+      operationId: operation.id,
+      afterRevision: completedStorageRevision,
       turn: operation.turn,
       userText: operation.userText,
       beforeRevision: Math.max(0, Number(operation.beforeRevision) || 0),
@@ -258,20 +261,18 @@ export function createStoryTimeline(options = {}) {
     operation.background = { phase: 'pending', role: 'settlement', updatedAt: now() }
   }
 
-  function updateBackground(chat, phase, role) {
-    const operation = backgroundBody(chat)
-    if (operation === undefined) return null
-    operation.background = { phase, role, updatedAt: now() }
-    return operation
-  }
-
-  function updateSettlementBackground(chat, operation, phase) {
-    const round = chat.timeline.operations[str(operation && operation.roundOperationId)]
-    if (round && round.kind === 'body' && round.status === 'completed') {
-      round.background = { phase, role: 'settlement', updatedAt: now() }
-      return round
+  function updateSettlementBackground(chat, operation, phase, completedStorageRevision) {
+    const linked = chat.timeline.operations[str(operation?.roundOperationId)]
+    const round = linked?.kind === 'body' && linked.status === 'completed' ? linked : backgroundBody(chat)
+    if (!round) return null
+    round.background = { phase, role: 'settlement', updatedAt: now() }
+    if (phase === 'completed' || phase === 'failed') {
+      // Keep the final state attached to the checkpoint when the operation log ages out.
+      round.settledRevision = completedStorageRevision
+      const checkpoint = chat.timeline.checkpoints?.find(item => item.operationId === round.id)
+      if (checkpoint) checkpoint.settledRevision = round.settledRevision
     }
-    return updateBackground(chat, phase, 'settlement')
+    return round
   }
 
   function beginBody(chat, intent) {
@@ -307,7 +308,7 @@ export function createStoryTimeline(options = {}) {
     if (current.status === 'current' && current.branchId === chat.timeline.branchId && str(current.sessionId) !== '') {
       return { role: participantKey, sessionId: current.sessionId, rewindTo: null, lifetime: participantLifetime(current.lifetime), syncedRevision: current.syncedRevision }
     }
-    if (current.status !== 'needs-rewind' && bound && ['running', 'interrupted', 'failed', 'deferred'].includes(bound.status)) return { role: participantKey, sessionId: bound.startedSessionId, rewindTo: null, lifetime: 'chat', syncedRevision: null }
+    if (current.status !== 'needs-rewind' && current.status !== 'needs-session' && bound && ['running', 'interrupted', 'failed', 'deferred'].includes(bound.status)) return { role: participantKey, sessionId: bound.startedSessionId, rewindTo: null, lifetime: 'chat', syncedRevision: null }
     const rewindTo = Number.isSafeInteger(current.rewindTo) ? current.rewindTo : (Number.isSafeInteger(current.boundary) ? current.boundary : null)
     return {
       role: participantKey,
@@ -497,6 +498,7 @@ export function createStoryTimeline(options = {}) {
       if (operation.status === 'running' || (operation.kind === 'body' && operation.status === 'foreground-completed')) operation.status = 'cancelled'
       if (['pending', 'running'].includes(operation.background?.phase)) operation.background = { ...operation.background, phase: 'cancelled' }
     }
+    const currentMessages = chat.messages
     const restoredState = rollbackState(chat, intent)
     projectCharacterDesignRollback(chat, restoredState)
     restore(chat, restoredState, { preserveSpDatabase: intent.preserveSpDatabase === true, originalSpDeletion: intent.originalSpDeletion || null })
@@ -531,6 +533,7 @@ export function createStoryTimeline(options = {}) {
     chat.timeline.revision = oldRevision + 1
     chat.timeline.checkpoints = checkpoints.slice(0, -1)
     chat.timeline.participants = nextParticipants
+    inheritMessageVisibility(chat, currentMessages)
     chat.timeline.operations = operations
     chat.timeline.updatedAt = now()
     chat.candidateAgent = null
@@ -629,6 +632,9 @@ export function createStoryTimeline(options = {}) {
 
   function complete(input) {
     const chat = ensure(input && input.chat)
+    // A foreground merge can omit storage metadata. Capture the revision of
+    // the actual locked document before invoking any domain callback.
+    const completedStorageRevision = storageRevision(chat) + 1
     const operation = chat.timeline.operations[str(input && input.operationId)]
     const currentBasis = operation?.kind === 'body'
       ? str(operation.basedOn?.branchId) === chat.timeline.branchId
@@ -638,6 +644,16 @@ export function createStoryTimeline(options = {}) {
       return { chat, value: { status: 'stale', branchId: chat.timeline.branchId, revision: chat.timeline.revision } }
     }
     const outcome = object(input && input.outcome)
+    let settlementRound = null
+    if (operation.kind === 'agent' && operation.role === 'settlement' && str(operation.roundOperationId) !== '') {
+      settlementRound = chat.timeline.operations[operation.roundOperationId]
+      if (!settlementRound || settlementRound.kind !== 'body' || settlementRound.status !== 'completed'
+        || str(settlementRound.committedBranchId) !== str(operation.basedOn.branchId)
+        || Number(settlementRound.committedRevision) > Number(operation.basedOn.revision)) {
+        operation.status = 'stale'
+        return { chat, value: { status: 'stale', branchId: chat.timeline.branchId, revision: chat.timeline.revision } }
+      }
+    }
     if (outcome.status === 'deferred') {
       if (typeof input.apply === 'function') input.apply(chat)
       commitParticipant(chat, operation, outcome.participant)
@@ -649,36 +665,25 @@ export function createStoryTimeline(options = {}) {
       return { chat, value: { status: 'deferred', branchId: chat.timeline.branchId, revision: chat.timeline.revision } }
     }
     if (outcome.status !== 'success') {
+      if (operation.role === 'settlement' && typeof input.applyFailure === 'function') input.applyFailure(chat)
       commitParticipant(chat, operation, outcome.participant, true)
       operation.status = 'failed'
       operation.completedAt = now()
-      if (operation.kind === 'agent' && operation.role === 'settlement') updateSettlementBackground(chat, operation, 'failed')
+      if (operation.kind === 'agent' && operation.role === 'settlement') updateSettlementBackground(chat, operation, 'failed', completedStorageRevision)
       return { chat, value: { status: 'failed', branchId: chat.timeline.branchId, revision: chat.timeline.revision } }
-    }
-    let settlementRound = null
-    if (operation.kind === 'agent' && operation.role === 'settlement' && str(operation.roundOperationId) !== '') {
-      settlementRound = chat.timeline.operations[operation.roundOperationId]
-      if (!settlementRound || settlementRound.kind !== 'body' || settlementRound.status !== 'completed'
-        || str(settlementRound.committedBranchId) !== str(operation.basedOn.branchId)
-        || Number(settlementRound.committedRevision) > Number(operation.basedOn.revision)) {
-        operation.status = 'stale'
-        return { chat, value: { status: 'stale', branchId: chat.timeline.branchId, revision: chat.timeline.revision } }
-      }
     }
     if (typeof input.apply === 'function') input.apply(chat)
     if (operation.kind === 'body') {
       operation.foregroundCompletedAt = now()
-      commitBody(chat, operation)
-    } else if (settlementRound !== null) {
-      settlementRound.background = { phase: 'completed', role: 'settlement', updatedAt: now() }
-    } else if (outcome.stateChanged === true) {
+      commitBody(chat, operation, completedStorageRevision)
+    } else if (!settlementRound && outcome.stateChanged === true) {
       chat.timeline.revision++
     }
     commitParticipant(chat, operation, outcome.participant)
     if (operation.kind !== 'body') operation.status = 'completed'
     operation.completedAt = now()
     operation.committedRevision = chat.timeline.revision
-    if (operation.kind === 'agent' && operation.role === 'settlement') updateSettlementBackground(chat, operation, 'completed')
+    if (operation.kind === 'agent' && operation.role === 'settlement') updateSettlementBackground(chat, operation, 'completed', completedStorageRevision)
     chat.timeline.updatedAt = now()
     return { chat, value: { status: 'committed', branchId: chat.timeline.branchId, revision: chat.timeline.revision } }
   }

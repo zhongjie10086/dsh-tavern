@@ -1,9 +1,8 @@
-import {originalSpTableFields,originalSp129MaterialFields,originalSp129CarrierFields} from './sp-original-fields.js'
+import {originalSpTableFields,originalSp129MaterialFields,originalSp129CarrierFields,originalSpSwipeField} from './sp-original-fields.js'
 // SP 1.2.9 recovery adapter. Native replay/writers remain the authority.
 function walk(node,visit){if(!node||typeof node!=='object')return;visit(node);for(const value of Object.values(node))if(Array.isArray(value))value.forEach(n=>walk(n,visit));else if(value&&typeof value==='object')walk(value,visit)}
 function matches(root,predicate){const found=[];walk(root,n=>{if(predicate(n))found.push(n)});return found}
 function only(rows,label){if(rows.length!==1)throw Error('SP 1.2.9 '+label+' 结构缺失或不唯一');return rows[0]}
-const migrationFields=originalSpTableFields;
 export function describeSp129ReadbackConflict(chat,expectedChatId,identities,fields,currentChat,currentChatId){
  try{
   if(currentChat!==chat)return 'array_reference_changed';
@@ -27,7 +26,7 @@ export function describeSp129ReadbackConflict(chat,expectedChatId,identities,fie
 export function adaptSp129Recovery(ctx){
  const fn=name=>ctx.function(name),text=n=>ctx.text(n);
  const persist=fn('persistTableMutationLogV2Core_ACU');
- if(ctx.version==='1.4.2'){
+ if(ctx.since142){
   // The original now reports the conflicting floor/field itself.
   only(matches(persist,n=>n.type==='VariableDeclarator'&&n.id.name==='findReadbackConflict'),'original mutation readback guard')
  }else{
@@ -55,7 +54,7 @@ export function adaptSp129Recovery(ctx){
  for(const name of ['migrateLegacyStorageToV2OnLoad_ACU','commitMixedStorageDecision_ACU']){
   const migration=fn(name);const splices=matches(migration,n=>n.type==='CallExpression'&&n.callee.type==='MemberExpression'&&n.callee.property.name==='splice'&&n.arguments.length===3&&n.arguments[0].value===0&&n.arguments[2].type==='SpreadElement');
   if(splices.length!==4&&name==='migrateLegacyStorageToV2OnLoad_ACU'||splices.length!==2&&name==='commitMixedStorageDecision_ACU')throw Error('SP 1.2.9 migration commit/restore contract changed: '+name);
-  if(ctx.version==='1.4.2'&&name==='migrateLegacyStorageToV2OnLoad_ACU'){
+  if(ctx.since142&&name==='migrateLegacyStorageToV2OnLoad_ACU'){
    // Our commit swaps owned fields in place. The original rollback snapshots must
    // capture previous fields before their rows are reused by the host.
    const snapshots=matches(migration,n=>n.type==='VariableDeclarator'&&n.init?.callee?.property?.name==='slice'&&n.init.arguments.length===0&&splices.some(call=>call.callee.object.name===n.init.callee.object.name&&call.arguments[2].argument.name===n.id.name));
@@ -76,7 +75,16 @@ export function adaptSp129Recovery(ctx){
  const vault=only(matches(capture,n=>n.type==='AssignmentExpression'&&n.left.type==='Identifier'&&n.right.type==='ObjectExpression'&&n.right.properties.some(p=>p.key.name==='entriesByIsolationKey')),'checkpoint vault').left.name;
  ctx.insert(ctx.root.start+1,'function __dshResetCheckpointVault(){'+vault+'=null;}');
  const live=ctx.symbolFromSetter('_set_currentJsonTableData_ACU'),settings=ctx.symbolFromSetter('_set_settings_ACU');
- let injected=checkpointInjection+'\nconst __dshRecoveryFields=[...new Set([...'+JSON.stringify([...migrationFields,...originalSp129CarrierFields])+',...'+materialFields+'])];\n'+deletionInjection;
+ let swipe=''
+ if(ctx.version==='2.1.9'){
+  const apply=fn('applyNativeSwipeStatePatches_ACU')
+  const writes=matches(apply,n=>n.type==='AssignmentExpression'&&n.left.computed&&n.left.property.type==='Identifier')
+  const binding=writes[0]?.left.property.name
+  if(writes.length!==2||writes[1].left.property.name!==binding||writes.map(n=>n.right.property?.name).join()!=='next,previous')throw Error('SP 2.1.9 Swipe 写入或恢复边界改变')
+  only(ctx.rootNodes.filter(n=>n.type==='VariableDeclarator'&&n.id.name===binding&&n.init?.value===originalSpSwipeField),'native swipe archive field')
+  swipe=','+JSON.stringify(originalSpSwipeField)
+ }
+ let injected=checkpointInjection+'\nconst __dshRecoveryFields=[...new Set([...'+JSON.stringify([...originalSpTableFields,...originalSp129CarrierFields])+',...'+materialFields+swipe+'])];\n'+deletionInjection;
  injected=injected.replaceAll('__dshCommitSpMigrationInPlace(chat,originalChat);','__dshCommitSpMigrationInPlace(chat,originalChat,__dshRecoveryFields);').replaceAll('resetCheckpointVault_ACU','__dshResetCheckpointVault').replaceAll('currentJsonTableData_ACU',live).replaceAll('_set_'+live,'_set_currentJsonTableData_ACU').replaceAll('settings_ACU',settings).replaceAll("Object.defineProperty(api,",'Object.defineProperty('+ctx.apiName+',');
  const recoveryFields=injected.indexOf('const __dshRecoveryFields=');
  const checkpointApi=injected.indexOf('Object.defineProperty('),deletionVar=injected.indexOf('var __dshRollbackDeleting'),deletionApi=injected.indexOf('Object.defineProperty(',checkpointApi+1);

@@ -1,3 +1,5 @@
+import { importHiddenVisibility } from './message-visibility.js'
+import { selectImportedMvuSchemas } from './chat-import-selection.js'
 import { appendTavernEvent, decodeTavernEvent } from './session-message-source.js'
 import { sessionEvents } from './session-events.js'
 import { createForegroundFrameBuilder } from './agent-input-frame.js'
@@ -14,6 +16,7 @@ function nativeMessages(messages) {
   for (const row of messages) {
     const previous = result.at(-1)
     if (previous?.role === row.role) {
+      if (Boolean(previous.tavernHidden) !== Boolean(row.tavernHidden)) throw Error('连续同角色消息的隐藏状态不同，无法安全合并。请保留原文件并分开处理')
       const text = previous.text + '\n\n' + row.text
       const sourceLines = previous.sourceLines.concat(row.sourceLine)
       Object.assign(previous, row, { text, sourceLines })
@@ -23,30 +26,34 @@ function nativeMessages(messages) {
 }
 
 /** Build replayable native events and compact checkpoints without running any Agent. */
-export async function buildImportedConversation(chat, parsed, { operationId, fileName = '', initialVariables, textOnly = false, framePlan, prepareFrame, now = Date.now() }) {
+export async function buildImportedConversation(chat, parsed, { operationId, fileName = '', initialVariables, schemaSelection, textOnly = false, framePlan, prepareFrame, now = Date.now() }) {
   if (!prepareFrame && !framePlan?.text?.trim()) throw new Error('导入缺少原生正文任务指令')
+  const selected = textOnly ? {messages:parsed.messages,warnings:[]} : schemaSelection || selectImportedMvuSchemas(parsed.messages,initialVariables)
   const frameBuilder = createForegroundFrameBuilder()
   const events = []
   let turn = 0
-  let pendingUsers = [], roundStart = 0
-  chat.importHistory = { version: 1, operationId, digest: parsed.digest, status: 'ready', warnings: parsed.warnings,
+  let pendingUsers = [], roundStart = 0, hiddenHistory = false, pendingHidden = false
+  chat.importHistory = { version: 1, operationId, digest: parsed.digest, status: 'ready', warnings: parsed.warnings.concat(selected.warnings),
     importedAt: now, messageCount: parsed.messages.length }
   chat.title = fileName.replace(/\.jsonl$/i, '').slice(0, 160) || chat.cardName + ' · 导入对话'
   chat.nativeOpeningAppended = true
   chat.settleStatus = 'done'
   chat.timeline.participants = { background: { role: 'background', lifetime: 'chat', status: 'needs-session', sessionId: '', boundary: null } }
   const beforeParticipants = clone(chat.timeline.participants)
-  for (const [index, row] of nativeMessages(parsed.messages).entries()) {
+  for (const [index, row] of nativeMessages(selected.messages).entries()) {
     const messageId = `tavern-import:${operationId}:${row.sourceLine}`
     const variables = textOnly ? initialVariables : row.variables || initialVariables
     const message = { role: row.role, text: row.text, sourceText: row.text, projectionText: row.text,
       sessionText: row.text, displayText: row.text, displayMode: 'markdown', ts: chatImportTimestamp(row.timestamp) ?? now,
       native: true, name: row.name, swipeId: 0, swipes: [row.text],
+      ...(row.tavernHidden ? importHiddenVisibility() : {}),
       ...(variables === undefined ? {} : { variables: [clone(variables)] }),
-      importSource: { operationId, line: row.sourceLine, lines: row.sourceLines, swipe: row.sourceSwipe, sendDate:row.timestamp, stateSourceLine: textOnly ? null : row.stateSourceLine, stateInherited: textOnly || row.stateInherited } }
+      importSource: { operationId, line: row.sourceLine, lines: row.sourceLines, swipe: row.sourceSwipe, sendDate:row.timestamp, stateSourceLine: textOnly ? null : row.stateSourceLine, stateInherited: textOnly || row.stateInherited,
+        ...(!textOnly && row.stateFromTruncatedHistory ? { stateFromTruncatedHistory: true } : {}) } }
     if (row.role === 'user') {
       if (!pendingUsers.length) roundStart = chat.messages.length
       pendingUsers.push(row.text)
+      pendingHidden = row.tavernHidden === true
       events.push({ type: 'user/message', data: { id: messageId, role: 'user', content: [{ type: 'text', text: row.text }],
         source: { kind: 'user' } }, intent: { surfaceOp: 'append' } })
     } else {
@@ -54,13 +61,17 @@ export async function buildImportedConversation(chat, parsed, { operationId, fil
       message.turn = turn
       if (index === 0) message.greeting = true
       if (pendingUsers.length) {
-        const userText = pendingUsers.join('\n\n')
+        // Keep original events for reversible hiding. Derived instructions,
+        // keyword scans and templates must never copy a hidden input.
+        const userText = pendingHidden ? '' : pendingUsers.join('\n\n')
+        const visible = hiddenHistory ? {...chat,messages:chat.messages.filter(item=>!item.tavernHidden)} : chat
         const beforeWorldBookReads = clone(chat.worldBookReads)
-        const plan = prepareFrame ? await prepareFrame({ chat, turn, userText }) : framePlan
+        const plan = prepareFrame ? await prepareFrame({ chat:visible, turn, userText }) : framePlan
+        if (visible !== chat && visible.worldBookReads !== chat.worldBookReads) chat.worldBookReads = visible.worldBookReads
         if (!plan?.text?.trim()) throw new Error('导入缺少原生正文任务指令')
         const frame = frameBuilder.build({ chatId: chat.id, branchId: chat.timeline.branchId,
           basedOnRevision: chat.timeline.revision, operationId: `import:${operationId}:${turn}`, turn,
-          inputs: foregroundFrameInputs(plan, userText, userText, chat.runtimePresetSnapshot, chat),
+          inputs: foregroundFrameInputs(plan, userText, userText, visible.runtimePresetSnapshot, visible),
           source: { importSource: message.importSource } })
         const adapted = createForegroundFrameSessionAdapter({ id: () => `tavern-import-frame:${operationId}:${turn}` })
           .append({ messages: [], frame, step: 1 })
@@ -81,6 +92,7 @@ export async function buildImportedConversation(chat, parsed, { operationId, fil
       pendingUsers = []
     }
     chat.messages.push(message)
+    if (message.tavernHidden) hiddenHistory = true
   }
   if (chat.mvu?.enabled) chat.mvu.openingInitialization = { version: 2, status: 'complete', completedAt: now, source: 'chat-import' }
   return { chat, events, lastTurn: turn }

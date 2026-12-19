@@ -1,8 +1,9 @@
+import { isExcludedVariableRow } from './tavern-helper-context.js'
 /** Salvage only persisted narrative; never consult the damaged native Session. */
 export function rescueHistoryInput(source) {
   if (!source || !['story', 'script'].includes(source.mode || 'story')) throw new Error('只能救援已有游玩存档')
   if (!source.cardPath) throw new Error('旧存档没有关联人物卡，无法迁移')
-  const rows = (source.messages || []).filter(m => ['user', 'assistant'].includes(m?.role) && typeof m.text === 'string' && m.text.trim())
+  const rows = (source.messages || []).filter(m => !isExcludedVariableRow(m) && ['user', 'assistant'].includes(m?.role) && typeof m.text === 'string' && m.text.trim())
   if (!rows.length) throw new Error('旧存档中没有可迁移的剧情文字')
   const object = value => value && typeof value === 'object' && !Array.isArray(value)
   let snapshot, snapshotIndex = -1
@@ -22,7 +23,7 @@ export function rescueHistoryInput(source) {
     fileName: (source.title || source.cardName || '旧对话') + ' · 存档救援',
     textOnly: !snapshot, rescue: { sourceChatId: source.id, sourceRevision: source._storageRevision || 0, mvuSnapshot },
     text: [JSON.stringify({ user_name: source.macroState?.userName || '你', chat_metadata: {} }),
-      ...rows.map((m, index) => JSON.stringify({ is_user: m.role === 'user', mes: m.text, ...(snapshot && index === snapshotTarget ? { variables: [snapshot] } : {}) }))].join('\n')
+      ...rows.map((m, index) => JSON.stringify({ is_user: m.role === 'user', mes: m.text, ...(m.tavernHidden ? {is_hidden:true} : {}), ...(snapshot && index === snapshotTarget ? { variables: [snapshot] } : {}) }))].join('\n')
   }
 }
 export function isRescuedHistoryMessage(chat, message) {

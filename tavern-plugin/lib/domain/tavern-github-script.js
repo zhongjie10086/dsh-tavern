@@ -5,22 +5,9 @@ import {createGithubLookup} from './github-public-dns.js'
 import {supportsRubyGenerationInterceptor} from './st-generation-interceptor.js'
 
 // Browser extensions only. Server plugins and unknown ST APIs remain separate.
-export const ST_FRONTEND_MODULES = Object.freeze({
-  'lib.js': ['DOMPurify','Handlebars'],
-  'script.js': ['characters','chat_metadata','this_chid','saveSettingsDebounced','saveCharacterDebounced','substituteParams','chat','saveChatDebounced','sendTextareaMessage','eventSource','event_types','setExtensionPrompt','extension_prompt_types','extension_prompt_roles'],
-  'scripts/world-info.js': ['world_names','selected_world_info','METADATA_KEY','loadWorldInfo','worldInfoCache','getWorldInfoPrompt'],
-  'scripts/extensions/regex/engine.js': ['regex_placement','getRegexedString'],
-  'scripts/utils.js': ['uuidv4','isTrueBoolean'],
-  'scripts/power-user.js': ['power_user'],
-  'scripts/extensions.js': ['saveMetadataDebounced','extension_settings','getContext','renderExtensionTemplateAsync'],
-  'scripts/slash-commands/SlashCommand.js': ['SlashCommand'],
-  'scripts/slash-commands/SlashCommandArgument.js': ['ARGUMENT_TYPE','SlashCommandNamedArgument','SlashCommandArgument'],
-  'scripts/slash-commands/SlashCommandParser.js': ['SlashCommandParser'],
-  'scripts/openai.js': ['promptManager'],
-  'scripts/events.js': ['eventSource','event_types'],
-  'scripts/i18n.js': ['t'],
-  'scripts/preset-manager.js': ['getPresetManager']
-})
+import stModules from '../../src/client/st-compat/modules.cjs'
+const {tavernStModuleCatalog}=stModules
+export const ST_FRONTEND_MODULES = Object.freeze(tavernStModuleCatalog(true))
 const hash = text => createHash('sha256').update(text).digest('hex')
 export function githubScriptSource(value, ref = '') {
   const match = /^https:\/\/github\.com\/([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(String(value).trim())

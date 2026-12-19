@@ -1,3 +1,4 @@
+import { isMessageHidden } from './message-visibility.js'
 import { postureForContext } from './posture-context.js'
 import { createHash, randomUUID } from 'node:crypto'
 import {readdir,lstat} from 'node:fs/promises'
@@ -77,6 +78,7 @@ function projectedSceneText(source, macroState) {
 }
 
 export function sceneInput(chat, target, stateAtTarget) {
+  if (chat.messages?.some(row => row.role === 'assistant' && Number(row.turn || (row.greeting ? 1 : 0)) === target.turn && isMessageHidden(row))) throw Error('请先恢复该楼层，再使用正文生图')
   const text = projectedSceneText(target.source, stateAtTarget?.macroState || chat.macroState)
   if (!text) throw new Error('这段正文没有可用于生图的文本')
   if (text.length > 60000) throw new Error('这段正文过长，暂不支持一键生图')
@@ -98,7 +100,8 @@ function sceneLineage(chat, target, turns) {
     .map(item => sceneTarget(chat, Number(item.turn || 1)))
 }
 function sceneSources(chat, target, snapshot, sinceTurn = target.turn) {
-  const lineage = sceneLineage(chat, target)
+  const visibleTurns = new Set(chat.messages.filter(row => row.role === 'assistant' && !isMessageHidden(row)).map(row => Number(row.turn || (row.greeting ? 1 : 0))))
+  const lineage = sceneLineage(chat, target, visibleTurns)
   const sources = [], omitted = []
   let remaining = 12000
   const add = (id, turn, body) => {

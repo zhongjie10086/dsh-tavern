@@ -6,10 +6,20 @@ function installTavernSpHostGeneration(win, st, { context, request, owner = () =
   const assertCurrent = expected => {
     if (disposed || identity() !== expected) throw new win.DOMException('聊天已切换，生成已取消', 'AbortError');
   };
-  // Called only by the fixed original forwarder, after its durable beforeDispatch
-  // gate. The receipt stays in this closure, including for direct API routes.
-  win.__dshSpQuietRequest=async function(messages,dispatch,signal){
-    const captured=preparation;
+  // The concurrent forwarder may release the capture lock before dispatch.
+  // Bind the receipt to that exact original object; never borrow another turn.
+  const captures=new WeakMap();
+  win.__dshBindSpQuietRequest=function(key){
+    if(!preparation||preparation.claimed||preparation.bound)throw new Error('零层请求缺少当前准备，不能重复捕获');
+    assertCurrent(preparation.scope);
+    captures.set(key,preparation);preparation.bound=true;
+  };
+  win.__dshSpQuietRequest=async function(messages,dispatch,signal,key){
+    const captured=key===undefined?preparation:captures.get(key);
+    if(key!==undefined){
+      if(!captured)throw new Error('零层请求缺少捕获回执，不能发送');
+      captures.delete(key);
+    }else if(captured?.bound)throw new Error('零层请求已经绑定，不能重复发送');
     if(!captured)return dispatch(messages);
     if(captured.claimed)throw new Error('零层请求缺少当前准备，不能重发');
     assertCurrent(captured.scope);signal?.throwIfAborted();captured.claimed=true;

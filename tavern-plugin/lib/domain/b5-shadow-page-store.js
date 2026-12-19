@@ -13,6 +13,7 @@ import {createDurableFilePromotion} from '../durable-file-promotion.js'
 // append/point edits copy a bounded page and its radix-tree path.
 const pageLeases=new Map()
 const PAGE_SIZE=64, FANOUT=32, FORMAT=1
+export {PAGE_SIZE as HISTORY_PAGE_SIZE}
 const hash=value=>createHash('sha256').update(value).digest('hex')
 const copy=value=>JSON.parse(JSON.stringify(value))
 const record=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)

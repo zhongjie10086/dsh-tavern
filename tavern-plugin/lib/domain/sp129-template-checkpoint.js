@@ -4,7 +4,7 @@ import {walkSp129} from './sp129-source.js'
 // covered-checkpoint downgrade only after strict replay proves every retained
 // assistant boundary unchanged. Keep the original transaction's rollback/save.
 export function adaptSp129TemplateCheckpoint(ctx) {
- if(ctx.version==='1.4.2')adaptInitialSeedNotification(ctx)
+ if(ctx.since142)adaptInitialSeedNotification(ctx)
  const fn=ctx.function('commitCurrentFloorTemplateChanges_ACU'),matches=[]
  walkSp129(fn,node=>{if(node.type==='LogicalExpression'&&node.left.type==='Identifier'&&node.right.type==='AssignmentExpression'&&node.right.right.type==='CallExpression'&&node.right.right.callee.name==='beginMaterialCheckpointSync_ACU')matches.push(node)})
  if(matches.length!==1||ctx.text(matches[0])!=='N&&(F=beginMaterialCheckpointSync_ACU(C,m.index))')throw Error('SP 1.2.9 hard-delete checkpoint boundary changed')

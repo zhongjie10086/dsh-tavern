@@ -21,9 +21,9 @@ function canonicalMessage(value) {
  * roundtrip, and publishes the new directory only after every session passes.
  * Unknown event vocabulary is refused, never silently dropped.
  */
-export function migrateTavernV0(artifact, { cwd, Session, AssistantStreamAccumulator }) {
+export function migrateTavernV0(artifact, { cwd, AssistantStreamAccumulator }) {
   if (artifact.meta?.version !== 0) throw new Error('此转换器只处理已审计的 Tavern v0 存档')
-  const header = {...artifact.meta,version:3,cwd},events=[],map=[],nodes=[]
+  const header = {delegationDepth:0,...artifact.meta,version:3,...(cwd ? {cwd} : {})},events=[],map=[],nodes=[]
   let systemSeq,systemText='',inheritedEventCount=0,seedTurnStart,hasSeedAssistant=false
   const streams=new Map(),bySeq=new Map(artifact.events.map(e=>[e.seq,e]))
   const append=(type,data,intent,time,ignorable)=>{
@@ -112,6 +112,7 @@ export function migrateTavernV0(artifact, { cwd, Session, AssistantStreamAccumul
     if(marker?.type==='session/end-seed')marker.data.inherited=true
     else throw new Error('无法确认分支的继承边界')
   } else inheritedEventCount=0
-  Session.fromRestore(header.id,events,header,inheritedEventCount,'detached')
   return {header,events,inheritedEventCount,seqMap:map}
 }
+
+export { upgradeTavernV3 } from '../tavern-plugin/lib/domain/native-session-upgrade.js'

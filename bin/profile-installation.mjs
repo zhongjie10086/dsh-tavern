@@ -7,7 +7,7 @@ import { restoreReleaseExamples } from './release-examples.mjs'
 import { stopService } from './service-lifecycle.mjs'
 import { installCliRuntime, migrateCliHome } from './cli-runtime.mjs'
 import { ensureBrowserRuntime } from './browser-runtime.mjs'
-import { extractDshVersion, assertCompatibleDshVersion, dshCompatibilityNotice } from './dsh-compatibility.mjs'
+import { extractDshVersion, assertCliNodeVersion, assertCompatibleDshVersion, dshCompatibilityNotice } from './dsh-compatibility.mjs'
 import { installPluginDependencies } from './plugin-dependencies.mjs'
 import { migrateLegacyTavernData, resolveTavernDataRoot } from '../tavern-plugin/lib/domain/tavern-data.js'
 import { ensureUserExtensions } from '../tavern-plugin/lib/domain/user-extensions.js'
@@ -212,12 +212,13 @@ export async function recordInstalledRelease(options = {}) {
 }
 
 export async function installProfile(host = RUNTIME_HOST) {
+  if (host === 'cli') assertCliNodeVersion()
   const packageManager = await prepareDesktopPackageManager({ host, home: DSH_ROOT, onProgress: console.log })
   if (packageManager) {
     const key = Object.keys(process.env).find(key => key.toLowerCase() === 'path') || 'PATH'
     process.env[key] = packageManager.bin + path.delimiter + (process.env[key] || '')
   }
-  requireCommand('node', host === 'cli' ? '请安装 Node.js 24.9 或更高版本' : '请安装 Node.js 22.19 或更高版本')
+  requireCommand('node', host === 'cli' ? '请安装 Node.js 24.22.3 至 24.x，或 26.13.1 及更高版本' : '请安装 Node.js 22.19 或更高版本')
   requireCommand('pnpm', '请运行 npm install -g pnpm')
   verifySource()
   await restoreReleaseExamples({ sourceRoot:SOURCE_ROOT, home:DSH_ROOT, commitUrl:DEFAULT_COMMIT_URL })

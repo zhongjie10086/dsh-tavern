@@ -107,6 +107,9 @@ export function createSpStorageStore(journal, { dataRoot, readOnly = false }) {
   }
   async function decode(input) {
     if (!input) return input
+    // A writable journal read may be a lazy draft. Inspect its current source
+    // before walking nested database branches, including previous checkpoints.
+    input = finishJsonDraft(input)
     if (!hasSqliteSnapshot(input.spDatabase) && !(input.timeline?.checkpoints || []).some(checkpoint => hasSqliteSnapshot(checkpoint.before?.spDatabase))) return input
     const chat = copySpBranches(input)
     if (chat === input) return input

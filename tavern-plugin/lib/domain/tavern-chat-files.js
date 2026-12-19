@@ -29,8 +29,23 @@ export function createTavernChatFiles({chats,assertOwner,readDatabase,save,open,
     if(operation.path==='/api/groups/all')return []
     if(operation.path==='/api/characters/all'){const values=await all(source,scriptId);return [...new Map(values.map(c=>[c.cardPath,{name:c.cardName,avatar:c.cardPath,chat:c.legacyChatFileName||c.id}])).values()]}
     if(operation.path==='/api/characters/chats')return (await all(source,scriptId)).filter(c=>c.cardPath===body.avatar_url).map(c=>({file_id:c.legacyChatFileName||c.id,file_name:(c.legacyChatFileName||c.id)+'.jsonl',mes:c.messages.length,last_mes:c.updatedAt||0}))
+    if(operation.path==='/api/chats/search'||operation.path==='/api/chats/recent'){
+      const query=operation.path.endsWith('/search')?String(body.query||'').trim().toLowerCase():''
+      const text=m=>String(m?.sourceText??m?.text??m?.content??'')
+      const rows=(await all(source,scriptId)).filter(c=>(!body.avatar_url||c.cardPath===body.avatar_url)&&(!query||c.messages.some(m=>text(m).toLowerCase().includes(query))))
+      rows.sort((a,b)=>Number(b.updatedAt||0)-Number(a.updatedAt||0))
+      if(operation.path.endsWith('/recent'))rows.splice(Math.max(1,Math.min(200,Number(body.max)||20)))
+      return rows.map(c=>{
+        const id=c.legacyChatFileName||c.id,updatedAt=Number(c.updatedAt||0)
+        return {avatar:c.cardPath,file_id:id,file_name:id+'.jsonl',chat_items:c.messages.length,updatedAt,
+          mes:text(c.messages.at(-1)),last_mes:updatedAt?new Date(updatedAt).toISOString():''}
+      })
+    }
     if(operation.path==='/api/chats/get'){
-      const target=(await all(source,scriptId)).find(c=>c.cardPath===body.avatar_url&&(c.id===body.file_name||c.legacyChatFileName===body.file_name))
+      const file=String(body.file_name||'')
+      const requested=c=>c.cardPath===body.avatar_url&&[c.id,c.legacyChatFileName].some(id=>id&&(id===file||id+'.jsonl'===file))
+      // The active record has already passed the owner and lifecycle checks.
+      const target=requested(source)||(!file&&(!body.avatar_url||body.avatar_url===source.cardPath))?source:(await all(source,scriptId)).find(requested)
       if(!target)throw new Error('聊天文件不存在')
       return legacyChatDocument(target)
     }

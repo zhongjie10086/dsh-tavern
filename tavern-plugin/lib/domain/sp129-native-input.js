@@ -7,7 +7,7 @@ export function adaptSp129NativeInput(ctx){
   if(node.type==='ArrowFunctionExpression'&&node.params.length===3&&node.body.type==='BlockStatement'){
    const text=ctx.text(node.body);
    if(text.includes('const assertVectorSend=')||!text.includes('shouldProcessSummaryVectorIndexForGeneration_ACU')||!text.includes('recordGenerationContext_ACU')&& !text.includes('after_commands'))return;
-   if(text.includes(ctx.version==='1.4.2'?'message_writeback':'runUnmaskedPlotAfterCommands_ACU'))handlers.push(node);
+   if(text.includes(ctx.since142?'message_writeback':'runUnmaskedPlotAfterCommands_ACU'))handlers.push(node);
   }
  });
  if(handlers.length!==1)throw Error('SP native input admission listener contract changed');
@@ -23,9 +23,9 @@ export function adaptSp129NativeInput(ctx){
  ctx.insert(handler.body.start+1,`function __dshWriteNativePlotMessage_ACU(row,index,text){
   if(!${options}?.__dshNativeInput){row.mes=text;return;}
   window.__dshAssertSpNativeInput(${options}.__dshNativeInput);
-  if(index!==${options}.__dshNativeInput.floor||row!==${ctx.version==='1.4.2'?'getChatArray_ACU()':'Ve.chat'}[index]||!row?.is_user||typeof text!=="string"||${options}.prompt!==text)throw Error("Native plot input writeback identity changed");
+  if(index!==${options}.__dshNativeInput.floor||row!==${ctx.since142?'getChatArray_ACU()':'Ve.chat'}[index]||!row?.is_user||typeof text!=="string"||${options}.prompt!==text)throw Error("Native plot input writeback identity changed");
  }`);
- const expectedWrites=ctx.version==='1.4.2'?new Map([['x.message.mes=t.finalMessage','x.index']]):new Map([['C.mes=I.finalMessage','u'],['D.message.mes=t.finalMessage','D.index']]);
+ const expectedWrites=ctx.version==='2.1.9'?new Map([['F.message.mes=t.finalMessage','F.index']]):ctx.since142?new Map([['x.message.mes=t.finalMessage','x.index']]):new Map([['C.mes=I.finalMessage','u'],['D.message.mes=t.finalMessage','D.index']]);
  const writes=[];walkSp129(handler.body,node=>{
   if(node.type==='AssignmentExpression'&&expectedWrites.has(ctx.text(node)))writes.push(node);
  });

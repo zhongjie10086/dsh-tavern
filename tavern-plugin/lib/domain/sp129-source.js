@@ -41,7 +41,7 @@ export function createSp129Context(source,version='1.2.9') {
  if (assignments.length !== 1) throw Error('SP 1.2.9 API 发布节点缺失或不唯一')
  const apiAssignment = assignments[0]
  const context = {
-  source, version, ast, root, rootNodes, functions, edits, apiAssignment,
+  source, version, since142:version==='1.4.2'||version==='2.1.9', ast, root, rootNodes, functions, edits, apiAssignment,
   apiName:apiAssignment.right.name, hostName:apiAssignment.left.object.name,
   function(name) { const node=functions.get(name); if(!node) throw Error('SP 1.2.9 函数缺失：'+name); return node },
   text(node) { return source.slice(node.start,node.end) },

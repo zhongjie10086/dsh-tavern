@@ -3,7 +3,18 @@ function buildTavernHelperScriptParts(input) {
 	const scripts = Array.isArray(input && input.scripts)
 		? input.scripts
 		: (input && input.script ? [input.script] : []);
+	// A published digest has a UI classification from the source cache. Legacy
+	// digest-only clients have no such proof and retain the complete loader.
+	const unknown = scripts.some(s=>s.sourceDigest && !Object.hasOwn(s,'uiKind') && !s.content);
+	const github = unknown || scripts.some(s=>s.uiKind==='extension-github' || /__dshInstallGithubExtension\b/.test(s.content || ''));
+	const sp = unknown || scripts.some(s=>s.id==='extension-sp-database' || s.uiKind==='extension-sp-database' || /__dshInstallExtensionHost\b/.test(s.content || ''));
+	const features=scripts.map(s=>s.stFeatures||(s.sourceDigest&&!s.content ?
+		{modules:true,dom:true,whitebox:true} : tavernStFeatures(s.content||'')));
+	const card=unknown||(!github&&!sp);
+	const esm=card && features.some(f=>f.modules);
+	const dom=card && features.some(f=>f.dom);
 	const metadata = {
+		...(esm ? {stModules:tavernStModuleCatalog()} : {}),
 		token: String(input && input.token || ""),
 		relayEvents: input.relayEvents === true,
                 background: input.background === true,
@@ -12,7 +23,7 @@ function buildTavernHelperScriptParts(input) {
                 extensionDownloads:scripts.some(s=>s.uiKind==='extension-github'),
                 trustedHostDocument: input.trustedCardMode===true&&!scripts.some(s=>s.uiKind||s.originalUi),
                 trustedResource:input.trustedCardMode === true,
-                requiresComposer: (input.background!==true||input.persistentOwner===true&&scripts.length===1&&scripts[0].id==='extension-sp-database') && !input.previewScope && scripts.some(s=>s.uiKind||s.originalUi||/\b(send_textarea|send_but)\b/.test(s.content||"")),
+                requiresComposer: (input.background!==true||input.persistentOwner===true&&scripts.length===1&&scripts[0].id==='extension-sp-database') && !input.previewScope && scripts.some((s,i)=>s.uiKind||s.originalUi||features[i].composer),
 		officialMvu: input.officialMvu === true || scripts.some(function (script) { return script && ["official-mvu", "card-mvu"].includes(script.system); }),
                 mvuCoreId: input.mvuCoreId || scripts.find(script => ["official-mvu", "card-mvu"].includes(script.system))?.id || "",
                 mvuReady: input.mvuReady && typeof input.mvuReady === "object" ? { events: Object.assign({}, input.mvuReady.events) } : null,
@@ -43,11 +54,12 @@ function buildTavernHelperScriptParts(input) {
 		+ 'installCompatibility:' + installTavernCompatibilityDiagnostics.toString() + ','
 		+ 'createChatData:' + createTavernChatDataFacade.toString() + ','
                 + 'installSlash:function(options){return (' + installTavernSlash.toString() + ')(Object.assign({},options,{syntax:(' + createTavernSlashSyntax.toString() + ')()}));},assertSlash:' + assertTavernFrameSlash.toString() + ','
-                + 'installExtensionHost:' + installTavernExtensionHost.toString() + ','
-                + 'createSpAuthorityBridge:' + createTavernSpAuthorityBridge.toString() + ','
-                + 'connectSpSingleAuthority:' + connectTavernSpSingleAuthority.toString() + ','
-                + 'createCocktailChatView:' + createCocktailChatView.toString() + ','
-                + 'installGithubExtensionHost:' + installTavernGithubExtensionHost.toString() + ','
+                + (esm || github ? 'installStModules:' + installTavernStModules.toString() + ',' : '')
+                + (card && features.some(f=>f.whitebox) ? 'installWhitebox:' + installTavernWhitebox.toString() + ',' : '')
+                + (dom ? 'installStDom:' + installTavernStDom.toString() + ',' : '')
+                + (sp || github ? 'installExtensionHost:' + installTavernExtensionHost.toString() + ',' : '')
+                + (sp ? 'createSpAuthorityBridge:' + createTavernSpAuthorityBridge.toString() + ',connectSpSingleAuthority:' + connectTavernSpSingleAuthority.toString() + ',' : '')
+                + (github ? 'createCocktailChatView:' + createCocktailChatView.toString() + ',installGithubExtensionHost:' + installTavernGithubExtensionHost.toString() + ',' : '')
                 + 'createDatabaseBridge:' + createTavernDatabaseBridge.toString() + ','
                 + 'installUtilities:' + installTavernHelperUtilities.toString() + ','
                 + 'installWorldbookLibrary:' + installTavernWorldbookLibrary.toString() + ','

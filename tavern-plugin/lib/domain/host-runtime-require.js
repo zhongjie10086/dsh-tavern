@@ -1,5 +1,5 @@
 import {createRequire} from 'node:module'
-import {fileURLToPath,pathToFileURL} from 'node:url'
+import {pathToFileURL} from 'node:url'
 function hostRequireFrom(anchor) {
   return createRequire(createRequire(anchor).resolve('@deepseek-ai/dsh-tools'))
 }
@@ -7,12 +7,13 @@ function hostRequireFrom(anchor) {
 // The plugin file lives in this repo. The running host packages live next to
 // the dsh launcher. Pick the copy that actually constructed the live store.
 export async function defaultHostRequire(persistence) {
-  const anchors = [fileURLToPath(new URL('../../package.json', import.meta.url))]
-  if (process.argv[1]) anchors.push(process.argv[1])
   const found = []
   const errors = []
-  for (const anchor of anchors) {
-    try { found.push(hostRequireFrom(anchor)) }
+  // Match the plugin's ESM resolution, including an explicit host loader.
+  try { found.push(createRequire(import.meta.resolve('@deepseek-ai/dsh-tools'))) }
+  catch (error) { errors.push(error) }
+  if (process.argv[1]) {
+    try { found.push(hostRequireFrom(process.argv[1])) }
     catch (error) { errors.push(error) }
   }
   if (!found.length) throw errors.at(-1) || new Error('无法解析宿主包')

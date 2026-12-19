@@ -40,6 +40,34 @@ export function restoreHistoryChat(current, record, timeline, abortedTurns = [])
   return next
 }
 
+// Only the flushed replacement is a valid foreground checkpoint. The native
+// generator's turn and temporary guidance are not the visible story input.
+export function finishRegenerationCheckpoint(chat) {
+  const record = chat.pendingRegeneration
+  const turn = Number(record?.surface?.data?.turn)
+  const native = Number(chat.regeneratedDshTurns?.[turn])
+  const checkpoint = chat.timeline?.checkpoints?.at(-1)
+  if (record?.phase !== 'adopted' || !Number.isSafeInteger(native) || native !== Number(checkpoint?.turn)) return
+  const previous = record.original?.timeline?.checkpoints?.at(-1)
+  const user = chat.messages?.at(-2)
+  const userText = user?.role === 'user' ? user.text : ''
+  checkpoint.turn = turn
+  checkpoint.userText = userText
+  checkpoint.afterRevision = (Number(chat._storageRevision) || 0) + 1
+  delete checkpoint.settledRevision
+  if (Number(previous?.turn) === turn && Number.isSafeInteger(previous.beforeRevision) && !previous.before) {
+    checkpoint.beforeRevision = previous.beforeRevision
+    checkpoint.participants = structuredClone(previous.participants || {})
+  }
+  const operation = chat.timeline.operations?.[checkpoint.operationId]
+  if (operation?.kind === 'body' && operation.turn === native) {
+    operation.turn = turn
+    operation.userText = userText
+    operation.beforeRevision = checkpoint.beforeRevision
+    delete operation.settledRevision
+  }
+}
+
 export async function recoverRoundHistory({ chat, agent, session, update, flush, timeline, signal }) {
   signal?.throwIfAborted()
   const field = chat.pendingSurfaceRollback ? 'pendingSurfaceRollback' : 'pendingRegeneration'
@@ -61,6 +89,7 @@ export async function recoverRoundHistory({ chat, agent, session, update, flush,
     signal?.throwIfAborted()
     if (current[field]?.id !== record.id) throw new Error('历史恢复期间记录已变化')
     if (abortedTurns) return restoreHistoryChat(current, record, timeline, abortedTurns)
+    if (field === 'pendingRegeneration') finishRegenerationCheckpoint(current)
     delete current[field]
     delete current.regenInProgress
     return current

@@ -1,6 +1,6 @@
 import {isDeepStrictEqual} from 'node:util'
 import {createHash,randomUUID} from 'node:crypto'
-import {exportSillyTavernWorldBook,inspectWorldBookDocument} from './worldbook-resource.js'
+import {exportSillyTavernWorldBook,inspectWorldBookDocument,createWorldBookUidAllocator} from './worldbook-resource.js'
 import {finishJsonDraft} from './json-draft.js'
 const copy=value=>structuredClone(value)
 export const worldbookSourceKey=source=>source?.resourceId|| (source?.kind==='card'?'card:'+source.cardPath:source?.kind==='chat'?'chat:'+source.id:'standalone:'+source?.path)
@@ -17,10 +17,10 @@ export function projectPrivateWorldbook(chat,source,live){
  if(!live&&!local)return null
  const base=native(live?.document??live?.view?.raw??local.base),publicEntries=apply(base.entries,local?.entries),entries={},sourceUids={},aliases={...local?.aliases}
  const additions=local?.additions||{},used=new Set(Object.keys(additions)),reserved=new Set([...used,...Object.values(aliases).map(String)]),allIds=[...Object.keys(publicEntries),...reserved]
- let spare=Math.max(-1,...allIds.map(Number).filter(Number.isFinite))+1
+ const allocate=createWorldBookUidAllocator(allIds)
  for(const [uid,value]of Object.entries(publicEntries)){
   let exposed=String(aliases[uid]??uid)
-  if(used.has(exposed)||(!Object.hasOwn(aliases,uid)&&reserved.has(exposed))){while(used.has(String(spare))||reserved.has(String(spare)))spare++;exposed=String(spare++);aliases[uid]=Number(exposed)}
+  if(used.has(exposed)||(!Object.hasOwn(aliases,uid)&&reserved.has(exposed))){exposed=String(allocate());aliases[uid]=Number(exposed)}
   used.add(exposed);entries[exposed]={...copy(value),uid:Number(exposed)};sourceUids[exposed]=uid
  }
  for(const [uid,value]of Object.entries(additions))entries[uid]=copy(value)
@@ -99,8 +99,8 @@ export function storeMergedPrivateWorldbook(chat,record,document){
    parts[index].entries[originalUid]=next
   }
  }
- const primary=parts[0],used=new Set(Object.keys(primary.entries));let spare=Math.max(-1,...used.values())+1
- for(const [uid,value]of Object.entries(requested.entries))if(!known.has(uid)){let id=uid;while(used.has(id))id=String(spare++);used.add(id);primary.entries[id]={...copy(value),uid:Number(id)}}
+ const primary=parts[0],allocate=createWorldBookUidAllocator([...Object.keys(primary.entries),...Object.keys(requested.entries)])
+ for(const [uid,value]of Object.entries(requested.entries))if(!known.has(uid)){const id=Object.hasOwn(primary.entries,uid)?String(allocate()):uid;primary.entries[id]={...copy(value),uid:Number(id)}}
  Object.assign(primary,meta(requested));let changed=false
  for(let i=0;i<parts.length;i++)changed=storePrivateWorldbook(chat,record.mergedRecords[i],parts[i])||changed
  const currentState=finishJsonDraft(privateWorldbookState(chat));if(!isDeepStrictEqual(currentState.mergeUids,record.mergeUids)){chat.worldbookState={...currentState,mergeUids:copy(record.mergeUids),revision:(currentState.revision||0)+1};changed=true}

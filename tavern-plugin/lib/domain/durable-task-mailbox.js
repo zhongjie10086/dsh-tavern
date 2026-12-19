@@ -92,28 +92,32 @@ export function createDurableTaskMailbox(options = {}) {
   }
 
   function findTask(mailbox, selector = {}) {
+    const lookup = id => Object.hasOwn(mailbox.tasks, id) ? mailbox.tasks[id] : null
     const taskId = str(selector.taskId)
-    if (taskId !== '') return mailbox.tasks[taskId] || null
+    if (taskId !== '') return lookup(taskId)
     const requestId = str(selector.requestId)
     if (requestId !== '') {
       return Object.values(mailbox.tasks).find(function (task) { return str(task && task.requestId) === requestId }) || null
     }
     const kind = str(selector.kind)
-    const latestId = str(mailbox.latestByKind[kind])
-    return latestId === '' ? null : (mailbox.tasks[latestId] || null)
+    const latestId = Object.hasOwn(mailbox.latestByKind, kind) ? str(mailbox.latestByKind[kind]) : ''
+    return latestId === '' ? null : lookup(latestId)
   }
 
-  function applyPatch(mailbox, task, patch) {
+  function patchChanges(task, patch) {
     const status = patch.status === undefined ? str(task.status) : str(patch.status)
     if (!VALID.has(status)) throw new Error('未知任务状态: ' + status)
     if (TERMINAL.has(str(task.status)) && status !== str(task.status)) return false
-    const changed = status !== str(task.status) ||
+    return status !== str(task.status) ||
       (patch.stage !== undefined && str(patch.stage) !== str(task.stage)) ||
       (patch.operationId !== undefined && str(patch.operationId) !== str(task.operationId)) ||
       (patch.result !== undefined && !sameValue(patch.result, task.result)) ||
       (patch.error !== undefined && str(patch.error) !== str(task.error))
-    if (!changed) return false
-    task.status = status
+  }
+
+  function applyPatch(mailbox, task, patch) {
+    if (!patchChanges(task, patch)) return false
+    task.status = patch.status === undefined ? str(task.status) : str(patch.status)
     if (patch.stage !== undefined) task.stage = str(patch.stage)
     if (patch.operationId !== undefined) task.operationId = str(patch.operationId)
     if (patch.result !== undefined) task.result = patch.result
@@ -190,11 +194,12 @@ export function createDurableTaskMailbox(options = {}) {
     })
   }
 
-  async function sync(chatId, selector = {}) {
+  async function sync(chatId, selector = {}, sessionId) {
+    const belongs = chat => chat && (sessionId === undefined || str(chat.sessionId) === sessionId)
     return await serialize(chatId, async function () {
       if (typeof store.readChatReadonly === 'function') {
         const readonlyChat = await store.readChatReadonly(chatId)
-        if (!readonlyChat) return { mailboxVersion: 0, task: null, chat: undefined }
+        if (!belongs(readonlyChat)) return { mailboxVersion: 0, task: null, chat: undefined }
         const rawMailbox = readonlyChat.taskMailbox
         if (!Array.isArray(rawMailbox?.tasks)) {
           if (!rawMailbox || typeof rawMailbox !== 'object' || !rawMailbox.tasks || typeof rawMailbox.tasks !== 'object') {
@@ -204,12 +209,15 @@ export function createDurableTaskMailbox(options = {}) {
           const latestByKind = rawMailbox.latestByKind && typeof rawMailbox.latestByKind === 'object' ? rawMailbox.latestByKind : {}
           const readonlyTask = findTask({ version, tasks: rawMailbox.tasks, latestByKind }, selector)
           if (!readonlyTask) return { mailboxVersion: version, task: null, chat: readonlyChat }
-          const repair = await reconcile(readonlyChat, publicTask(readonlyTask))
-          if (!repair || typeof repair !== 'object') return { mailboxVersion: version, task: publicTask(readonlyTask), chat: readonlyChat }
+          const task = publicTask(readonlyTask)
+          const repair = await reconcile(readonlyChat, task)
+          if (!repair || typeof repair !== 'object' || !patchChanges(readonlyTask, repair)) {
+            return { mailboxVersion: version, task, chat: readonlyChat }
+          }
         }
       }
       const chat = await store.readChat(chatId)
-      if (!chat) return { mailboxVersion: 0, task: null, chat: undefined }
+      if (!belongs(chat)) return { mailboxVersion: 0, task: null, chat: undefined }
       const mailbox = await loadMailbox(chat)
       const task = findTask(mailbox, selector)
       if (!task) return { mailboxVersion: mailbox.version, task: null, chat }

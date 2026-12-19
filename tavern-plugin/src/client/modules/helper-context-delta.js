@@ -34,10 +34,27 @@ function serializeContextMessage(item) {
     }
     return cached;
 }
+// Only the private SP host passes rows from its pinned JSON history. Add ST
+// fields on a new object. The frame document and update receiver keep their
+// JSON copy boundary (including independent variables and swipes_data).
+const ownedDecorations = new WeakMap();
+function decorateOwnedHistory(messages, context, decorate) {
+    const {playerName, characterName} = context;
+    return messages.map(row => {
+        const cached = ownedDecorations.get(row);
+        if (cached && cached.playerName === playerName && cached.characterName === characterName) return cached.message;
+        const message = {...row};
+        decorate(message);
+        Object.freeze(message);
+        immutableContextMessageNodes.add(message);
+        ownedDecorations.set(row, {playerName, characterName, message});
+        return message;
+    });
+}
 function createTavernScriptContextSender() {
     let sequence = 0, fields = new Map(), messages = [], identity = "";
     function encode(context, force) {
-        const nextIdentity = JSON.stringify([context.chatId, context.lifecycleRevision]);
+        const nextIdentity = JSON.stringify([context.chatId, context.branchId, context.lifecycleRevision]);
         const values = new Map(), nextMessages = (context.messages || []).map(serializeContextMessage);
         for (const key of Object.keys(context)) if (key !== "messages" && !["__proto__", "constructor", "prototype"].includes(key)) values.set(key, JSON.stringify(context[key]));
         const snapshot = force || sequence === 0 || nextIdentity !== identity;

@@ -18,7 +18,11 @@ export function createPlayManagement({store,chats,presets,readScripts,builtinSna
  const file='tavern-personas.json'
  async function library(){return await store.readJson(file)||{revision:0,personas:[]}}
  async function context(sessionId){const chat=await chats.forSession(sessionId);if(!chat||chat.mode==='card')throw new Error('请先进入游玩对话');return chat}
- async function read(sessionId){const chat=await context(sessionId);return {...await library(),current:clone(chat.tavernPersona||{id:'',name:chat.macroState?.userName||'你',description:''}),runtimeSettings:playRuntimeSettings(chat,await settings()),presetPath:chat.runtimePresetSnapshot?.presetPath||'',resourceBindings:clone(chat.resourceBindings||{}),resourceWarnings:clone(chat.resourceBindingWarnings||[]),presetSwitch:presetSwitchStatus(chat),configRevision:Number(chat.playConfigRevision)||0,lifecycleRevision:Number(chat.tavernHelperLifecycleRevision)||0}}
+ async function read(sessionId){return present(await context(sessionId))}
+ async function present(chat){return {...await library(),chatId:chat.id,current:clone(chat.tavernPersona||{id:'',name:chat.macroState?.userName||'你',description:''}),runtimeSettings:playRuntimeSettings(chat,await settings()),presetPath:chat.runtimePresetSnapshot?.presetPath||'',resourceBindings:clone(chat.resourceBindings||{}),resourceWarnings:clone(chat.resourceBindingWarnings||[]),presetSwitch:presetSwitchStatus(chat),configRevision:Number(chat.playConfigRevision)||0,lifecycleRevision:Number(chat.tavernHelperLifecycleRevision)||0}}
+ function assertBinding(chat,sessionId,chatId){
+  if(chatId!==undefined&&(!chatId||chat.id!==chatId||chat.sessionId!==sessionId))throw new Error('本局已变化，请刷新身份库后再切换')
+ }
  async function archive(value){const encoded=JSON.stringify(value),digest=createHash('sha256').update(encoded).digest('hex'),path='preset-history/'+digest+'.json';await store.updateJson(path,current=>{if(current&&JSON.stringify(current)!==encoded)throw new Error('预设归档校验失败');return current?undefined:value});return path}
  async function compactState(current){
   if(current.presetHistory?.some(p=>p.snapshot!==undefined)){const entries=[];for(const p of current.presetHistory){if(p.snapshot===undefined){entries.push(p);continue}entries.push({at:p.at,presetPath:p.snapshot?.presetPath||'',presetName:p.snapshot?.presetName||'内置设置',archive:await archive(p)})}current.presetHistory=entries}
@@ -41,9 +45,15 @@ export function createPlayManagement({store,chats,presets,readScripts,builtinSna
  }
  async function apply(sessionId,operation,expectedRevision){
   const chat=await context(sessionId);let value,trees,restored
+  assertBinding(chat,sessionId,operation.chatId)
   if(operation.kind==='runtime'){value=applyPlayRuntimePatch(chat,await settings(),operation.patch);if(value.backgroundModelSelection)await validateModel(value.backgroundModelSelection)}
   else if(operation.kind==='persona-default'){value={id:'',name:'你',description:''}}
-  else if(operation.kind==='persona'){value=(await library()).personas.find(p=>p.id===operation.id);if(!value)throw new Error('身份不存在')}
+  else if(operation.kind==='persona'){
+    const available=await library()
+    if(operation.libraryRevision!==undefined&&operation.libraryRevision!==available.revision)throw new Error('身份库已变化，请刷新后再切换')
+    value=available.personas.find(p=>p.id===operation.id)
+    if(!value)throw new Error('身份不存在')
+  }
   else if(operation.kind==='preset'){
    const path=String(operation.path||'');if(path){const p=await presets.read(path);if(!p?.valid||!p.recognized)throw new Error('该文件不是可用预设');value=await presets.runtime.fullSnapshot(path)}else value=await builtinSnapshot()
    trees=await readScripts(chat)
@@ -54,7 +64,8 @@ export function createPlayManagement({store,chats,presets,readScripts,builtinSna
    if(!restored||!Object.hasOwn(restored,'snapshot')||!Array.isArray(restored.presetScripts))throw Error('预设归档不存在或不完整，未改变本局')
    value=restored.snapshot;trees=await readScripts(chat)
   }else throw new Error('未知游玩设置操作')
-  await chats.update(chat.id,async current=>{
+  const saved=await chats.update(chat.id,async current=>{
+   assertBinding(current,sessionId,operation.chatId)
    if(Number(current.playConfigRevision||0)!==expectedRevision||Number(current.tavernHelperLifecycleRevision||0)!==Number(chat.tavernHelperLifecycleRevision||0))throw new Error('本局设置已变化，请重新读取')
    if(isBusy(current)||Object.values(current.timeline?.operations||{}).some(op=>op.kind==='body'&&op.status==='running'))throw new Error('请等本轮生成和后台任务完成后再切换')
    if(operation.kind==='runtime')Object.assign(current,value)
@@ -71,7 +82,9 @@ export function createPlayManagement({store,chats,presets,readScripts,builtinSna
    }
    await compactState(current)
    delete current.resolvedRuntimePreset;delete current.preparedForegroundFrame;current.playConfigRevision=Number(current.playConfigRevision||0)+1;return current
-  },{source:'play-management.'+operation.kind});return read(sessionId)
+  },{source:'play-management.'+operation.kind})
+  // A bound panel must receive the chat it just updated, even if the session was rebound.
+  return operation.chatId===undefined ? read(sessionId) : present(saved)
  }
  return {read,editPersona,apply,compact}
 }

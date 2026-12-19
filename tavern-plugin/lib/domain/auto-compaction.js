@@ -26,6 +26,21 @@ export function createAutoCompaction(deps) {
   const blocked = chat => reserved.has(chat.id) || chat.contextCompaction?.operation?.status === 'running'
   async function save(id, mutate) { return deps.updateChat(id, chat => { chat.contextCompaction = mutate(chat.contextCompaction || {}); return chat }, { source: 'compaction.server' }) }
   async function run(sessionId, options = {}) {
+    // A manual policy has no idle job, but an interrupted operation must be
+    // recovered even when the policy has since switched to manual.
+    let policy
+    if (!options.manual && deps.readMetadata) {
+      const head = await deps.readMetadata(sessionId)
+      if (!head || !['story', 'script'].includes(head.mode)) return null
+      if (!jobs.has(head.id) && head.contextCompaction?.operation?.status !== 'running') {
+        try { policy = compactionPolicy(await deps.policy()) }
+        catch (error) {
+          await save(head.id, old => ({ ...old, warning: compactionFailureMessage(error) }))
+          throw error
+        }
+        if (policy.mode === 'manual' && !jobs.has(head.id)) return null
+      }
+    }
     const chat = await deps.readChat(sessionId)
     if (!chat || !['story', 'script'].includes(chat.mode)) return null
     if (jobs.has(chat.id)) {
@@ -43,7 +58,7 @@ export function createAutoCompaction(deps) {
     }
     const job = { manual: Boolean(options.manual), performed: false }
     const controller = new AbortController(); controllers.set(chat.id, controller)
-    job.promise = execute(chat, {...options, signal: options.signal ? AbortSignal.any([options.signal,controller.signal]) : controller.signal}, job)
+    job.promise = execute(chat, {...options, signal: options.signal ? AbortSignal.any([options.signal,controller.signal]) : controller.signal}, job, policy)
     jobs.set(chat.id, job)
     try { return await job.promise } catch (error) {
       await save(chat.id, old => ({ ...old, warning: compactionFailureMessage(error) }))
@@ -52,9 +67,9 @@ export function createAutoCompaction(deps) {
       if (jobs.get(chat.id) === job) { jobs.delete(chat.id); reserved.delete(chat.id); controllers.delete(chat.id) }
     }
   }
-  async function execute(initial, options, job) {
+  async function execute(initial, options, job, selectedPolicy) {
     const signal = options.signal || new AbortController().signal
-    let chat = initial, state = chat.contextCompaction || {}, policy = compactionPolicy(await deps.policy())
+    let chat = initial, state = chat.contextCompaction || {}, policy = selectedPolicy ?? compactionPolicy(await deps.policy())
     // An idle manual policy has no work or baseline to maintain. In particular,
     // do not invalidate rollback's undo point with a bookkeeping-only write.
     if (!options.manual && state.operation?.status !== 'running' && policy.mode === 'manual') return null

@@ -6,7 +6,7 @@ import { stampSpFloor } from './sp-layer-storage.js'
 import { legacyChatDocument } from './tavern-chat-files.js'
 import {createScriptRecordBudget,scriptStorageLimits} from './script-storage-budget.js'
 const copy=v=>structuredClone(v)
-const reserved=new Set(['name','mes','is_user','is_system','swipes','swipe_id','swipe_info','variables','extra','id','send_date','chat_metadata'])
+const reserved=new Set(['name','mes','is_user','is_system','is_hidden','swipes','swipe_id','swipe_info','variables','extra','id','send_date','chat_metadata'])
 const identityFields=['scriptStorageOwners','scriptFileAliases','worldbookState','openingWorldbookSnapshot','chatWorldbookBindings','resourceBindings','scriptVariableMigration','cardPath','cardName','cardContextSnapshot','cardPlayerBindings','cardSnapshot','runtimePresetSnapshot','runtimePreset','presetControls','macroState','mvu','tavernHelperScriptVariables','tavernScriptMetadata','tavernScriptTrees','tavernScriptTreeRevision','scriptState','requestMode','playConfigRevision','helperPresetRevision','variables']
 export function prepareTransferredChat({chat,input,phase,parsed}) {
  const transfer=input.helperTransfer;if(!transfer)return
@@ -23,8 +23,17 @@ export function prepareTransferredChat({chat,input,phase,parsed}) {
   message.tavernExtra=copy(raw.extra||{});message.tavernSwipesInfo=copy(raw.swipe_info||[])
   if(raw.id)message.tavernLegacyId=String(raw.id)
   if(raw.send_date)message.tavernSendDate=copy(raw.send_date)
-  if(Array.isArray(raw.swipes)&&raw.swipes.length){message.swipes=copy(raw.swipes);message.swipeId=Math.max(0,Math.min(raw.swipes.length-1,Number(raw.swipe_id)||0))}
-  if(Array.isArray(raw.variables))message.variables=copy(raw.variables)
+  if(Array.isArray(raw.swipes)&&raw.swipes.length){message.swipes=copy(raw.swipes);message.swipeId=message.importSource.swipe;message.swipes[message.swipeId]=message.text}
+  if(Array.isArray(raw.variables)){
+   const selected=message.variables?.[0],slot=message.importSource.swipe
+   const active=raw.variables[slot]
+   message.variables=copy(raw.variables)
+   // A lone mes has only one target slot even if ST retained older variables.
+   // Preserve script fields, including any safely resolved schema for this floor.
+   if(slot!==message.swipeId||active?.stat_data&&selected) {
+    message.variables[message.swipeId]=copy(active?.stat_data&&selected ? selected : active??selected??{})
+   }
+  }
  }
  const checkpoints=records.flatMap((row,index)=>Object.entries(row.TavernDB_ACU_IsolatedData||{}).map(([code,value])=>({index,code,checkpoint:value?.storageFrame?.checkpoint}))).filter(v=>v.checkpoint)
  if(checkpoints.length){const {code,checkpoint}=checkpoints[0],saved=parseSpCheckpoint(checkpoint);chat.spDatabase={...sourceState,data:saved.tableSnapshot,templateData:saved.templateSnapshot.data,guideData:saved.guideSnapshot.data,template:{name:saved.templateSnapshot.presetName},isolationCode:code,snapshots:[],isolationSpaces:{},layerRecords:{version:1,frames:[],checkpoints:{}},activity:null,fillProgress:{},lastFilledBody:'',settings:{...sourceState.settings,plotEnabled:false}};for(const key of ['plot','agentResult','advancedPrepared','vectorRecall','vectorPreview','vectorIndex','summaryArchives'])delete chat.spDatabase[key];stampSpFloor(chat.spDatabase,chat,'搬家起点')}

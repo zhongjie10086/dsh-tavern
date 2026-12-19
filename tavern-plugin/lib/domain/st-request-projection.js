@@ -1,3 +1,4 @@
+import { isMessageHidden } from './message-visibility.js'
 import { decodeTavernSource } from './session-message-source.js'
 import { applyTavernRegexText } from './tavern-regex-display.js'
 import {resolveRuntimeMacroText} from './runtime-content-projection.js'
@@ -11,7 +12,7 @@ const hasTools = message => message?.role === 'tool' || message?.tool_call_id ||
 /** Reproject only authoritative story messages, before role normalization merges frames. */
 export function projectStoryRegexRequest(request, context = {}) {
   if (!context.regexScripts?.length) return request
-  const history = (context.history || []).filter(message => message && ['user', 'assistant'].includes(message.role)).map(message => {
+  const history = (context.history || []).filter(message => message && !isMessageHidden(message) && ['user', 'assistant'].includes(message.role)).map(message => {
     const projection = str(message.projectionText ?? message.sourceText ?? message.text)
     const saved = context.runtimeInputs?.[String(message.turn)]
     const initial = applyTavernRegexText(projection, context.regexScripts, { placement: message.role === 'user' ? 1 : 2, depth: 0 }).text

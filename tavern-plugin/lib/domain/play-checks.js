@@ -26,7 +26,22 @@ export function rollChecks(source, roll = sides => randomInt(1,sides + 1)) {
   })
 }
 export const lastBody = chat => chat.messages?.findLast(message => message.role === 'assistant')
+// The receipt on the committed reply consumes one queue entry. Failed requests
+// leave no receipt; a branch or rollback sees only the replies on its own path.
+export function pendingDirectorGuides(chat) {
+  const queue = chat.playTools?.guideQueue
+  if (!Array.isArray(queue) || !queue.length) return []
+  const used = new Set((chat.messages || []).filter(row=>row.role==='assistant' && row.directorGuide).map(row=>row.directorGuide.id))
+  return queue.filter(row=>typeof row?.id==='string' && typeof row.text==='string' && !used.has(row.id))
+}
+
 export function bindPlayChecks(chat, operation) {
+  if (!Object.hasOwn(operation,'directorGuide')) {
+    const guide = chat.regenInProgress
+      ? lastBody(chat.pendingRegeneration?.original || {})?.directorGuide
+      : !chat.playTools?.paused && pendingDirectorGuides(chat)[0]
+    if (guide) operation.directorGuide = {...guide}
+  }
   if (Object.hasOwn(operation,'playChecks')) return
   const pending = chat.pendingPlayChecks
   const anchor = lastBody(chat)?.turn || 0
@@ -50,7 +65,10 @@ export function playTurnPrompt(chat, operation) {
   const changes=previous?.checkRuleReceipt?.changes
   if(changes?.length)sections.push('【上一轮检定数值变化】'+changes.map(c=>c.path+' '+c.before+' → '+c.after).join('；'))
   const review = previous?.directorReview
-  if (!chat.playTools?.paused && review?.adopted) sections.push('【导演 Guide】\n'+review.guide)
+  if (!chat.playTools?.paused) {
+    const advice = operation?.directorGuide?.text || (review?.adopted && review.guide)
+    if (advice) sections.push('【导演 Guide】\n'+advice)
+  }
   return sections.join('\n\n')
 }
 export function settleCheckRules(chat,messageId=chat.messages?.findLastIndex(row=>row.role==='assistant')) {

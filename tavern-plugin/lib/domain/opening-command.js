@@ -1,3 +1,4 @@
+import { isMessageHidden } from './message-visibility.js'
 import createTavernSlashSyntax from '../../src/client/modules/slash-syntax.cjs'
 import { mutateScriptPrompts } from './tavern-script-prompts.js'
 import { resolveDisplayIdentityMacros } from './reply-presentation.js'
@@ -8,7 +9,7 @@ const systemPromptId = '__dsh_opening__:system'
 // The visible preparation floor retains MVU state, while its owned prompt is
 // the only provider input. Ordinary system history has no such host marker.
 export function openingCommandHistory(messages) {
-  return (messages || []).filter(message => !(message?.role === 'system' && message.tavernOpeningCommand?.version === 1 && message.tavernOpeningCommand.kind === 'system'))
+  return (messages || []).filter(message => !isMessageHidden(message) && !(message?.role === 'system' && message.tavernOpeningCommand?.version === 1 && message.tavernOpeningCommand.kind === 'system'))
 }
 
 export function openingCommandPrompt(chat) {

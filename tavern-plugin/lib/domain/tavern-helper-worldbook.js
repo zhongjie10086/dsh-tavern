@@ -1,3 +1,4 @@
+import { createWorldBookUidAllocator } from './worldbook-resource.js'
 import { isDeepStrictEqual } from 'node:util'
 import { createHash } from 'node:crypto'
 
@@ -198,11 +199,11 @@ export function replaceTavernHelperWorldbookOperations(view, requested) {
   const seen = new Set()
   const used = new Set(source.map(entry => Number(entry.uid)))
   for (const entry of requested) if (entry && entry.uid !== undefined) used.add(Number(entry.uid))
-  let nextUid = Math.max(-1, ...Array.from(used).filter(Number.isSafeInteger)) + 1
+  const allocate = createWorldBookUidAllocator(used)
   const operations = []
   for (const value of requested) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('世界书条目必须是对象')
-    const uid = value.uid === undefined ? nextUid++ : typeof value.uid==='string'&&/^\d+$/.test(value.uid)?Number(value.uid):value.uid
+    const uid = value.uid === undefined ? allocate() : typeof value.uid==='string'&&/^\d+$/.test(value.uid)?Number(value.uid):value.uid
     if (!Number.isSafeInteger(uid) || uid < 0 || seen.has(String(uid))) throw new Error('世界书条目编号无效或重复')
     seen.add(String(uid))
     const before = byUid.get(String(uid))

@@ -1,7 +1,9 @@
+import { isMessageHidden } from './message-visibility.js'
 import { assertRescueHistoryEditable } from './chat-history-rescue.js'
-import { historyRecoveryRecord, restoreHistoryChat, recoverRoundHistory } from './round-history-recovery.js'
+import { finishRegenerationCheckpoint, historyRecoveryRecord, restoreHistoryChat, recoverRoundHistory } from './round-history-recovery.js'
 import { appendAssistantEvent, syncAuthoredAgentPhase, pendingAssistantEdit } from './session-surface-edit.js'
 import { rewindBackgroundSurface } from './background-surface.js'
+import { previewNativeSession } from './native-session-replay.js'
 import { sessionEvents, appendSessionEvent } from './session-events.js'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -202,11 +204,14 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
       }
     }
     const { eventStart, msgs0, oldAssistantIndex, oldSeq, oldTurn, oldSource,inputKind,targetAssistantId } = selection
+    if (isMessageHidden(msgs0[oldAssistantIndex]) || (inputKind !== 'trigger' && isMessageHidden(msgs0[oldAssistantIndex - 1]))) {
+      throw Error('请先恢复本轮隐藏的楼层，再重新生成正文')
+    }
     const previewSpan=planRegenerationPreview({events:sessionEvents(session),nodes:session.surface?.nodes||[],oldAssistantSeq:oldSeq})
     // V3 hosts may reject assistant replacements. Check an isolated copy before
     // rolling back the Chat, cancelling settlement or paying for a new reply.
     if (session.header?.version >= 3) {
-      const preview = session.constructor.fromRestore(session.id, structuredClone(session.snapshotEvents ? session.snapshotEvents() : sessionEvents(session)), structuredClone(session.header), session.inheritedEventCount, 'detached')
+      const preview = previewNativeSession(session, sessions.messageProjections)
       try {
         let span=previewSpan
         if(previewSpan.preserved?.length){
@@ -355,6 +360,7 @@ export function createRoundHistory({ chats, sessions, scripts, timeline, queueSe
     syncAuthoredAgentPhase(agent)
     committedChat = await updateChat(latest.id, current => {
       if (current.pendingRegeneration?.id !== regenerationRecord.id) throw new Error('重新生成提交记录已变化')
+      finishRegenerationCheckpoint(current)
       delete current.pendingRegeneration
       return current
     }, { source: 'foreground.regen-surface-saved' })

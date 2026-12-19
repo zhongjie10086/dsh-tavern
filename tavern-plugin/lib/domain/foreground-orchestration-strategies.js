@@ -2,6 +2,7 @@ import { decodeTavernSource } from './session-message-source.js'
 import { inputAttachments, projectPlayerContent } from './player-input-content.js'
 import { createEphemeralCompatibilityRequest, isCompatibilityConversationRequest } from './compatibility-request.js'
 import { projectRuntimePresetRequest } from './runtime-preset-lifecycle.js'
+import { messageVisibilityProjection } from './message-visibility-projection.js'
 import { projectStoryRegexRequest } from './st-request-projection.js'
 import { sessionEvents } from './session-events.js'
 import {isTavernTriggerInput,isTavernTurnInput,userMessageForTurn} from './tavern-turn-input.js'
@@ -269,8 +270,8 @@ export function createCompatibilityOrchestrationStrategy(options) {
   async function assembleSystemPrompt(assembly, input) {
     assembly.sections = []
     assembly.contexts = []
-    assembly.tools = input && input.chat && input.chat.webSearchEnabled === true
-      ? (assembly.tools || []).filter(function (tool) { return tool && tool.name === 'web_search' })
+    if (Array.isArray(assembly.tools)) assembly.tools = input && input.chat && input.chat.webSearchEnabled === true
+      ? assembly.tools.filter(function (tool) { return tool && tool.name === 'web_search' })
       : []
     return assembly
   }
@@ -306,6 +307,7 @@ export function createNativePlayOrchestrationStrategy(options) {
         turn: Math.max(0, Number(payload.turn) || 0),
         step: Math.max(1, Number(payload.step) || 1),
         scope: 'foreground',
+        visibility: messageVisibilityProjection(input.chat, payload.agent?.session),
         regexContext: turnContexts.get(sessionId)?.turn === Number(payload.turn) ? turnContexts.get(sessionId).context : null,
         snapshot: snapshot || null
       })
@@ -337,15 +339,20 @@ export function createNativePlayOrchestrationStrategy(options) {
         const context=await pending.read()
         payload.signal?.throwIfAborted()
         if(pendingWorldbooks.get(sessionId)!==pending)throw Error('原生世界书组装已被新请求替换')
-        const sections=withCurrentWorldbook(pending.assembly.sections,context)
-        const projected=prependSystemInstruction({sections},pending.assembly.sections.find(row=>row.name==='tavern:system-append')?.text)
-        // The kernel may wrap the returned assembly when runtime context is
-        // suppressed, but retains its sections array. Keep that identity too.
-        pending.assembly.sections.splice(0,pending.assembly.sections.length,...projected.sections)
+        const initial = pending.assembly.sections
+        const constant = withCurrentWorldbook([], context)[0] || {
+          name: 'tavern:constant-worldbook', text: '', retire: true
+        }
+        const slot = initial[0]?.name === 'tavern:system-append' ? 1 : 0
+        const sections = [...initial.slice(0, slot), { ...constant, order: slot }, ...initial.slice(slot)]
+        const captured = await pending.capture(sections)
+        payload.signal?.throwIfAborted()
+        if (pendingWorldbooks.get(sessionId) !== pending) throw Error('原生世界书组装已被新请求替换')
+        stagedRequests.get(sessionId).systemAdmission = captured
       }finally{if(pendingWorldbooks.get(sessionId)===pending)pendingWorldbooks.delete(sessionId)}
     }
     return { kind: 'enter', messages: agentMessages }
-    } catch(error) { pendingWorldbooks.delete(sessionId); throw error }
+    } catch(error) { pendingWorldbooks.delete(sessionId); stagedRequests.delete(sessionId); throw error }
   }
 
   function projectRequest(optionsValue) {
@@ -375,11 +382,12 @@ export function createNativePlayOrchestrationStrategy(options) {
       return message.content.some(block=>block&&(block.type!=='text'||str(block.text).trim()!==''))
     })
     const projectedMessages=projectRegenerationRequestMessages(preparedMessages.length===(optionsValue.messages||[]).length?optionsValue.messages||[]:preparedMessages)
-    const filteredMessages = projectedMessages.filter(message => {
+    const history = staged.visibility ? staged.visibility(projectedMessages) : projectedMessages
+    const filteredMessages = history.filter(message => {
       if (!message || !['user', 'assistant'].includes(message.role) || !Array.isArray(message.content)) return true
       return message.content.some(block => block && (block.type !== 'text' || str(block.text).trim() !== ''))
     })
-    const visibleMessages=filteredMessages.length===projectedMessages.length?projectedMessages:filteredMessages
+    const visibleMessages=filteredMessages.length===history.length?history:filteredMessages
     const regeneratedMessages = projectExpiredFramePrompts(visibleMessages, staged.turn)
     const nativeMessages = regeneratedMessages.some(isNativeStablePrefix) ? regeneratedMessages.filter(message => !isNativeStablePrefix(message)) : regeneratedMessages
     const baseRequest = nativeMessages === optionsValue.messages
@@ -413,6 +421,15 @@ export function createNativePlayOrchestrationStrategy(options) {
     return true
   }
 
+  function admitPreparedSystem({agent, turn, step, signal}) {
+    const staged = stagedRequests.get(agent.session.id)
+    if (!staged?.systemAdmission || staged.turn !== turn || staged.step !== step) return
+    signal.throwIfAborted()
+    for (const { message, intent } of staged.systemAdmission.systemUpdates(false)) {
+      agent.session.append('system/message', { turn, step, message }, intent)
+    }
+  }
+
   function clearRequestState(sessionId) {
     pendingWorldbooks.delete(str(sessionId))
     stagedRequests.delete(str(sessionId))
@@ -439,13 +456,23 @@ export function createNativePlayOrchestrationStrategy(options) {
       if (workspace !== '') sections.push({ name: 'tavern:resource-workspace', text: workspace })
     }
     assembly.sections = sections
-    if(typeof input.deferredWorldbook==='function')pendingWorldbooks.set(input.sessionId,{assembly,read:input.deferredWorldbook})
+    if (typeof input.deferredWorldbook === 'function') {
+      prependSystemInstruction(assembly, input.systemInstruction)
+      // Reserve the worldbook's position. The early and final native admissions
+      // must agree on the order of every fixed section, including on retries.
+      assembly.sections = assembly.sections.map((section, index) => ({
+        ...section, order: index + (section.name === 'tavern:system-append' ? 0 : 1)
+      }))
+      pendingWorldbooks.set(input.sessionId, {
+        assembly, read: input.deferredWorldbook, capture: input.captureSystem
+      })
+    }
     else pendingWorldbooks.delete(input.sessionId)
-    assembly.tools = visibleTavernTools(assembly.tools, visible, options.controlledToolNames)
+    if (Array.isArray(assembly.tools)) assembly.tools = visibleTavernTools(assembly.tools, visible, options.controlledToolNames)
     return assembly
   }
 
-  return Object.freeze({ kind: 'native-play', prepareStep, projectRequest, completeRequest, clearRequestState, assembleSystemPrompt })
+  return Object.freeze({ kind: 'native-play', admitPreparedSystem, prepareStep, projectRequest, completeRequest, clearRequestState, assembleSystemPrompt })
 }
 
 export function createForegroundOrchestrationStrategies(options) {
@@ -487,6 +514,6 @@ export function createForegroundOrchestrationStrategies(options) {
     return await select(input.chat).assembleSystemPrompt(assembly, input)
   }
 
-  return Object.freeze({ prepareStep, projectRequest, completeRequest, clearRequestState, endTurn, assembleSystemPrompt })
+  return Object.freeze({ prepareStep, admitPreparedSystem: nativePlay.admitPreparedSystem, projectRequest, completeRequest, clearRequestState, endTurn, assembleSystemPrompt })
 }
 import { visibleTavernTools } from './tavern-tool-restrictions.js'

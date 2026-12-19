@@ -1,3 +1,5 @@
+import { isMessageHidden } from './message-visibility.js'
+import { decisionRows, unavailableReason } from './worldbook-decisions.js'
 import { orderAdmittedEntries, preparedOrderParts } from './worldbook-order.js'
 import { bm25Scores, buildBm25Index, tokenizeBigram } from './worldbook-bm25.js'
 import {BoundedRegExp} from './bounded-regex.js'
@@ -71,7 +73,7 @@ function templateResource(entry, book) {
 }
 
 function transcriptOf(chat) {
-  return (Array.isArray(chat && chat.messages) ? chat.messages : []).filter(Boolean).map(function (message) {
+  return (Array.isArray(chat && chat.messages) ? chat.messages : []).filter(message => message && !isMessageHidden(message)).map(function (message) {
     return {
       role: message.role === 'user' ? 'user' : 'assistant',
       content: str(message.sourceText || message.text)
@@ -139,7 +141,7 @@ function recentBodies(chat, limit) {
   const messages = Array.isArray(chat && chat.messages) ? chat.messages : []
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
-    if (!message || message.role !== 'assistant') continue
+    if (!message || message.role !== 'assistant' || isMessageHidden(message)) continue
     const text = (str(message.sourceText) || str(message.text)).trim()
     if (text) bodies.push(text)
     if (bodies.length >= limit) break
@@ -250,12 +252,13 @@ export function projectWorldBookTemplates(input = {}) {
     global: clone(input.globalVariables || {}),
     initial: clone(input.chat && input.chat.promptTemplateInitialVariables || {}),
     local: clone(input.chat && input.chat.variables || {}),
-    message: lastTavernHelperVariables(input.chat && input.chat.messages) || {}
+    message: lastTavernHelperVariables(input.chat?.messages, input.chat?.variables) || {}
   }
   let macroState = clone(input.chat?.macroState || {})
   const context = []
   const refs = []
   const diagnostics = []
+  const outcomes = new Map()
   const templateContext = {
     charName: str(input.card && input.card.name),
     userName: str(input.chat && input.chat.macroState && input.chat.macroState.userName) || '你',
@@ -268,9 +271,10 @@ export function projectWorldBookTemplates(input = {}) {
   }
   for (const entry of controllers) {
     const result = isWorldBookTemplateEntry(entry)
-      ? runtime.render(templateBody(entry.content), Object.assign({}, templateContext, { scopes }))
+      ? runtime.render(templateBody(entry.content), Object.assign({}, templateContext, { scopes, captureDecisions: input.captureDecisions }))
       : { ok: true, text: entry.content, scopes }
     if (!result.ok) {
+      outcomes.set(entry, 'template-error')
       diagnostics.push({ kind: 'worldbook-template', code: result.kind, ref: str(entry.ref) })
       continue
     }
@@ -279,6 +283,9 @@ export function projectWorldBookTemplates(input = {}) {
       ? projectAgentContent(result.text, { charName: str(input.card?.name), macroState }) : null
     if (projected) macroState = projected.macroState
     const text = str(projected ? projected.agentText : result.text).trim()
+    const template = isWorldBookTemplateEntry(entry)
+    outcomes.set(entry, text ? (result.readVariable ? 'variable-hit' : template ? 'template-hit' : 'resident')
+      : result.readVariable ? 'variable-empty' : template ? 'template-empty' : 'empty')
     if (text === '') continue
     context.push(text)
     refs.push(str(entry.ref))
@@ -288,6 +295,8 @@ export function projectWorldBookTemplates(input = {}) {
     refs,
     diagnostics,
     evaluated: controllers.length,
+    ...(input.captureDecisions ? {decisions: decisionRows(resources, entry => entry.constant &&
+      (outcomes.get(entry) || unavailableReason(entry) || (isMvuUpdateEntry(entry) ? 'background' : 'excluded')), input.worldBook)} : {}),
     ...(input.includeConstants === true ? { dynamicConstants: true, macroState } : {})
   }
 }
@@ -296,11 +305,18 @@ export function projectWorldBookTemplates(input = {}) {
 export function prepareWorldBookRecall(input = {}) {
   const all = enabledEntries(input.worldBook).filter(function (entry) { return !isMvuUpdateEntry(entry) })
   const emptyRecorder = readRecorder([], input.turn)
+  const decisions = (eligible = [], matched = [], selected = []) => {
+    if (!input.captureDecisions) return {}
+    const scanned = new Set(eligible), hits = new Set(matched), included = new Set(selected)
+    return {decisions: decisionRows(allEntries(input.worldBook), entry => !entry.constant &&
+      (unavailableReason(entry) || (isMvuUpdateEntry(entry) ? 'background' : !scanned.has(entry) ? 'cooldown'
+        : included.has(entry) ? 'keyword-hit' : hits.has(entry) ? 'limit' : 'miss')), input.worldBook)}
+  }
   if (!input.worldBook || !input.worldBook.view) {
-    return { kind: 'skip', context: '', refs: [], totalChars: 0, reason: 'unbound', recordReads: emptyRecorder }
+    return { kind: 'skip', context: '', refs: [], totalChars: 0, reason: 'unbound', recordReads: emptyRecorder, ...decisions() }
   }
   if (all.length === 0) {
-    return { kind: 'skip', context: '', refs: [], totalChars: 0, reason: 'empty', recordReads: emptyRecorder }
+    return { kind: 'skip', context: '', refs: [], totalChars: 0, reason: 'empty', recordReads: emptyRecorder, ...decisions() }
   }
   const totalChars = all.reduce(function (total, entry) { return total + charCount(entry.content) }, 0)
   // Standalone script scans already carry their own input and history contract.
@@ -334,6 +350,7 @@ export function prepareWorldBookRecall(input = {}) {
     refs: selected.map(function (entry) { return str(entry.ref) }),
     totalChars,
     matchedCount: selected.length,
+    ...decisions(eligible, matched, selected),
     ...(input.captureOrder && selected.length > 1 ? { orderParts: preparedOrderParts(input.worldBook, selected) } : {}),
     recordReads: readRecorder(selected, input.turn)
   }

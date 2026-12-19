@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
-import {exportCharacterBook,exportSillyTavernWorldBook} from './worldbook-resource.js'
+import {exportCharacterBook,exportSillyTavernWorldBook,pinEmbeddedEntryUids,createWorldBookUidAllocator} from './worldbook-resource.js'
 import {projectPrivateWorldbook,worldbookSourceKey} from './private-worldbooks.js'
 const copy=structuredClone
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -8,13 +8,18 @@ const set=(object,key,value)=>Object.defineProperty(object,key,{value,enumerable
 export function publicationDocument(value){const result=exportSillyTavernWorldBook(value||{entries:{}});delete result.originalData;return result}
 /** Preserve untouched embedded fields instead of normalizing the entire card book. */
 export function publicationCharacterBook(document,original){
- const before=publicationDocument(original),converted=exportCharacterBook(document,{replace:true}),result=copy(original||{entries:[]}),convertedEntries=new Map(converted.entries.map(row=>[String(row.id),row])),seen=new Set()
- result.entries=(original?.entries||[]).flatMap((row,index)=>{
-  const uid=String(Number.isFinite(Number(row.id))?Number(row.id):index);seen.add(uid)
+ const before=publicationDocument(original),result=copy(original||{entries:[]}),seen=new Set()
+ // Assign IDs on the complete pre-publication array, while deleted rows and
+ // duplicate authored IDs still occupy their original positions.
+ const uids=pinEmbeddedEntryUids(result.entries)
+ const converted=exportCharacterBook(document,{replace:true,originalEntries:result.entries})
+ const convertedEntries=new Map(Object.keys(document.entries).map((uid,index)=>[uid,converted.entries[index]]))
+ result.entries=result.entries.flatMap((row,index)=>{
+  const uid=String(uids[index]);seen.add(uid)
   if(!Object.hasOwn(document.entries,uid))return []
-  return [isDeepStrictEqual(before.entries[uid],document.entries[uid])?copy(row):copy(convertedEntries.get(uid))]
+  return [isDeepStrictEqual(before.entries[uid],document.entries[uid])?row:convertedEntries.get(uid)]
  })
- for(const [uid,row]of Object.entries(document.entries))if(!seen.has(uid))result.entries.push(copy(convertedEntries.get(uid)))
+ for(const uid of Object.keys(document.entries))if(!seen.has(uid))result.entries.push(convertedEntries.get(uid))
  for(const key of new Set([...Object.keys(before),...Object.keys(document)]))if(!['entries','originalData'].includes(key)&&!isDeepStrictEqual(before[key],document[key])){if(!Object.hasOwn(document,key))delete result[key];else set(result,key,copy(document[key]))}
  return result
 }
@@ -23,7 +28,13 @@ export function privateWorldbookChanges(local,shared){
  function add(kind,key,before,after,status){
   // Embedded cards encode defaults and mapped extensions differently from native API values.
   // Compare their actual saved meaning, without rewriting the private values.
-  const comparable=value=>local.source?.kind==='card'&&kind!=='metadata'&&value!==undefined?exportCharacterBook({entries:{[key]:value}},{replace:true}).entries[0]:value
+  function comparable(value){
+   if(local.source?.kind!=='card'||kind==='metadata'||value===undefined)return value
+   const row=exportCharacterBook({entries:{[key]:value}},{replace:true}).entries[0]
+   // Pinning a legacy string ID does not constitute an unpublished edit.
+   if(row.extensions?.dsh_tavern_uid===Number(key))delete row.extensions.dsh_tavern_uid
+   return row
+  }
   rows.push({id:JSON.stringify([kind,key]),kind,key,status,uid:kind==='metadata'?null:Number(local.aliases?.[key]??key),title:kind==='metadata'?'书属性：'+key:after?.comment||before?.comment||'条目 '+key,before:copy(before),after:copy(after),different:!isDeepStrictEqual(comparable(before),comparable(after))})
  }
  if(local.deleted){for(const [uid,entry]of Object.entries(shared.entries))add('override',uid,entry,undefined,'deleted');return rows}
@@ -38,11 +49,11 @@ export function planPrivateWorldbookPublication(local,shared,selections){
  if(!Array.isArray(selections)||!selections.length||new Set(selections).size!==selections.length||selections.some(id=>!byId.has(id)))throw Error('请选择当前清单中的世界书修改')
  const document=copy(shared),next=copy(local),uidMap=[];delete document.originalData
  const projection=projectPrivateWorldbook({id:'publication-preview',worldbookState:{books:{[worldbookSourceKey(local.source)]:local}}},local.source,{document:shared});if(projection)next.aliases=copy(projection.aliases)
- const used=new Set([...Object.keys(document.entries),...Object.keys(local.entries||{}),...Object.keys(local.additions||{})]);let spare=Math.max(-1,...[...used].map(Number).filter(Number.isSafeInteger))+1
+ const allocate=createWorldBookUidAllocator([...Object.keys(document.entries),...Object.keys(local.entries||{}),...Object.keys(local.additions||{})])
  for(const id of selections){const row=byId.get(id)
   if(row.kind==='metadata'){if(row.after===undefined)delete document[row.key];else set(document,row.key,copy(row.after));continue}
   if(row.kind==='addition'){
-   let uid=row.key;if(Object.hasOwn(document.entries,uid)){while(used.has(String(spare)))spare++;uid=String(spare++);used.add(uid)}
+   const uid=Object.hasOwn(document.entries,row.key)?String(allocate()):row.key
    if(!Number.isSafeInteger(Number(uid)))throw Error('世界书编号已超出安全范围')
    const value={...copy(row.after),uid:Number(uid)};set(document.entries,uid,value)
    next.entries||={};set(next.entries,uid,{value:copy(value)});delete next.additions[row.key];next.aliases||={};set(next.aliases,uid,Number(row.key));uidMap.push({localUid:Number(row.key),publicUid:Number(uid)})
@@ -77,10 +88,11 @@ export function createPrivateWorldbookPublication({chats,worldBooks,store,backup
   if(request.newName!==undefined){
    const name=String(request.newName).trim();if(!name||name.length>100)throw Error('新公共世界书名称需为1–100字')
    const rows=current.rows.filter(row=>request.selections.includes(row.id)),document={name,entries:{}}
+   const allocate=createWorldBookUidAllocator(rows.map(row=>row.key))
    for(const row of rows){
     if(row.kind==='metadata'){if(row.key!=='name'&&row.after!==undefined)set(document,row.key,copy(row.after));continue}
     if(row.after===undefined)continue
-    let uid=Number(row.key);while(Object.hasOwn(document.entries,uid))uid++
+    const uid=Object.hasOwn(document.entries,row.key)?allocate():Number(row.key)
     if(!Number.isSafeInteger(uid))throw Error('世界书编号已超出安全范围')
     set(document.entries,uid,{...copy(row.after),uid})
    }

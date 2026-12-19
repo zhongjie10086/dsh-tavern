@@ -212,7 +212,7 @@ export function createSpAdvanced({ database, chats, generate, store, books, sqlL
         result = { entries: entries.length }
       } else throw new Error('未知高级任务')
       return { state, result }
-    }, {signal:args.signal})
+    }, {signal:args.signal, expectedChatId:args.expectedChatId})
   }
   async function rewrite({ chat, text: source, signal }) {
     const state = databaseState(chat)

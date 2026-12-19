@@ -26,18 +26,58 @@ function installTavernFileBridge(win, call) {
   };
   win.deleteTavernFile = async name => (await request({ kind:'delete', path:filePath(name), ifExists:true })).success;
   win.__dshApplyMainConnection=async(settings,secretId)=>{const prior=(await call('tavernHelperIzumiConnection',{command:{kind:'read'}})).config;return call('tavernHelperIzumiConnection',{command:{kind:'save',config:{...prior,apiUrl:settings.custom_url,model:settings.custom_model,postProcessing:settings.custom_prompt_post_processing||'',includeBody:settings.custom_include_body||'',excludeBody:settings.custom_exclude_body||'',includeHeaders:settings.custom_include_headers||'',secretId}}})};
+  // Fetch is a protocol adapter within this authenticated frame. Keep native
+  // world-info read identities across JSON serialization, scoped to this owner.
+  const reads = new Map();
+  let receiptField;
+  async function worldInfo(path,body) {
+    const st=win.SillyTavern.getContext(), name=body?.name, bound=win.getCharWorldbookNames('current');
+    if (!name || ![bound.primary,...bound.additional,...win.getGlobalWorldbookNames(),win.getChatWorldbookName('current')].includes(name)) throw Error('世界书不在当前角色和聊天的授权范围内');
+    const owner=win.getScriptId();
+    if(path==='/api/worldinfo/get'){
+      const data=await st.loadWorldInfo(name), receipt=win.crypto.randomUUID();
+      receiptField ||= '_dshRead_'+win.crypto.randomUUID();
+      if(reads.size>=16)reads.delete(reads.keys().next().value);
+      reads.set(receipt,{owner,name,data});
+      return {...data,[receiptField]:receipt};
+    }
+    const document=body.data, receipt=document?.[receiptField], prior=reads.get(receipt);
+    if(!prior||prior.owner!==owner||prior.name!==name)throw Error('保存前请重新读取当前世界书');
+    reads.delete(receipt);
+    delete document[receiptField];
+    for (const key of Object.keys(prior.data)) if (!Object.hasOwn(document,key)) delete prior.data[key];
+    Object.defineProperties(prior.data,Object.getOwnPropertyDescriptors(document));
+    await st.saveWorldInfo(name,prior.data);
+    return {ok:true};
+  }
+  const failure = (error,status=400) => new win.Response(JSON.stringify({error:String(error.message)}),{status,headers:{'content-type':'application/json'}});
   win.fetch = async function (input, init = {}) {
     const url = new URL(typeof input === 'string' ? input : input.url || String(input), win.document.baseURI);
     const local = url.origin === new URL(win.document.baseURI).origin;
-    if(local && ['/api/worldinfo/get','/api/worldinfo/edit'].includes(url.pathname) && win.__dshRubyWorldInfo) {
-      try {
-        if (init.method !== 'POST' || typeof init.body !== 'string') throw Error('世界书请求需要 JSON POST');
-        init.signal?.throwIfAborted();
-        return response(await win.__dshRubyWorldInfo(url.pathname,JSON.parse(init.body)));
-      } catch(error) {
-        if (error.name==='AbortError') throw error;
-        return new win.Response(String(error.message),{status:409});
+    if(local && /^\/api\/(?:worldinfo|characters|chats|groups|settings|presets|files|images|secrets|backends\/chat-completions)\//.test(url.pathname)){
+      if(win.Request && input instanceof win.Request){
+        const req=new win.Request(input.clone(),init);
+        req.signal.throwIfAborted();
+        init={...init,method:req.method,signal:req.signal,body:req.headers.get('content-type')?.includes('multipart/form-data')?await req.formData():await req.text()};
       }
+      init.signal?.throwIfAborted();
+      if(url.pathname==='/api/characters/edit'&&win.FormData&&init.body instanceof win.FormData&&win.__dshStSaveCharacter){
+        if(String(init.method).toUpperCase()!=='POST')return failure(Error('角色保存必须使用 POST'),405);
+        try {return response(await win.__dshStSaveCharacter(JSON.parse(init.body.get('json_data')).data,init.body.get('avatar_url')));}
+        catch(error){return failure(error,409);}
+      }
+      if(url.pathname==='/api/characters/get'){
+        const body=JSON.parse(init.body||'{}'), current=win.SillyTavern.getContext().characters[0];
+        if(!current||body.avatar_url&&body.avatar_url!==current.avatar)return failure(Error('只能读取当前角色'),403);
+        return response(current);
+      }
+      if(['/api/worldinfo/get','/api/worldinfo/edit'].includes(url.pathname)){
+        if(String(init.method).toUpperCase()!=='POST'||typeof init.body!=='string')return failure(Error('世界书请求需要 JSON POST'),405);
+        try {return response(await worldInfo(url.pathname,JSON.parse(init.body)));}
+        catch(error){if(error.name==='AbortError')throw error;return failure(error,409);}
+      }
+      if(url.pathname.startsWith('/api/worldinfo/'))return failure(Error('此世界书操作暂不支持'),501);
+      if(['/api/secrets/view','/api/secrets/find'].includes(url.pathname))return failure(Error('脚本不可读取明文凭据'),403);
     }
     if(local&&['/api/search/searxng','/api/search/visit'].includes(url.pathname)&&typeof win.__dshSpWebFetch==='function')return win.__dshSpWebFetch(url.pathname,init);
     if(local&&url.pathname==='/api/backends/chat-completions/generate') {

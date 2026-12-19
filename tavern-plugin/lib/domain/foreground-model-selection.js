@@ -20,14 +20,9 @@ export function createSettingsOperationQueue() {
 }
 
 /** Read native intent without resuming an Agent or changing its selection. */
-export async function readForegroundModelSelection({ sessionId, session, persistence, sessions, projections, fallback = () => null }) {
-  let handle
+export async function readForegroundModelSelection({ sessionId, readSession, projections, fallback = () => null }) {
   try {
-    if (!session && sessionId && persistence) {
-      handle = await persistence.open(sessionId, 'read')
-      const snapshot = await handle.read(0)
-      session = sessions.prepare(sessionId, { seed: snapshot.events, meta: structuredClone(handle.header), eventState: snapshot.eventState })
-    }
+    const session = sessionId && (await readSession(sessionId))?.session
     if (session) {
       const state = projections.stateOf(session, 'modelSelection')
       return normalizeBackgroundModel(state?.pending) || normalizeBackgroundModel(session.requestHeader?.()?.config) || normalizeBackgroundModel(state?.lastUsed) || normalizeBackgroundModel(fallback())
@@ -36,7 +31,7 @@ export async function readForegroundModelSelection({ sessionId, session, persist
   } catch (error) {
     if (error.name === 'SessionPersistenceNotFoundError') return normalizeBackgroundModel(fallback())
     throw error
-  } finally { await handle?.close() }
+  }
 }
 
 /** Install global story choices before the host captures its assembly model. */

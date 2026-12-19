@@ -148,11 +148,27 @@ export function inspectCardExtensions(value) {
   const extensions = object(data.extensions) ? data.extensions : {}
   const regexScripts = regexScriptsOf(extensions)
   const helperScripts = helperScriptsOf(extensions)
+  const originalHelpers=helperScripts.length
   const mvuResources = mvuResourcesOf(data, extensions, regexScripts, helperScripts)
+  const declared=extensions['xiaobaix-tasks']
+  const tasks=Array.isArray(declared)?declared:declared?.tasks
+  if(declared?.enabled!==false && Array.isArray(tasks)){
+    const active=tasks.filter(task=>object(task)&&task.enabled!==false&&task.disabled!==true&&typeof task.commands==='string'&&task.commands.trim())
+    if(active.length){
+      // Include the executable task definitions in the ordinary script digest,
+      // snapshot, binding switches and permission policy, including task-only cards.
+      let id='__dsh_xiaobaix_tasks__'
+      while(helperScripts.some(script=>script.id===id))id+='_'
+      const content='globalThis.__dshInstallXbTasks(JSON.parse('+JSON.stringify(JSON.stringify(active))+'));'
+      const buttons=active.filter(task=>task.buttonActivated&&task.name).map(task=>({name:String(task.name),visible:true}))
+      helperScripts.push({id,name:'小白X 角色任务',ref:'extension:xiaobaix-tasks',type:'script',enabled:true,content,
+        info:'随角色卡运行的循环任务',data:{},dataText:'',buttons,buttonCount:buttons.length,exportWith:null,chars:content.length})
+    }
+  }
   const otherExtensions = otherExtensionsOf(extensions)
   const tavernHelper = object(extensions.tavern_helper) ? extensions.tavern_helper : {}
   return {
-    extensionCount: regexScripts.length + helperScripts.length + otherExtensions.length + mvuResources.filter(function (item) { return item.kind === 'extension' }).length,
+    extensionCount: regexScripts.length + originalHelpers + otherExtensions.length + mvuResources.filter(function (item) { return item.kind === 'extension' }).length,
     regexScripts,
     helperScripts,
     mvuResources,

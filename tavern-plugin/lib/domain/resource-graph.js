@@ -12,7 +12,8 @@ export function createResourceGraph(options = {}) {
   const fault = typeof options.fault === 'function' ? options.fault : async function () {}
   let tail = Promise.resolve()
   for (const method of ['rename', 'remove']) if (!resources || typeof resources[method] !== 'function') throw new Error('Resource Graph 缺少 resources.' + method)
-  for (const method of ['readIndex', 'writeIndex', 'readChat', 'writeChat']) if (!chats || typeof chats[method] !== 'function') throw new Error('Resource Graph 缺少 chats.' + method)
+  for (const method of ['readIndex', 'readChat', 'writeChat']) if (!chats || typeof chats[method] !== 'function') throw new Error('Resource Graph 缺少 chats.' + method)
+  if (!chats.updateIndex && !chats.writeIndex) throw Error('Resource Graph 缺少索引写入接口')
   for (const method of ['read', 'write', 'remove']) if (!operations || typeof operations[method] !== 'function') throw new Error('Resource Graph 缺少 operations.' + method)
 
   async function checkpoint(operation, stage) {
@@ -33,13 +34,13 @@ export function createResourceGraph(options = {}) {
     const replacements = new Map([[renamed.oldPath, renamed.path]])
     if (renamed.scriptOldPath && renamed.scriptPath) replacements.set(renamed.scriptOldPath, renamed.scriptPath)
     const index = await chats.readIndex()
+    const projected = new Map()
     for (const row of index.chats || []) {
       const chat = await chats.readChat(row.id)
       if (chat === undefined) continue
       let changed = false
       if (replacements.has(chat.cardPath)) {
         chat.cardPath = replacements.get(chat.cardPath)
-        row.cardPath = chat.cardPath
         changed = true
       }
       if (kind === 'preset') {
@@ -64,8 +65,19 @@ export function createResourceGraph(options = {}) {
         if (JSON.stringify(nextMounted) !== JSON.stringify(chat.workspace.mountedResources || [])) { chat.workspace.mountedResources = nextMounted; changed = true }
       }
       if (changed) await chats.writeChat(chat)
+      if (replacements.get(row.cardPath) === chat.cardPath && replacements.has(row.cardPath)) projected.set(row.id, chat.cardPath)
     }
-    await chats.writeIndex(index)
+    function projectIndex(current) {
+      if (!current?.chats) return
+      const rows = current.chats.map(row => projected.has(row.id) && replacements.get(row.cardPath) === projected.get(row.id)
+        ? {...row,cardPath:projected.get(row.id)} : row)
+      if (rows.some((row,index) => row !== current.chats[index])) return {...current,chats:rows}
+    }
+    if (chats.updateIndex) await chats.updateIndex(projectIndex)
+    else {
+      const next = projectIndex(await chats.readIndex())
+      if (next) await chats.writeIndex(next)
+    }
     await options.projectReferences?.(operation)
     await checkpoint(operation, 'projected')
     await operations.remove()

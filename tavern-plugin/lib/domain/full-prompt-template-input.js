@@ -49,7 +49,7 @@ export function templateInputView(source) {
   const text=String(pending?.text ?? operation.userText)
   // A prepared reply already contains the admitted input as a real Chat floor.
   if(source.messages.length>floor && source.messages[floor]?.role==='user')return {chat:source,input:null}
-  const chat=mutableJsonDraft(immutableJsonSnapshot(source)),variables=clone(pending?.variables||[lastTavernHelperVariables(chat.messages)||{}])
+  const chat=mutableJsonDraft(immutableJsonSnapshot(source)),variables=clone(pending?.variables||[lastTavernHelperVariables(chat.messages, chat.variables)||{}])
   chat.messages.push({role:'user',turn:operation.turn,text,sourceText:text,swipes:[text],swipeId:0,variables,...pending?.tavernPluginData?{tavernPluginData:clone(pending.tavernPluginData)}:{}})
   return {chat,input:{operationId:operation.id,floor,sourceText:text,turn:operation.turn,branchId:source.timeline?.branchId,lifecycleRevision:Number(source.tavernHelperLifecycleRevision)||0,scopeBaseline:scopes(source),scopeAbsent:scopeFields.filter(key=>!Object.hasOwn(source,key))}}
 }

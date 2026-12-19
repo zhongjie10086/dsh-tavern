@@ -60,6 +60,9 @@ export function replaceLastRound(input = {}) {
     swipeId: 0,
     swipes: [source]
   })
+  for (const key of ['mvu', 'mvuBaseline', 'playChecks', 'regenerationDiscarded', 'placeholder']) {
+    if (!Object.hasOwn(regeneratedAssistant, key)) delete replacement[key]
+  }
   delete replacement.polishScene
   delete replacement.prosePolish
   delete replacement.checkRuleReceipt

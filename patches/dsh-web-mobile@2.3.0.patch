@@ -1,6 +1,15 @@
 diff --git a/lib/client.js b/lib/client.js
 --- a/lib/client.js
 +++ b/lib/client.js
+@@ -1189,7 +1189,7 @@
+             frame.setAttribute('data-aionui-explorer-open', '');
+         }
+     };
+-    return ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("button", { type: "button", "data-mobile-nav": "toggle", "aria-label": t('open'), title: t('open'), onClick: () => toggleSidebar(), children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconPanelLeftOutline16, { size: 16 }) }), (0, jsx_runtime_1.jsx)("button", { type: "button", "data-mobile-nav": "files", "aria-label": t('files'), title: t('files'), onClick: toggleExplorer, children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconFolderOpenOutline16, { size: 16 }) })] }));
++    return ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("button", { type: "button", "data-mobile-nav": "toggle", "aria-label": t('open'), title: t('open'), onClick: () => toggleSidebar(), children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconPanelLeftOutlineRegular, { size: 16 }) }), (0, jsx_runtime_1.jsx)("button", { type: "button", "data-mobile-nav": "files", "aria-label": t('files'), title: t('files'), onClick: toggleExplorer, children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconFolderOpenOutlineRegular, { size: 16 }) })] }));
+ }
+ };
+ __modules["components/MobileDrawerFooter.js"] = function (require, module, exports) {
 @@ -1210,7 +1210,7 @@
   * Hidden entirely on wide screens (CSS media query).
   */
@@ -10,9 +19,29 @@ diff --git a/lib/client.js b/lib/client.js
      const openExplorer = () => {
          // Yield the preview sheet first (compat.css gives preview precedence
          // over explorer), then open the explorer and close the drawer.
+@@ -1218,10 +1218,10 @@
+         (0, phone_chrome_ts_1.getFrame)()?.setAttribute('data-aionui-explorer-open', '');
+         toggleSidebar();
+     };
+-    return ((0, jsx_runtime_1.jsxs)("div", { "data-mobile-nav": "drawer-actions", children: [(0, jsx_runtime_1.jsxs)("button", { type: "button", "data-mobile-nav": "explorer", "aria-label": t('files'), title: t('files'), onClick: openExplorer, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconPanelLeftOutline16, { size: 14 }), (0, jsx_runtime_1.jsx)("span", { children: t('files') })] }), (0, jsx_runtime_1.jsxs)("button", { type: "button", "data-mobile-nav": "session-log", "aria-label": t('sessionLog'), title: t('sessionLog'), disabled: sessionId === undefined, onClick: () => {
++    return ((0, jsx_runtime_1.jsxs)("div", { "data-mobile-nav": "drawer-actions", children: [(0, jsx_runtime_1.jsxs)("button", { type: "button", "data-mobile-nav": "explorer", "aria-label": t('files'), title: t('files'), onClick: openExplorer, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconPanelLeftOutlineRegular, { size: 14 }), (0, jsx_runtime_1.jsx)("span", { children: t('files') })] }), (0, jsx_runtime_1.jsxs)("button", { type: "button", "data-mobile-nav": "session-log", "aria-label": t('sessionLog'), title: t('sessionLog'), disabled: sessionId === undefined, onClick: () => {
+                     if (sessionId !== undefined)
+                         downloadSessionLog(sessionId);
+-                }, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconDownloadOutline16, { size: 14 }), (0, jsx_runtime_1.jsx)("span", { children: t('sessionLog') })] })] }));
++                }, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconDownloadOutlineRegular, { size: 14 }), (0, jsx_runtime_1.jsx)("span", { children: t('sessionLog') })] })] }));
+ }
+ };
+ __modules["styles/base.css.js"] = function (require, module, exports) {
 diff --git a/src/client/components/MobileDrawerFooter.tsx b/src/client/components/MobileDrawerFooter.tsx
 --- a/src/client/components/MobileDrawerFooter.tsx
 +++ b/src/client/components/MobileDrawerFooter.tsx
+@@ -1,5 +1,5 @@
+ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+-import { IconDownloadOutline16, IconPanelLeftOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
++import { IconDownloadOutlineRegular, IconPanelLeftOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+ import { NS } from '../i18n/locales.ts'
+ import { getFrame } from '../effects/phone-chrome.ts'
+ 
 @@ -22,7 +22,7 @@
   * Hidden entirely on wide screens (CSS media query).
   */
@@ -22,6 +51,52 @@ diff --git a/src/client/components/MobileDrawerFooter.tsx b/src/client/component
    const openExplorer = (): void => {
      // Yield the preview sheet first (compat.css gives preview precedence
      // over explorer), then open the explorer and close the drawer.
+@@ -39,7 +39,7 @@
+         title={t('files')}
+         onClick={openExplorer}
+       >
+-        <IconPanelLeftOutline16 size={14} />
++        <IconPanelLeftOutlineRegular size={14} />
+         <span>{t('files')}</span>
+       </button>
+       <button
+@@ -52,7 +52,7 @@
+           if (sessionId !== undefined) downloadSessionLog(sessionId)
+         }}
+       >
+-        <IconDownloadOutline16 size={14} />
++        <IconDownloadOutlineRegular size={14} />
+         <span>{t('sessionLog')}</span>
+       </button>
+     </div>
+diff --git a/src/client/components/MobileNavToggle.tsx b/src/client/components/MobileNavToggle.tsx
+--- a/src/client/components/MobileNavToggle.tsx
++++ b/src/client/components/MobileNavToggle.tsx
+@@ -1,5 +1,5 @@
+ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+-import { IconFolderOpenOutline16, IconPanelLeftOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
++import { IconFolderOpenOutlineRegular, IconPanelLeftOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+ import { NS } from '../i18n/locales.ts'
+ import { getFrame } from '../effects/phone-chrome.ts'
+ 
+@@ -41,7 +41,7 @@
+         title={t('open')}
+         onClick={() => toggleSidebar()}
+       >
+-        <IconPanelLeftOutline16 size={16} />
++        <IconPanelLeftOutlineRegular size={16} />
+       </button>
+       <button
+         type="button"
+@@ -50,7 +50,7 @@
+         title={t('files')}
+         onClick={toggleExplorer}
+       >
+-        <IconFolderOpenOutline16 size={16} />
++        <IconFolderOpenOutlineRegular size={16} />
+       </button>
+     </>
+   )
 diff --git a/package.json b/package.json
 --- a/package.json
 +++ b/package.json
@@ -38,15 +113,15 @@ diff --git a/package.json b/package.json
 -    "@deepseek-ai/dsh-client-ui-sidebar": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0",
 -    "@deepseek-ai/dsh-client-ui-slots": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0",
 -    "@deepseek-ai/dsh-session-log-export": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0",
-+    "@deepseek-ai/dsh-client-locale": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.2.2-rc.5",
-+    "@deepseek-ai/dsh-client-runtime": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.2.2-rc.5",
-+    "@deepseek-ai/dsh-client-ui-conversation": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.2.2-rc.5",
-+    "@deepseek-ai/dsh-client-ui-layout": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.2.2-rc.5",
-+    "@deepseek-ai/dsh-client-ui-primitives": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.2.2-rc.5",
-+    "@deepseek-ai/dsh-client-ui-settings": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.2.2-rc.5",
-+    "@deepseek-ai/dsh-client-ui-sidebar": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.2.2-rc.5",
-+    "@deepseek-ai/dsh-client-ui-slots": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.2.2-rc.5",
-+    "@deepseek-ai/dsh-session-log-export": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.2.2-rc.5",
++    "@deepseek-ai/dsh-client-locale": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.3.0-rc.4",
++    "@deepseek-ai/dsh-client-runtime": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.3.0-rc.4",
++    "@deepseek-ai/dsh-client-ui-conversation": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.3.0-rc.4",
++    "@deepseek-ai/dsh-client-ui-layout": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.3.0-rc.4",
++    "@deepseek-ai/dsh-client-ui-primitives": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.3.0-rc.4",
++    "@deepseek-ai/dsh-client-ui-settings": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.3.0-rc.4",
++    "@deepseek-ai/dsh-client-ui-sidebar": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.3.0-rc.4",
++    "@deepseek-ai/dsh-client-ui-slots": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || >=0.1.2-a <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.3.0-rc.4",
++    "@deepseek-ai/dsh-session-log-export": "^0.1.0-rc.6 || >=0.1.1-rc.0 <0.2.0 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.4 || 0.3.0-rc.4",
      "react": "^18.2.0"
    },
    "devDependencies": {

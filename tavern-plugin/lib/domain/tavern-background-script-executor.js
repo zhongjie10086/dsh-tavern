@@ -2,6 +2,7 @@ import {isMvuSettlementWork} from './tavern-script-dispatch.js'
 import {prepareMvuStartupView} from './mvu-companion-plan.js'
 import {randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
+import {isFrozenJson} from './readonly-json.js'
 import {spAuthorityStamp} from './sp-authority.js'
 import {createBackgroundContext,launchBackgroundBrowser,installBackgroundNetworkBoundary,backgroundFrameSources,createBackgroundBrowserOwner} from './background-browser.js'
 import {readFile} from 'node:fs/promises'
@@ -18,6 +19,7 @@ const methods=new Set(['tavernSpWebRequest','setTavernMvuActivity','tavernHelper
 function assertOwnedSpView(view,scope){
  const scripts=view?.tavernHelperScripts
  if(!view?.tavernSpOwned||view.chatId!==scope.chatId||view.tavernHelper?.chatId!==scope.chatId||
+    view.tavernHelper.branchId!==undefined&&view.tavernHelper.branchId!==scope.branchId||
     view.tavernHelper.lifecycleRevision!==scope.lifecycleRevision||view.extensions?.installed?.digest!==scope.packageDigest||
     scripts?.length!==1||scripts[0].id!==scope.scriptId||scripts[0].scope!=='extension'||scripts[0].sourceDigest!==scope.sourceDigest)
   throw Object.assign(new Error('SP 原包或剧情身份已变化，等待新实例'),{code:'SP_OWNER_SCOPE_CHANGED'})
@@ -27,6 +29,24 @@ export function projectOwnedSpBackgroundView(view){
  const scripts=(view.tavernHelperScripts||[]).filter(script=>script.id==='extension-sp-database')
  if(scripts.length!==1)throw new Error('SP 专用后台需要唯一原SP脚本')
  return {...view,tavernHelperScripts:scripts,tavernMvuRuntime:null,tavernSpOwnedRealm:true}
+}
+// One baseline per authenticated, branch-bound page. Only immutable projected
+// rows qualify, and only after the ordinary getSession and scope checks. A lost
+// response leaves the receiver's sequence behind and forces a complete view.
+function ownedHistorySender(initial) {
+ let previous=initial.tavernHelper.messages, sequence=0
+ return (view,known)=>{
+  const messages=view.tavernHelper.messages
+  if(!Number.isSafeInteger(known)||known<0||!Array.isArray(messages)||!isFrozenJson(messages))return {view}
+  const base=previous,baseSequence=sequence
+  previous=messages;sequence++
+  if(known!==baseSequence||!Array.isArray(base)||!isFrozenJson(base))return {view,historySequence:sequence}
+  const replace=[]
+  if(messages!==base)for(let i=0;i<messages.length;i++)if(messages[i]!==base[i])replace.push([i,messages[i]])
+  if(replace.length===messages.length)return {view,historySequence:sequence}
+  const {messages:omitted,...helper}=view.tavernHelper
+  return {view:{...view,tavernHelper:helper},historySequence:sequence,historyPatch:{baseSequence,length:messages.length,replace}}
+ }
 }
 /** Start the same script/lease implementation only when no visible executor owns the game. */
 for(const method of ['getSpDatabase','beginTavernSpAuthority','chooseTavernSpAuthority','publishTavernSpAuthorityCache','prepareTavernOriginalDatabaseMutation'])methods.add(method)
@@ -365,6 +385,7 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
      // the dead page until its deadline would falsely retain unsaved capacity.
      void Promise.resolve(instance.hasOriginal?discardRetained(instance,'后台脚本页面已崩溃，未保存的 SP 实例已放弃'):disposeOne(instance)).catch(()=>{})
     })
+    const transferHistory=ownedMode?ownedHistorySender(initial):null
     await page.exposeBinding('__dshHelperRpc',async({frame},method,args={})=>{
      if(frame!==page.mainFrame())throw new Error('脚本子页面不能直接调用宿主桥接')
      if(instance.closed)throw new Error('脚本执行器已结束');if(!allowedMethods.has(method)&&pageOnlyMethods.has(method))throw new Error('后台实例不提供「'+method+'」：它只能在打开的游戏页面里使用');if(!allowedMethods.has(method)||args.sessionId!==sessionId)throw new Error('脚本后台操作超出当前游戏范围')
@@ -382,6 +403,8 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
      }
      if(ownedMode&&method==='registerTavernSpOwnedTask')admitOriginalWork(sessionId)
      const registrationOrigin=ownedMode&&method==='registerTavernSpOwnedTask'?dispatch.executingEvent?.(sessionId,instance.runtimeId,args.apiCallOrigin?.eventId):null;
+     const known=ownedMode&&method==='getSession'?args.ownedHistorySequence:undefined
+     if(known!==undefined){args={...args};delete args.ownedHistorySequence}
      let result
      try{result=await rpc(method,args)}catch(error){if(method==='pollTavernHelperGeneration'){instance.generations.delete(args.id);if(!instance.busy)armIdle(instance)}throw error}
      if(ownedMode&&['claimTavernScriptWork','heartbeatTavernScriptRuntime'].includes(method)&&result?.active===true)instance.ownedLeaseRegistered=true;
@@ -392,7 +415,7 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
       const ownedView=projectOwnedSpBackgroundView(result?.view)
       assertOwnedSpView(ownedView,instance.ownedScope)
       await assertOwnedRealmScope(sessionId,instance)
-      result={...result,view:ownedView}
+      result={...result,...transferHistory(ownedView,known)}
      }else if(method==='getSession'&&result?.view)result={...result,view:projectView(result.view)}
      if(method==='getSession'&&(['official','card'].includes(result?.view?.tavernMvuRuntime?.owner)||result?.view?.tavernHelperScripts?.some(script=>['official-mvu','card-mvu'].includes(script.system)))){
       if(!instance.hasMvu&&retainedInstances().length>=maxRetained)throw retainedCapacityError();
@@ -428,11 +451,38 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
      const ui=window.__dshHelper,id=crypto.randomUUID?.bind(crypto)||(()=>Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));Object.defineProperty(crypto,'randomUUID',{value:()=> 'background:'+id(),configurable:true})
      // Match the existing foreground HTTP JSON wire contract before Playwright can preserve undefined.
      const invoke=(method,args,_sessionId)=>window.__dshHelperRpc(method,ownedMode?JSON.parse(JSON.stringify({...args,sessionId})):{...args,sessionId})
+     // The execution module projects its own writable frame context. Its
+     // authoritative input stays private, including the prefetched old floors.
+     const pinned=new WeakSet()
+     const pinHistory=value=>{
+      if(!value||typeof value!=='object'||pinned.has(value))return value
+      pinned.add(value)
+      Object.freeze(value)
+      for(const child of Object.values(value))pinHistory(child)
+      return value
+     }
+     let historySequence=0,history=ownedMode?pinHistory(initial.tavernHelper.messages):null
+     const refreshView=async()=>{
+      const result=await invoke('getSession',ownedMode?{ownedHistorySequence:historySequence}:{})
+      const {view,historyPatch:patch}=result
+      if(ownedMode&&result.historySequence!==undefined){
+       if(patch){
+        if(patch.baseSequence!==historySequence||!Array.isArray(history))throw Error('SP 历史同步基线已变化')
+        if(patch.replace.length||patch.length!==history.length){
+         history=history.slice(0,patch.length)
+         for(const [index,row] of patch.replace)history[index]=row
+        }
+        view.tavernHelper.messages=pinHistory(history)
+       }else history=pinHistory(view.tavernHelper.messages)
+       historySequence=result.historySequence
+      }
+      return result
+     }
      let syncing=null,refreshRequested=false
-     const update=expectedContextRevision=>{if(typeof expectedContextRevision==='string'&&expectedContextRevision&&!refreshRequested&&!syncing&&engine.ownedState?.()?.contextRevision===expectedContextRevision)return Promise.resolve();refreshRequested=true;return syncing ||= (async()=>{do{refreshRequested=false;const {view}=await invoke('getSession',{});engine.sync(sessionId,view);}while(refreshRequested)})().finally(()=>{syncing=null})}
+     const update=expectedContextRevision=>{if(typeof expectedContextRevision==='string'&&expectedContextRevision&&!refreshRequested&&!syncing&&engine.ownedState?.()?.contextRevision===expectedContextRevision)return Promise.resolve();refreshRequested=true;return syncing ||= (async()=>{do{refreshRequested=false;const {view}=await refreshView();engine.sync(sessionId,view);}while(refreshRequested)})().finally(()=>{syncing=null})}
      const listeners=new Map()
      window.__dshBackgroundSignal=signal=>{for(const receive of [...(listeners.get(signal.kind)||[])])receive(signal)}
-     const engine=window.__dshBackgroundEngine=ui.createTavernScriptExecutionModule({window,background:true,ownedSp:ownedMode,rpc:invoke,invalidate:()=>{void update().catch(console.error)},signals:{subscribe(_id,kind,receive){let set=listeners.get(kind);if(!set){set=new Set();listeners.set(kind,set)}set.add(receive);return()=>{set.delete(receive);if(!set.size)listeners.delete(kind)}}},heartbeatIntervalMs:1000})
+     const engine=window.__dshBackgroundEngine=ui.createTavernScriptExecutionModule({window,background:true,ownedSp:ownedMode,isOwnedHistory:value=>ownedMode&&value===history,rpc:invoke,invalidate:()=>{void update().catch(console.error)},signals:{subscribe(_id,kind,receive){let set=listeners.get(kind);if(!set){set=new Set();listeners.set(kind,set)}set.add(receive);return()=>{set.delete(receive);if(!set.size)listeners.delete(kind)}}},heartbeatIntervalMs:1000})
      engine.sync(sessionId,initial);window.__dshBackgroundRefresh=update
     },{sessionId,initial,ownedMode})
     instance.unsubscribe=dispatch.subscribeWork?.(sessionId,signal=>{if(!instance.closed)void page.evaluate(signal=>window.__dshBackgroundSignal?.(signal),signal).catch(error=>{if(!instance.closed){instance.errors.push(error.message);if(instance.errors.length>30)instance.errors.shift()}})})

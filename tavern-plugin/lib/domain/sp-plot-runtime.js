@@ -1,3 +1,4 @@
+import { isMessageHidden } from './message-visibility.js'
 import { defaultPlotPreset, normalizePlotPreset } from './sp-plot-config.js'
 import { filterContext, normalizeContextRules, lastBoundary } from './sp-context-rules.js'
 const text = value => String(value ?? '')
@@ -53,7 +54,7 @@ export function renderPlotTemplate(template, variables, previous = {}) {
 }
 export async function executeSpPlot({ chat, state, card, userText, worldBookContext = '', memory = '', generate, signal, progress = () => {} }) {
   const preset = normalizePlotPreset(state.settings.plotPreset || defaultPlotPreset())
-  const context = (chat.messages || []).filter(m => m.role === 'assistant' && !m._qrf_from_planning).slice(-preset.contextTurnCount)
+  const context = (chat.messages || []).filter(m => m.role === 'assistant' && !isMessageHidden(m) && !m._qrf_from_planning).slice(-preset.contextTurnCount)
     .map(m => filterContext(m.projectionText || m.sourceText || m.text, { extractRules: preset.contextExtractRules, excludeRules: preset.contextExcludeRules })).join('\n\n')
   const tables = tableText(state.data, state.settings)
   const variables = { context, userInput: userText, tables, memories: memory, previousPlot: state.plot?.text || '', character: card?.description || '', worldbook: worldBookContext,

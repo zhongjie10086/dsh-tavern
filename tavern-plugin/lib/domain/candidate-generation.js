@@ -1,3 +1,4 @@
+import { isMessageHidden } from './message-visibility.js'
 import { projectAgentContent, projectAgentMessageText } from './runtime-content-projection.js'
 import { createBackgroundTaskCoordinator } from './background-task-coordinator.js'
 import { CHARACTER_DESIGN_READ_TOOL, CHARACTER_DESIGN_SAVE_TOOL } from './character-design-document.js'
@@ -87,23 +88,22 @@ function validatedChoices(source, scriptMode, logger) {
   return actions.slice(0, 4).concat(scenes.slice(0, 1))
 }
 
-function buildMessages(chat, card, selection, now, limit = 6) {
-  const source = (chat.messages || []).filter(function (message) {
-    return message !== null && typeof message === 'object' && message.role === 'assistant'
-  }).map(function (message) {
-    return { message, text: messageText(message, card, chat) }
-  }).filter(function (item) { return item.text !== '' }).slice(-Math.max(1, Number(limit) || 6))
-  const messages = []
-  for (let index = 0; index < source.length; index++) {
-    const item = source[index]
-    messages.push({
-      id: 'm' + index + '-' + now().toString(36),
-      role: 'assistant',
-      content: [{ type: 'text', text: item.text }],
-      source: { kind: 'model', provider: selection.provider, model: selection.model }
-    })
+function buildMessages(chat, card, selection, now, limit) {
+  // Each message projects against its own copy of the current macro state.
+  // A blank projection does not count toward the requested context.
+  const source = chat.messages || [], recent = []
+  for (let index = source.length - 1; index >= 0 && recent.length < limit; index--) {
+    const message = source[index]
+    if (message?.role !== 'assistant' || isMessageHidden(message)) continue
+    const text = messageText(message, card, chat)
+    if (text !== '') recent.push(text)
   }
-  return messages
+  return recent.reverse().map((text, index) => ({
+    id: 'm' + index + '-' + now().toString(36),
+    role: 'assistant',
+    content: [{ type: 'text', text }],
+    source: { kind: 'model', provider: selection.provider, model: selection.model }
+  }))
 }
 
 export const CANDIDATE_SUBMIT_TOOL_NAME = 'candidate_submit_choices'
@@ -239,8 +239,13 @@ export function createCandidateGenerator(options) {
         if (logger && typeof logger.warn === 'function') logger.warn(`dsh-tavern: 候选任务阶段 ${stage} 发布失败，将继续执行并由持久状态恢复：${str(error && error.message || error)}`)
       }
     }
-    let chat = await store.chatForSession(input.sessionId)
-    if (chat === undefined || chat === null) throw new Error('当前会话没有绑定人物卡')
+    async function resolveChat(expectedId) {
+      const current = await store.chatForSession(input.sessionId)
+      if (!current) throw new Error('当前会话没有绑定人物卡')
+      if (expectedId && current.id !== expectedId) throw new Error('聊天已切换，本次候选已作废')
+      return current
+    }
+    let chat = await resolveChat(input.chatId)
     const mode = chat.mode || 'story'
     if (mode === 'card') throw new Error('卡片模式不生成剧情候选项')
     const requestId = str(input.requestId).trim().slice(0, 160)
@@ -265,8 +270,7 @@ export function createCandidateGenerator(options) {
       if (duplicate !== null) return duplicate
     }
     await waitUntilSettled(chat)
-    chat = await store.readChat(chat.id)
-    if (chat === undefined) throw new Error('聊天不存在')
+    chat = await resolveChat(chat.id)
     const cardPath = str(chat.cardPath || chat.cardId)
     const card = await store.readCard(cardPath)
     if (card === undefined) throw new Error('人物卡不存在: ' + cardPath)
@@ -358,6 +362,9 @@ export function createCandidateGenerator(options) {
       let run
       try {
         await reportStage('generating')
+        if (store.linkedId) {
+          if (await store.linkedId(input.sessionId) !== chat.id) throw new Error('聊天已切换，本次候选已作废')
+        } else if (input.chatId) await resolveChat(input.chatId)
         run = await model.runCandidate(Object.assign({}, callOptions, {
           tools: [...(scriptMode ? [SCRIPT_READ_TOOL, SCRIPT_POINT_TOOL] : []), ...(designEnabled ? [CHARACTER_DESIGN_READ_TOOL, CHARACTER_DESIGN_SAVE_TOOL] : []), CANDIDATE_SUBMIT_TOOL],
           onToolCall,
@@ -445,7 +452,7 @@ export function createCandidateGenerator(options) {
   }
 
   async function find(input) {
-    const chat = await store.chatForSession(input.sessionId)
+    const chat = await (store.chatForSessionReadonly ? store.chatForSessionReadonly(input.sessionId) : store.chatForSession(input.sessionId))
     if (chat === undefined || chat.candidates === null || typeof chat.candidates !== 'object' || str(chat.candidates.messageId) !== str(input.messageId)) return null
     const limit = (chat.mode || 'story') === 'script' ? 1 : 5
     const choices = Array.isArray(chat.candidates.choices) ? chat.candidates.choices.map(function (item) {
@@ -458,7 +465,7 @@ export function createCandidateGenerator(options) {
       messageId: str(chat.candidates.messageId), choices, generatedAt: Number(chat.candidates.generatedAt) || 0,
       requestId: str(chat.candidates.requestId), operationId: str(chat.candidates.operationId),
       traceSessionId, traceSessionIds, traceMode: chat.candidates.traceMode === 'continuable' ? 'continuable' : 'one-shot',
-      basedOn: chat.candidates.basedOn || null
+      basedOn: structuredClone(chat.candidates.basedOn || null)
     }
   }
 

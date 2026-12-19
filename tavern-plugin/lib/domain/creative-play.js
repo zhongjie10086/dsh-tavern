@@ -1,7 +1,10 @@
+import { isMessageHidden } from './message-visibility.js'
 import {createHash,randomUUID} from 'node:crypto'
 import {CHARACTER_DESIGN_SAVE_TOOL,CHARACTER_DESIGN_PRESENTATION_FIELDS,createCharacterDesignDocumentSession} from './character-design-document.js'
 import {readLedger,applyLedgerDelta,LEDGER_SUBMIT_TOOL} from './story-ledger.js'
-import {lastBody,parseChecks,rollChecks} from './play-checks.js'
+import {characterDesignRemovalStamp} from './manual-character-design.js'
+import {normalizeGuideText} from './guide-content.js'
+import {lastBody,parseChecks,rollChecks,pendingDirectorGuides} from './play-checks.js'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const checkedText = (value,max=2000) => {
@@ -11,7 +14,7 @@ const checkedText = (value,max=2000) => {
 const director = chat => chat.playTools || {}
 const horizon = {short:'短线：下一幕的行动和直接反馈',medium:'中线：未来三至五轮的目标、阻力和转折',long:'长线：跨场景的冲突、阶段目标和可能的结局'}
 function recentStory(chat) {
-  return (chat.messages || []).filter(message=>message.role==='user' || message.role==='assistant').slice(-8)
+  return (chat.messages || []).filter(message=>!isMessageHidden(message) && (message.role==='user' || message.role==='assistant')).slice(-8)
     .map(message=>({role:message.role,text:String(message.displayText || message.text || '').slice(-4500)}))
 }
 export function playStamp(chat,kind) {
@@ -39,12 +42,16 @@ export function recordPlayMilestones(chat,now=Date.now()) {
     chat.playMilestones[threshold] ??= {turn:lastBody(chat)?.turn,at:now}
   }
 }
+function queueStamp(chat,queue) {
+  return digest([chat.id,chat.timeline?.branchId,lastBody(chat)?.turn,queue])
+}
 export function playToolsView(chat,activeReviewId) {
   const rounds = roundCount(chat)
   const body = lastBody(chat)
   const review=body?.directorReview
   const shownReview=review?.status==='running' && review.id!==activeReviewId ? {error:'上次自动复盘已中断，可手动复盘。'} : review
-  return {...director(chat),settingsStamp:digest(director(chat)),anchor:body?.turn || 0,rounds, milestones,designFields:CHARACTER_DESIGN_PRESENTATION_FIELDS,earned:chat.playMilestones || {},pending:chat.pendingPlayChecks?.anchor===(body?.turn||0)?chat.pendingPlayChecks.rows:null,
+  const guideQueue = pendingDirectorGuides(chat)
+  return {...director(chat),guideQueue,queueStamp:queueStamp(chat,guideQueue),lastGuide:body?.directorGuide?.text,settingsStamp:digest(director(chat)),anchor:body?.turn || 0,rounds, milestones,designFields:CHARACTER_DESIGN_PRESENTATION_FIELDS,earned:chat.playMilestones || {},pending:chat.pendingPlayChecks?.anchor===(body?.turn||0)?chat.pendingPlayChecks.rows:null,
     route:chat.routeOpening?.turn===body?.turn?chat.routeOpening:null,lastChecks:body?.playChecks,receipt:body?.checkRuleReceipt,review:shownReview}
 }
 function projectRows(kind,value) {
@@ -128,6 +135,7 @@ export function createCreativePlay({read,update,assertIdle,generate,timeline,wri
       if(!director(chat).outline?.trim()||director(chat).paused)throw Error('请保存本局导演总纲并恢复导演')
       proposal=await review(chat)
     }else if(kind==='polish'){
+      if(isMessageHidden(lastBody(chat)))throw Error('请先恢复该楼层，再请求模型精修')
       const texts=args.texts
       if(!Array.isArray(texts)||texts.some(t=>typeof t!=='string')||texts.join('').length>100000)throw Error('正文文本无效或过长')
       const result=await model(chat,'按要求逐项精修正文，保留人物、事件和段落。每项用 before 精确引用原句且仅出现一次，after 给出替换文字，reason 解释改动。改动不可重叠，保留图片、模板和代码。返回 {edits:[{before,after,reason}]}，无需修改时给空数组',{正文段落:texts,精修要求:guidance})
@@ -162,7 +170,17 @@ export function createCreativePlay({read,update,assertIdle,generate,timeline,wri
       }
       idle(chat)
       const config={...director(chat)}
-      if(kind==='settings'){
+      if(kind==='guideQueue'){
+        if(args.expected!==queueStamp(chat,pendingDirectorGuides(chat)))throw Error('导演队列或剧情已变化，请重新读取队列')
+        if(!Array.isArray(args.lines)||args.lines.length>20)throw Error('导演队列最多 20 条')
+        config.guideQueue=args.lines.map(value=>({id:randomUUID(),text:normalizeGuideText(value)}))
+        chat.playTools=config
+      }else if(kind==='relinkCharacter'){
+        if(characterDesignRemovalStamp(chat)!==args.expectedStamp)throw Error('人物档案或本局世界书已变化，请刷新后重试')
+        const matches=chat.characterDesignDocument?.characters?.filter(row=>row.name===args.name)
+        if(matches?.length!==1)throw Error('找不到唯一人物档案')
+        notes.push(await writeCharacter(chat,matches[0]))
+      }else if(kind==='settings'){
         if(args.expected!==digest(config))throw Error('本局设置已变化，请刷新')
         if(typeof args.outline!=='string'||args.outline.length>4000||[args.paused,args.autoDirector,args.autoDice].some(x=>typeof x!=='boolean'))throw Error('本局设置无效')
         if(args.autoDirector&&!args.outline.trim())throw Error('自动复盘需要导演总纲')

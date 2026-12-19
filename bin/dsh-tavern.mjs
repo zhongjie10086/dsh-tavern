@@ -3,7 +3,8 @@
 import { realpathSync } from 'node:fs'
 import './offline-network.mjs'
 import path from 'node:path'
-import { SCRIPT_PATH } from './launcher-environment.mjs'
+import { SCRIPT_PATH, SOURCE_ROOT } from './launcher-environment.mjs'
+import { readLocalBuild } from '../tavern-plugin/lib/local-build.js'
 import { installProfile, parseInstallHost } from './profile-installation.mjs'
 import { startService, stopService, statusService, openService, bootstrapFrontendOnce, launchService } from './service-lifecycle.mjs'
 import { createStartupTiming } from './service-startup.mjs'
@@ -22,8 +23,11 @@ function fail(message) {
   process.exitCode = 1
 }
 
-function usage() {
-  console.log('用法：dsh-tavern install [--host cli|desktop|android] | {update|start|launch|open|stop|restart|status} | doctor [--repair]（stop/restart 可显式使用 --force，stop --for-backup 等待配置写完）')
+async function usage() {
+  const local = await readLocalBuild(SOURCE_ROOT)
+  const commands = local ? 'start|launch|open|stop|restart|status' : 'update|start|launch|open|stop|restart|status'
+  console.log(`用法：dsh-tavern install [--host cli|desktop|android] | {${commands}} | doctor [--repair]（stop/restart 可显式使用 --force，stop --for-backup 等待配置写完）`)
+  if (local) console.log('本分支已关闭应用内更新。更新请重新执行本分支 README 里的安装命令。')
   console.log('launch：启动或复用服务并只打开一个网页。启动计时从命令处理开始，browser.open.accepted 仅表示系统接受打开命令，页面和人物卡脚本可能仍在加载。')
 }
 
@@ -78,10 +82,10 @@ async function main() {
       case '-h':
       case '--help':
       case 'help':
-        usage()
+        await usage()
         break
       default:
-        usage()
+        await usage()
         process.exitCode = 2
     }
     timing(process.exitCode ? 'command.failed' : 'command.completed')

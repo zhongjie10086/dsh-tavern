@@ -39,6 +39,10 @@ export function createSessionReadQueries({links,records,readFull,coordinator,upg
   return applyNativeSessionUpgrade(input,upgradeReceipt)
  }
  async function activity(sessionId){const input=await activityInput(sessionId);return input?{chatId:input.id,updatedAt:input.updatedAt||0,value:coordinator.activity(input)}:undefined}
+ async function compaction(sessionId){
+  const envelope=await fields(sessionId,['/mode','/contextCompaction/operation/status'])
+  return envelope?inputOf(envelope):undefined
+ }
  async function operation(sessionId,id){const input=await activityInput(sessionId);return input?{value:coordinator.operation(input,id),candidateMessageId:input.candidates?.messageId}:undefined}
  async function history(sessionId,options,method){
   let id=await identity(sessionId);if(!id)return undefined
@@ -50,5 +54,5 @@ export function createSessionReadQueries({links,records,readFull,coordinator,upg
  async function window(sessionId,options={}){return history(sessionId,options,'readMessageWindow')}
  async function slice(sessionId,options={}){return history(sessionId,options,'readMessageSlice')}
  async function value(sessionId,path){const envelope=await fields(sessionId,[path,'/nativeSessionUpgrade']);if(!envelope)return undefined;const input=applyNativeSessionUpgrade(inputOf(envelope),upgradeReceipt);return freezeJson(input[path.slice(1)])}
- return Object.freeze({fields,activity,operation,window,slice,value})
+ return Object.freeze({fields,activity,operation,compaction,window,slice,value})
 }

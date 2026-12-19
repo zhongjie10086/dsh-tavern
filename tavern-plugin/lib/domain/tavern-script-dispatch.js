@@ -40,6 +40,19 @@ export function createTavernScriptDispatch(options = {}) {
   }
   function retainedOwner(sessionId,runtimeId){const current=presence.get(str(sessionId));return !!current&&current.owner===str(runtimeId)&&!current.resetRequired&&!current.released;}
   const records = new Map()
+  // This is an admission marker, not a parallel event queue. Ownership,
+  // timeout, progress, and receipts all belong to the ordinary work lease.
+  const creations = new Map()
+  function registerChatCreated({sessionId,chatId}){
+    const id=str(sessionId), chat=str(chatId)
+    if(!id||!chat||creations.get(id)?.chatId===chat)return
+    const previous=records.get(id)
+    if(previous?.event.createdChatId && previous.phase!=='executing'){
+      resolveRecord(id,previous,{handled:false,disposed:true,phase:previous.phase,args:[]})
+    }
+    creations.set(id,{chatId:chat,eventId:'chat-created:'+chat+':'+(++sequence)})
+    publishSignal(id,{kind:'runtime-work',version:creations.get(id).eventId})
+  }
   const presence = new Map()
   const readyListeners = new Set()
   const settledListeners = new Set()
@@ -280,7 +293,14 @@ export function createTavernScriptDispatch(options = {}) {
     const id = str(sessionId)
     if (!touch(id, runtimeId, ready, initializationError,leaseProtocol,mvuValidation)) return { active: false, ready: false, event: null, ...(presence.get(id)?.drainError?{drainError:presence.get(id).drainError}:{}), ...(needsReset(id, runtimeId) ? { resetRequired: true } : {}) }
     const runtime = presence.get(id)
+    const signal = creations.get(id), readyChat = str(mvuValidation?.chatReadyId)
+    if(signal && runtime.ready && signal.chatId===readyChat && !records.has(id)){
+      // dispatch installs its record synchronously. A failed admission retains
+      // the marker, but the first accepted start below permanently consumes it.
+      void dispatch(id,'CHAT_CREATED',[],null,{eventId:signal.eventId,createdChatId:signal.chatId})
+    }
     const record = records.get(id)
+    if (record?.event.createdChatId && record.event.createdChatId!==readyChat)return {active:true,ready:runtime.ready,event:null}
     if (!record || !deliverable(runtime, record)) return { active: true, ready: runtime.ready === true, event: null }
     if (record.phase === 'executing') return { active: true, ready: true, event: null }
     if (record.offeredTo !== '' && record.offeredTo !== str(runtimeId)) return { active: true, ready: true, event: null }
@@ -314,6 +334,11 @@ export function createTavernScriptDispatch(options = {}) {
     if(record.cancelled)return {started:false};
     if (record.phase === 'executing') return { started: true, alreadyStarted: true }
     if (record.phase !== 'offered') return { started: false }
+    if(record.event.createdChatId){
+      const signal=creations.get(id)
+      if(signal?.eventId!==record.event.id || signal.chatId!==record.event.createdChatId)return {started:false}
+      creations.delete(id)
+    }
     admitWork(presence.get(id));record.phase = 'executing'
     if (record.offerTimer !== null) clearTimeout(record.offerTimer)
     record.offerTimer = null
@@ -360,6 +385,7 @@ export function createTavernScriptDispatch(options = {}) {
     const event = {
       id: str(work && work.eventId).trim() || 'script-work-' + (++sequence),
       name: str(name),
+      ...(work.createdChatId?{createdChatId:work.createdChatId}:{}),
       ...(work.displayedMessage?{displayedMessage:clone(work.displayedMessage)}:{}),
       ...(work.requiredRuntimeContract?{requiredRuntimeContract:str(work.requiredRuntimeContract),expectedLifecycleRevision:Number(work.expectedLifecycleRevision),expectedCardMvu:clone(work.expectedCardMvu)}:{}),
       ...(general?{general:true}:{}),
@@ -487,5 +513,5 @@ export function createTavernScriptDispatch(options = {}) {
     if (current) { invalidateUnload(current);current.ready = false; current.generalReady = false; current.resetRequired = true }
     publishSignal(id, { kind: 'runtime-reset', version: String(++sequence) })
   }
-  return Object.freeze({ touch, available,availableFrontend,heartbeat,subscribeWork,executingEvent,retainedOwner,runOwned,reserveDrain,beginOwnedSaveRecovery,finishOwnedSaveRecovery,issueUnloadTicket,acceptsUnloadTicket,voteUnload,reserveUnload,quarantine, mvuActivity, setMvuActivity, claim, takeOver, start, complete, dispatch, enqueueDisplayedMessage,displayedMessageTarget,cancelDisplayedMessage,subscribeReady, subscribeSettled,waitForIdle, dispose, status, invalidate, needsReset })
+  return Object.freeze({ registerChatCreated, touch, available,availableFrontend,heartbeat,subscribeWork,executingEvent,retainedOwner,runOwned,reserveDrain,beginOwnedSaveRecovery,finishOwnedSaveRecovery,issueUnloadTicket,acceptsUnloadTicket,voteUnload,reserveUnload,quarantine, mvuActivity, setMvuActivity, claim, takeOver, start, complete, dispatch, enqueueDisplayedMessage,displayedMessageTarget,cancelDisplayedMessage,subscribeReady, subscribeSettled,waitForIdle, dispose, status, invalidate, needsReset })
 }

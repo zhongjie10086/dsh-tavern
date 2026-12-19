@@ -20,7 +20,7 @@
     "@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
     "acorn": "8.15.0",
     "chevrotain": "^11.2.0",
-    "dsh-better-sidebar": "0.17.1",
+    "dsh-better-sidebar": "0.35.1",
     "dsh-tavern-plugin": "link:./tavern-plugin",
     "dsh-tavern-remote": "link:./tavern-plugin/packages/dsh-tavern-remote",
     "dsh-web-mobile": "2.3.0",
@@ -29,7 +29,9 @@
     "playwright-core": "1.62.1",
     "quickjs-emscripten-core": "0.32.0",
     "sql.js": "1.14.1",
-    "yaml": "2.9.0"
+    "yaml": "2.9.0",
+    "marked": "16.3.0",
+    "zod": "4.4.3"
   },
   "dsh": {
     "profile": {

@@ -112,6 +112,194 @@ window.__ModuleLoader__.load({
 		        h("select",{"aria-label":"切换回复版本",value:row.current,disabled:busy,onChange:e=>change(Number(e.target.value))},
 		            Array.from({length:row.count},(_,i)=>h("option",{key:i,value:i},"回复 "+(i+1)+" / "+row.count))));
 		}
+		function ScriptNavigation(props) {
+		    const h = React.createElement;
+		    const [page, setPage] = React.useState(null);
+		    const [chunkSize, setChunkSize] = React.useState("500");
+		    const [position, setPosition] = React.useState("");
+		    const [loading, setLoading] = React.useState(false);
+		    const [saving, setSaving] = React.useState(false);
+		    const [notice, setNotice] = React.useState("");
+		    const [error, setError] = React.useState("");
+		    const generation = React.useRef(0);
+		    const activeSession = React.useRef(null);
+		    if (activeSession.current?.id !== props.sessionId) activeSession.current = { id: props.sessionId };
+		    const previousSession = React.useRef(null);
+		    function currentBlock(value) {
+		        return value?.totalChunks ? String(Math.min(value.totalChunks, value.cursor + 1)) : "";
+		    }
+		    async function load(target) {
+		        const ticket = ++generation.current;
+		        setLoading(true); setError("");
+		        try {
+		            const result = await rpc("browseScript", target === undefined ? {} : { position: target }, props.sessionId);
+		            if (ticket === generation.current) {
+		                setPage(result);
+		                setChunkSize(String(result.chunkSize || 500));
+		                setPosition(value => value.trim() === "" ? currentBlock(result) : value);
+		            }
+		        } catch (err) { if (ticket === generation.current) setError(String(err.message || err)); }
+		        finally { if (ticket === generation.current) setLoading(false); }
+		    }
+		    React.useEffect(() => {
+		        if (previousSession.current !== props.sessionId) {
+		            setPage(null); setPosition(""); setChunkSize("500"); setNotice(""); setSaving(false);
+		            previousSession.current = props.sessionId;
+		        }
+		        load();
+		        return () => { generation.current++; };
+		    }, [props.sessionId, props.cursor, props.total, props.chunkSize]);
+		    async function point(number) {
+		        if (props.busy || saving || loading || !page) return;
+		        const session = activeSession.current;
+		        setSaving(true); setError(""); setNotice("");
+		        try {
+		            const result = await rpc("pointScript", { position: number, revision: page.revision, cardPath: page.cardPath, scriptVersion: page.scriptVersion }, props.sessionId);
+		            if (session !== activeSession.current) return;
+		            setPage(current => current ? { ...current, cursor: result.cursor } : current);
+		            setNotice("下一轮从第 " + (result.cursor + 1) + " 块继续。");
+		            liveTavernView.invalidate(props.sessionId);
+		            setSaving(false);
+		            await load(number);
+		        } catch (err) { if (session === activeSession.current) setError(String(err.message || err)); }
+		        finally { if (session === activeSession.current) setSaving(false); }
+		    }
+		    async function saveChunkSize(event) {
+		        event.preventDefault();
+		        if (props.busy || saving || loading || !page) return;
+		        const value = Number(chunkSize);
+		        if (!Number.isSafeInteger(value) || value < 100 || value > 10000) { setError("请输入 100–10000 的整数"); return; }
+		        const session = activeSession.current;
+		        setSaving(true); setError(""); setNotice("");
+		        try {
+		            await rpc("setScriptChunkSize", { chunkSize: value, revision: page.revision, cardPath: page.cardPath, scriptVersion: page.scriptVersion }, props.sessionId);
+		            if (session !== activeSession.current) return;
+		            setPosition("");
+		            setNotice("已保存，下一轮生效。");
+		            liveTavernView.invalidate(props.sessionId);
+		            await load();
+		        } catch (err) { if (session === activeSession.current) setError(String(err.message || err)); }
+		        finally { if (session === activeSession.current) setSaving(false); }
+		    }
+		    function jump(event) {
+		        event.preventDefault();
+		        const value = position.trim() === "" ? currentBlock(page) : position;
+		        const number = Number(value);
+		        if (!Number.isSafeInteger(number) || number < 1 || number > (page?.totalChunks || 0)) { setError("请输入 1–" + (page?.totalChunks || 1) + " 的块号"); return; }
+		        setPosition(value);
+		        load(number);
+		    }
+		    function preview(text) {
+		        return String(text || "").replace(/\s+/g, " ").trim();
+		    }
+		    const current = page ? page.cursor + 1 : 0;
+		    const ended = !!page && page.totalChunks > 0 && page.cursor >= page.totalChunks;
+		    const locked = props.busy || loading || saving;
+		    return h("section", { className: "dsh-tavern-status-section dsh-script-nav", "aria-label": "剧本块列表" },
+		        h("div", { className: "dsh-script-nav-head" },
+		            h("div", { className: "dsh-tavern-status-label" }, "剧本进度"),
+		            page ? h("span", { className: "dsh-script-nav-count" }, ended ? "剧本已结束" : "第 " + current + " / " + page.totalChunks + " 块") : null),
+		        page && page.totalChunks ? h("div", { className: "dsh-script-nav-progress", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": page.totalChunks, "aria-valuenow": Math.min(page.cursor, page.totalChunks) },
+		            h("span", { style: { width: Math.round(Math.min(page.cursor, page.totalChunks) / page.totalChunks * 100) + "%" } })) : null,
+		        error ? h("p", { role: "alert" }, error) : null,
+		        notice ? h("p", { role: "status", className: "dsh-script-nav-notice" }, notice) : null,
+		        props.busy ? h("p", null, "正在生成，暂时不能更改起点或推进字数。") : null,
+		        loading && !page ? h("p", { role: "status" }, "读取中…") : null,
+		        page ? h("div", { className: "dsh-script-nav-list" },
+		            page.chunks.map(chunk => {
+		                const isCurrent = chunk.number === current;
+		                return h("details", { key: chunk.number, className: "dsh-script-nav-item", "aria-current": isCurrent ? "step" : undefined },
+		                    h("summary", null,
+		                        h("span", { className: "dsh-script-nav-number" }, String(chunk.number).padStart(2, "0")),
+		                        isCurrent ? h("span", { className: "dsh-script-nav-badge" }, "当前") : null,
+		                        h("span", { className: "dsh-script-nav-preview" }, preview(chunk.text))),
+		                    h("div", { className: "dsh-tavern-script-chunk-text" }, chunk.text),
+		                    isCurrent ? h("p", { className: "dsh-script-nav-here" }, "下一轮从这里继续") : h("button", { type: "button", className: "dsh-script-nav-choose", disabled: locked, onClick: () => point(chunk.number), "aria-label": "从第 " + chunk.number + " 块继续" }, "从这里继续"));
+		            })) : null,
+		        page ? h("div", { className: "dsh-script-nav-pages" },
+		            h("button", { type: "button", disabled: loading || saving || page.from <= 1, onClick: () => load(Math.max(1, page.from - 4)) }, "‹ 上一页"),
+		            h("form", { className: "dsh-script-nav-jump", onSubmit: jump },
+		                h("label", null, "跳到第", h("input", { type: "number", min: 1, max: page.totalChunks || 1, step: 1, "aria-label": "剧本块号", value: position, disabled: saving,
+		                    onChange: event => setPosition(event.target.value) }), "块"),
+		                h("button", { type: "button", disabled: loading || saving, onClick: () => { setPosition(""); load(); } }, "回到当前")),
+		            h("button", { type: "button", disabled: loading || saving || page.to >= page.totalChunks, onClick: () => load(Math.min(page.totalChunks, page.to + 4)) }, "下一页 ›")) : null,
+		        page ? h("details", { className: "dsh-script-nav-settings" },
+		            h("summary", null, "每轮推进字数：" + (page.chunkSize || 500)),
+		            h("form", { className: "dsh-script-nav-toolbar", onSubmit: saveChunkSize },
+		                h("input", { type: "number", min: 100, max: 10000, step: 1, "aria-label": "每轮推进字数", value: chunkSize, disabled: locked,
+		                    onChange: event => setChunkSize(event.target.value) }),
+		                h("button", { type: "submit", disabled: locked || Number(chunkSize) === (page.chunkSize || 500) }, saving ? "保存中…" : "保存")),
+		            h("p", { className: "dsh-script-nav-hint" }, "可填 100–10000，下一轮生效，已读到的位置不变。")) : null);
+		}
+		function TavernReadingReference({sessionId,view,running,openTab}) {
+		  const h=React.createElement
+		  return h('section',{className:'dsh-tavern-status-section dsh-reading-reference','aria-label':'剧本与文风参考'},
+		    h('div',{className:'dsh-tavern-status-label'},'剧本与文风参考'),
+		    h('button',{className:'dsh-tavern-btn',onClick:()=>openTab('dsh-tavern:resources')},'浏览与编辑剧本'),
+		    h(PlayNovelImport,{sessionId,cardPath:view.card.path||view.cardPath,running:running||view.activity?.busy}),
+		    h(GameLoreDetails,{title:'随卡文风',component:GameCardStyle,sessionId}),
+		    view.mode === "script" && view.scriptProgress ? h(ScriptNavigation,{sessionId:sessionId,cursor:view.scriptProgress.cursor,total:view.scriptProgress.totalChunks,chunkSize:view.scriptProgress.chunkSize,busy:running||view.activity?.busy}) : null,
+		          view.mode === "script" && view.scriptPreview ? h("section", { className: "dsh-tavern-status-section" },
+		            h("div", { className: "dsh-tavern-status-label" }, "剧本预览"),
+		            h("div", { className: "dsh-tavern-script-preview" },
+		              (view.scriptPreview.upcoming || []).map(function (chunk, index) {
+		                return h("div", { key: chunk.id || index, className: "dsh-tavern-script-chunk" },
+		                  h("span", { className: "dsh-tavern-script-chunk-label" }, (index === 0 ? "当前召回" : "后续") + " · 第 " + (chunk.order + 1) + " 块"),
+		                  h("div", { className: "dsh-tavern-script-chunk-text" }, chunk.text)
+		                );
+		              })
+		            )
+		          ) : null)
+		}
+
+		// Browsing stays paginated. Editing explicitly opens a complete working copy;
+		// importSource allocates a distinct file and never replaces an existing binding.
+		function TavernScriptReader({sessionId,page,busy,error,notice,onPage,onBack,onSaved}) {
+		  const h=React.createElement,confirm=useTavernConfirm(sessionId+'|'+page.path)
+		  const [copy,setCopy]=React.useState(null)
+		  const [working,setWorking]=React.useState(false)
+		  const [issue,setIssue]=React.useState('')
+		  const disabled=busy||working
+		  async function run(action) {
+		    if(disabled)return
+		    setWorking(true);setIssue('')
+		    try {await action()} catch(e) {setIssue(e.message)} finally {setWorking(false)}
+		  }
+		  function edit() {
+		    return run(async()=>{
+		      const {text}=await rpc('getResource',{path:page.path},sessionId)
+		      setCopy({name:page.title.replace(/\.[^.]+$/,'')+' · 修订.txt',text})
+		    })
+		  }
+		  function save() {
+		    return run(async()=>{
+		      const {source}=await rpc('importSource',{payload:copy},sessionId)
+		      setCopy(null)
+		      await onSaved(source)
+		    })
+		  }
+		  async function cancel() {
+		    if(await confirm('放弃这份未保存的剧本副本？'))setCopy(null)
+		  }
+		  function button(text,onClick,block=false) {
+		    return h('button',{type:'button',className:'dsh-tavern-btn',disabled:disabled||block,onClick},text)
+		  }
+		  return h('div',{className:'dsh-tavern-resources dsh-script-reader'},
+		    h('div',{className:'dsh-tavern-status-head'},!copy&&button('← 返回剧本库',onBack),h('div',{className:'dsh-tavern-status-title'},page.title)),
+		    copy?h('div',{className:'dsh-tavern-resource-body'},
+		      h('label',{className:'dsh-sp-field'},'副本文件名',h('input',{value:copy.name,maxLength:120,disabled,onChange:e=>setCopy({...copy,name:e.target.value})})),
+		      h('label',{className:'dsh-sp-field'},'剧本全文',h('textarea',{value:copy.text,rows:18,disabled,onChange:e=>setCopy({...copy,text:e.target.value})})),
+		      h('p',null,'保存到剧本库。原文件、现有人物卡绑定及游玩进度保持不变。'),
+		      button('另存为新剧本',save,!copy.name.trim()||!copy.text.trim()),button('取消编辑',cancel)):
+		      h(React.Fragment,null,
+		        h('nav',{'aria-label':'剧本分页'},button('上一页',()=>onPage(page.page-1),page.page===0),
+		          h('span',null,'第 '+(page.page+1)+' / '+page.pages+' 页'),button('下一页',()=>onPage(page.page+1),page.page+1>=page.pages),
+		          button('编辑全文副本',edit)),
+		        h('pre',{className:'dsh-tavern-resource-body dsh-tavern-script-preview',key:page.page},page.text)),
+		    working&&h('p',{role:'status'},'正在处理剧本…'),
+		    notice&&h('p',{role:'status'},notice),
+		    (issue||error)&&h('p',{role:'alert'},issue||error))
+		}
 		function speechSegments(rows) {
 		    const segments = [];
 		    for (const {role,text} of rows) {
@@ -250,7 +438,7 @@ window.__ModuleLoader__.load({
 		    // Retire old link loaders only after the bundled styles are installed.
 		    for (const node of doc.querySelectorAll(selector)) if (node !== style) node.remove();
 		}
-		if (typeof document !== "undefined") installTavernStylesheet(document, ".dsh-sp-plot-editor { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.dsh-sp-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.dsh-sp-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(170px,1fr)); gap: 12px; }\n.dsh-sp-task > * + * { margin-top: 10px; }\n.dsh-sp-prompt { border-top: 1px solid var(--dsw-alias-border-l2,#ccd0da); padding-top: 8px; }\n.dsh-sp-result { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 500px; overflow: auto; }\n.dsh-sp-rules input { min-width: 90px; flex: 1; }\n.dsh-migration-workbench { padding: 12px; display: flex; flex-direction: column; gap: 12px; min-width: 0; color: var(--dsw-alias-label-primary, #222); }\n.dsh-migration-workbench input:not([type=checkbox]), .dsh-migration-workbench textarea, .dsh-migration-workbench select { background: var(--dsw-specific-input-major, #f5f5f7); color: var(--dsw-alias-label-primary, #222); border: 1px solid var(--dsw-alias-border-l2, #ccd0da); border-radius: 6px; padding: 7px; max-width: 100%; box-sizing: border-box; }\n.dsh-migration-workbench textarea { width: 100%; resize: vertical; font: inherit; }\n.dsh-migration-workbench details { border: 1px solid var(--dsw-alias-border-l2, #ccd0da); border-radius: 8px; padding: 10px; }\n.dsh-migration-workbench summary { cursor: pointer; font-weight: 600; }\n.dsh-migration-toolbar, .dsh-migration-table-tabs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }\n.dsh-migration-toolbar button[aria-pressed=true] { border-color: #a795f4; background: #393254; }\n.dsh-migration-check { display: inline-flex; gap: 5px; align-items: center; margin: 4px 8px 4px 0; font-size: 12px; }\n.dsh-migration-number { width: 64px; }\n.dsh-migration-table-scroll { overflow-x: auto; max-width: 100%; border: 1px solid var(--dsw-alias-border-l2, #ccd0da); border-radius: 8px; }\n.dsh-migration-table { border-collapse: collapse; font-size: 12px; width: 100%; }\n.dsh-migration-table th { background: var(--dsw-specific-input-major, #f5f5f7); text-align: left; position: sticky; top: 0; }\n.dsh-migration-table td, .dsh-migration-table th { border: 1px solid var(--dsw-alias-border-l2, #ccd0da); padding: 6px; min-width: 125px; vertical-align: top; }\n.dsh-migration-table td:first-child, .dsh-migration-table th:first-child { min-width: 60px; width: 70px; }\n.dsh-migration-table textarea { min-width: 115px; }\n.dsh-migration-table td:first-child textarea { min-width: 55px; }\n.dsh-migration-table textarea:disabled { opacity: .7; background: var(--dsw-alias-interactive-bg-hover, #ededf0); }\n.dsh-migration-report { padding: 12px; margin: 12px 0; border: 1px solid #555179; border-radius: 8px; }\n.dsh-migration-report details { margin-top: 8px; }\n.dsh-migration-report-item { display: flex; flex-direction: column; gap: 3px; margin: 8px 0; }\n.dsh-migration-report-item span { font-size: 12px; opacity: .8; }\n.dsh-migration-choices { display: grid; gap: 8px; margin: 10px 0; }\n.dsh-migration-choices .dsh-tavern-btn { text-align: left; display: flex; align-items: baseline; gap: 9px; padding: 10px 12px; white-space: pre-wrap; line-height: 1.6; }\n.dsh-migration-choice-index { color: #c5b6ff; font-weight: 700; }\n.dsh-migration-multicolor { border: 1px solid #6c5882; border-radius: 12px; background: linear-gradient(125deg, #29233a, #202e3f); padding: 14px 16px; white-space: pre-wrap; }\n.dsh-migration-multicolor-title { color: #cfb5f5; font-size: 12px; margin-bottom: 10px; }\n.dsh-migration-input-line { line-height: 1.7; margin: 4px 0; }\n.dsh-migration-input-line.tone-0 { color: #eee5ff; } .dsh-migration-input-line.tone-1 { color: #bbdcf8; }\n.dsh-migration-input-line.tone-2 { color: #f2c7d7; } .dsh-migration-input-line.tone-3 { color: #c4e9d8; }\n.dsh-migration-inspiration { padding: 12px; border: 1px solid #4b4765; border-radius: 10px; }\n@media (max-width: 640px) { .dsh-migration-workbench { padding: 8px; } .dsh-migration-toolbar .dsh-tavern-btn { padding: 7px 10px; } }\n\n.dsh-tavern-spacer { flex: 1 1 auto; }\n.dsh-tavern-btn {\n  background: #2a2a36; color: #e8e6e3; border: 1px solid #3f3f4d;\n  border-radius: 6px; padding: 3px 10px; cursor: pointer; font-size: 12px;\n}\n.dsh-tavern-btn:hover { background: #34343f; }\n.dsh-tavern-btn:disabled { opacity: .45; cursor: default; }\n.dsh-tavern-btn.danger { border-color: rgba(196,79,79,.55); color: #d96b6b; }\n.dsh-tavern-btn.danger:hover { background: rgba(196,79,79,.14); }\n.dsh-tavern-mobile-import { position: fixed; inset: 0; z-index: 2300; display: grid; place-items: center; padding: 18px; background: rgba(0,0,0,.52); }\n.dsh-tavern-mobile-import-shell { display: contents; }\n.dsh-tavern-mobile-import-panel { box-sizing: border-box; width: min(520px, 100%); max-height: min(78vh, 680px); display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 14px; background: var(--dsw-specific-sidebar-fill); color: var(--dsw-alias-label-primary); box-shadow: 0 18px 54px rgba(0,0,0,.35); }\n.dsh-tavern-mobile-import-title { font-size: 15px; font-weight: 750; }\n.dsh-tavern-mobile-import-list { display: flex; flex-direction: column; gap: 7px; overflow: auto; }\n.dsh-tavern-mobile-import-file { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-bg-base); color: inherit; text-align: left; cursor: pointer; }\n.dsh-tavern-mobile-import-file span { color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-empty { margin: auto; text-align: center; color: #6b6878; padding: 24px; line-height: 1.8; white-space: pre-wrap; }\n.dsh-tavern-dock-error { color: #ef8f8f; padding: 0 10px 7px; font-size: 12px; }\n.dsh-tavern-picker-error { position: sticky; top: 0; z-index: 2; margin: 0 0 10px; padding: 10px 12px; border: 1px solid rgba(196,95,95,.45); border-radius: 10px; background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 88%, #c45f5f 12%); color: #c45f5f; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-tavern-error-center { position: fixed; z-index: 2200; top: 16px; right: 16px; width: min(480px, calc(100vw - 32px)); max-height: min(70vh, 640px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid rgba(196,95,95,.5); border-radius: 14px; background: var(--dsw-specific-sidebar-fill); box-shadow: 0 18px 54px rgba(0,0,0,.32); color: var(--dsw-alias-label-primary); }\n.dsh-tavern-error-center-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid rgba(196,95,95,.25); font-size: 13px; font-weight: 700; }\n.dsh-tavern-error-center-head span { flex: 1; }\n.dsh-tavern-error-list { overflow: auto; padding: 8px; }\n.dsh-tavern-error-item { padding: 10px; border: 1px solid rgba(196,95,95,.25); border-radius: 10px; background: rgba(196,95,95,.08); }\n.dsh-tavern-error-item + .dsh-tavern-error-item { margin-top: 8px; }\n.dsh-tavern-error-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; color: #c45f5f; font-size: 12px; font-weight: 700; }\n.dsh-tavern-error-meta time { margin-left: auto; color: var(--dsw-alias-label-secondary); font-weight: 400; }\n.dsh-tavern-error-message { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.55; }\n.dsh-tavern-assistant { display: flex; flex-direction: column; gap: 16px; color: var(--dsw-alias-label-primary); font-size: calc(16px + var(--dsh-content-font-delta, 0px)); line-height: calc(28px + var(--dsh-content-font-delta, 0px)); }\n.dsh-tavern-illustration { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }\n.dsh-tavern-illustration > a { display: block; max-width: 100%; }\n.dsh-tavern-illustration img { display: block; width: auto; height: auto; max-width: min(100%, 320px); max-height: min(240px, 35svh); object-fit: contain; border-radius: 12px; }\n.dsh-tavern-image-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }\n.dsh-tavern-image-adjust { box-sizing: border-box; width: min(100%, 560px); padding: 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; }\n.dsh-tavern-image-adjust textarea { box-sizing: border-box; display: block; width: 100%; min-height: 80px; margin: 8px 0; }\n.dsh-tavern-image-reference { overflow-wrap: anywhere; }\n.dsh-tavern-image-reference select { box-sizing: border-box; display: block; width: 100%; margin: 8px 0; }\n.dsh-tavern-image-settings { display: flex; flex-direction: column; gap: 12px; padding: 20px; }\n.dsh-tavern-image-settings label { display: flex; flex-direction: column; gap: 5px; }\n.dsh-tavern-image-settings input, .dsh-tavern-image-settings select, .dsh-tavern-image-settings textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; color: inherit; background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-assistant-reasoning { color: var(--dsw-alias-label-secondary); font-size: 14px; line-height: 22px; }\n.dsh-tavern-assistant-reasoning summary { cursor: pointer; user-select: none; }\n.dsh-tavern-assistant-reasoning pre { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }\n.dsh-tavern-assistant-stopped { align-self: flex-start; border-radius: 6px; padding: 0 6px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 18px; }\n.dsh-tavern-message-fork { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: inherit; cursor: pointer; }\n.dsh-tavern-message-fork:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-message-fork:disabled { cursor: wait; opacity: .5; }\n.dsh-tavern-swipe-controls { align-self: center; display: flex; align-items: center; gap: 8px; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 24px; }\n.dsh-tavern-swipe-controls button { min-width: 28px; height: 26px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-secondary); cursor: pointer; }\n.dsh-tavern-swipe-controls button:disabled { opacity: .35; cursor: default; }\n.dsh-tavern-mvu-receipt { align-self: flex-start; width: min(100%, 760px); border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 20px; }\n.dsh-tavern-mvu-receipt[data-status=\"pending\"] { border-color: rgba(68,126,230,.42); }\n.dsh-tavern-mvu-receipt[data-status=\"updated\"] { border-color: rgba(70,160,105,.42); }\n.dsh-tavern-mvu-receipt[data-status=\"stale\"] { border-color: rgba(196,132,42,.46); }\n.dsh-tavern-mvu-receipt[data-status=\"partial\"], .dsh-tavern-mvu-receipt[data-status=\"error\"], .dsh-tavern-mvu-receipt[data-status=\"interrupted\"] { border-color: rgba(220,94,94,.48); }\n.dsh-tavern-mvu-receipt-summary { display: flex; align-items: center; gap: 7px; padding: 7px 10px; cursor: pointer; user-select: none; font-weight: 750; }\n.dsh-tavern-mvu-receipt-summary::-webkit-details-marker { display: none; }\n.dsh-tavern-mvu-receipt-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--dsw-alias-label-tertiary); }\n.dsh-tavern-mvu-receipt[data-status=\"pending\"] .dsh-tavern-mvu-receipt-dot { background: #447ee6; }\n.dsh-tavern-mvu-receipt[data-status=\"updated\"] .dsh-tavern-mvu-receipt-dot { background: #4da66d; }\n.dsh-tavern-mvu-receipt[data-status=\"stale\"] .dsh-tavern-mvu-receipt-dot { background: #c4842a; }\n.dsh-tavern-mvu-receipt[data-status=\"partial\"] .dsh-tavern-mvu-receipt-dot, .dsh-tavern-mvu-receipt[data-status=\"error\"] .dsh-tavern-mvu-receipt-dot, .dsh-tavern-mvu-receipt[data-status=\"interrupted\"] .dsh-tavern-mvu-receipt-dot { background: #dc5e5e; }\n.dsh-tavern-mvu-receipt-body { display: grid; gap: 8px; padding: 0 10px 9px; border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-mvu-receipt-reason { margin-top: 8px; color: var(--dsw-alias-label-primary); }\n.dsh-tavern-mvu-change { display: grid; gap: 2px; padding: 6px 8px; border-radius: 7px; background: var(--dsw-alias-bg-base); }\n.dsh-tavern-mvu-change-path { color: #a66b35; font-family: ui-monospace,SFMono-Regular,Menlo,monospace; overflow-wrap: anywhere; }\n.dsh-tavern-mvu-change-values { overflow-wrap: anywhere; }\n.dsh-tavern-mvu-side-effect-title { color: var(--dsw-alias-label-tertiary); font-weight: 700; }\n.dsh-tavern-mvu-change[data-origin=\"card-script\"] .dsh-tavern-mvu-change-path { color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-mvu-failure { color: #d96767; overflow-wrap: anywhere; }\n.dsh-tavern-mvu-retry { justify-self: start; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; padding: 4px 9px; background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer; }\n.dsh-tavern-mvu-retry:disabled { cursor: wait; opacity: .58; }\n.dsh-tavern-message-frame-slot { display: block; width: 100%; min-height: 48px; overflow: hidden; }\n/* Legacy card resizers may write an inline height larger than the host slot. */\n.dsh-tavern-message-frame-slot > iframe:not([aria-hidden=\"true\"]) { max-height: 100% !important; }\n.dsh-tavern-message-frame { display: block; width: 100%; min-height: 48px; border: 0; background: transparent; overflow: hidden; }\n/* Apply saved browser reading preferences only to Tavern-owned prose. Without\n   the marker, native Markdown/theme defaults and embedded controls stay intact. */\nbody[data-dsh-tavern-reading-spacing] :is(.dsh-tavern-plain-text,.dsh-migration-input-line,.dsh-tavern-colored-markdown,.dsh-tavern-colored-markdown > *, .dsh-tavern-colored-markdown :where(p,li,blockquote,td,th)) {\n  line-height: var(--dsh-content-line-height, inherit);\n  letter-spacing: var(--dsh-content-letter-spacing, inherit);\n}\n/* Z96: shown over a card's opening while it waits for MVU; clicks still reach the card. */\n.dsh-tavern-frame-wait-notice { position: absolute; left: 50%; top: 50%; z-index: 2; transform: translate(-50%, -50%); box-sizing: border-box; max-width: calc(100% - 24px); padding: 8px 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 18px; text-align: center; box-shadow: 0 4px 16px rgba(0, 0, 0, .18); pointer-events: none; }\n.dsh-tavern-status-runtime { width: 100%; min-width: 0; margin: 0 0 10px; overflow: hidden; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-base); }\n.dsh-tavern-user-row { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }\n.dsh-tavern-user-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; max-width: min(525px, 82%); }\n.dsh-tavern-user-bubble { max-width: 100%; padding: 10px 16px; border-radius: 22px; background: var(--dsw-specific-bubble); color: var(--dsw-alias-label-primary); font-size: calc(16px + var(--dsh-content-font-delta, 0px)); line-height: calc(24px + var(--dsh-content-font-delta, 0px)); overflow-wrap: anywhere; }\n.dsh-tavern-user-extra { margin-top: 8px; }\n.dsh-tavern-user-actions { display: flex; align-items: center; gap: 7px; min-height: 20px; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }\n.dsh-tavern-user-copy { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }\n.dsh-tavern-user-copy:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-sidebar { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; padding: 12px; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-sidebar.collapsed { padding: 12px 10px; align-items: center; }\nbody.dsh-tavern-shell-active button[aria-label=\"新建会话\"], body.dsh-tavern-shell-active button[aria-label=\"New session\"] { display: none !important; }\nbody.dsh-tavern-shell-active [data-turn-tail] > [data-slot=\"conversation.chat.turnTail\"] + div > button { display: none !important; }\nbody.dsh-tavern-shell-active [data-turn-tail] [data-slot=\"conversation.chat.assistant-actions\"] > :not(.dsh-tavern-message-fork) { display: none !important; }\nbody.dsh-tavern-shell-active .dsh-tavern-hero-preset-row { display: none !important; }\n/* A blank session is also a hero. Only the session-less landing page loses its composer. */\nbody.dsh-tavern-shell-active .dsh-tavern-landing { display: grid !important; place-items: center; }\nbody.dsh-tavern-shell-active .dsh-tavern-landing > :not(.dsh-tavern-home-mount) { display: none !important; }\nbody.dsh-tavern-shell-active .dsh-tavern-landing::before { content: none; }\nbody.dsh-tavern-shell-active [data-ref-chip=\"file\"] { max-width: calc(100% - 4px); min-width: 0; overflow: hidden; text-overflow: ellipsis; }\n.dsh-tavern-side-head { height: 48px; display: flex; align-items: center; gap: 8px; flex: none; }\n.dsh-tavern-side-brand { flex: 1; min-width: 0; font-size: 16px; font-weight: 800; color: #9a622f; white-space: nowrap; overflow: hidden; }\n.dsh-tavern-side-icon { width: 34px; height: 34px; border: 0; border-radius: 9px; background: transparent; color: inherit; cursor: pointer; font-size: 17px; }\n.dsh-tavern-side-icon:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-side-new { height: 40px; flex: none; border: 1px solid var(--dsw-alias-border-l2); border-radius: 11px; background: var(--dsw-alias-button-elevated-fill); color: inherit; cursor: pointer; font-weight: 650; }\n.dsh-tavern-side-new:hover { background: var(--dsw-alias-button-floating-hover); }\n.dsh-tavern-mode-switch { display: grid; grid-template-columns: repeat(2, 1fr); gap: 3px; margin-bottom: 8px; padding: 3px; border-radius: 10px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-mode-switch.compatibility-enabled { grid-template-columns: repeat(3, 1fr); }\n.dsh-tavern-mode-switch button { height: 30px; border: 0; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 12px; }\n.dsh-tavern-mode-switch button.active { background: var(--dsw-specific-input-major); color: #9a622f; box-shadow: var(--dsw-shadow-lv1); font-weight: 700; }\n.dsh-tavern-picker-tabs { display: flex; gap: 6px; margin: 2px 0 8px; }\n.dsh-tavern-picker-tabs button { flex: 1; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); padding: 6px 8px; cursor: pointer; font-size: 12px; }\n.dsh-tavern-picker-tabs button.active { border-color: #a66b35; color: #a66b35; background: rgba(166,107,53,.10); font-weight: 700; }\n.dsh-tavern-side-title { margin: 16px 4px 7px; color: var(--dsw-alias-label-secondary); font-size: 12px; }\n.dsh-tavern-compatibility-notice { margin: 10px 2px 0; padding: 10px 11px; border: 1px solid rgba(166,107,53,.28); border-radius: 9px; background: rgba(166,107,53,.08); color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.55; }\n.dsh-tavern-compatibility-notice strong { color: var(--dsw-alias-label-primary); }\n.dsh-tavern-side-list { min-height: 0; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }\n.dsh-tavern-side-row { position: relative; display: flex; align-items: center; border: 0; border-radius: 8px; background: transparent; color: inherit; }\n.dsh-tavern-side-row:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-side-row.active { background: var(--dsw-alias-interactive-bg-selected, rgba(120,90,60,.14)); }\n.dsh-tavern-side-row-main { min-width: 0; flex: 1; border: 0; padding: 8px 5px 8px 9px; text-align: left; background: transparent; color: inherit; cursor: pointer; }\n.dsh-tavern-side-row-more { width: 28px; height: 28px; flex: none; margin-right: 3px; border: 0; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; opacity: 0; }\n.dsh-tavern-side-row:hover .dsh-tavern-side-row-more, .dsh-tavern-side-row-more[aria-expanded=\"true\"] { opacity: 1; }\n.dsh-tavern-side-row-more:hover { background: var(--dsw-alias-interactive-bg-hover); color: inherit; }\n/* Sidebar menus sit in the root stacking context: keep them above card overlays (51-59). */\n.dsh-tavern-side-row-menu { position: absolute; z-index: 60; top: 32px; right: 4px; min-width: 96px; padding: 4px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-sidebar-fill); box-shadow: 0 8px 24px rgba(0,0,0,.14); }\n.dsh-tavern-side-row-menu button { display: block; width: 100%; border: 0; border-radius: 6px; padding: 7px 10px; text-align: left; background: transparent; color: inherit; cursor: pointer; }\n.dsh-tavern-side-row-menu button:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-side-row-menu button.danger { color: #c34f4f; }\n.dsh-tavern-side-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }\n.dsh-tavern-side-row-meta { margin-top: 3px; display: flex; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-side-empty { padding: 18px 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.6; text-align: center; }\n.dsh-tavern-update { flex: none; margin-top: 8px; padding-top: 9px; border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-update-identity { color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.45; }\n.dsh-tavern-update-actions { display: flex; gap: 6px; margin-top: 7px; }\n.dsh-tavern-update-button { width: 100%; height: 32px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 11px; }\n.dsh-tavern-update-button:hover { border-color: #a66b35; color: #a66b35; background: rgba(166,107,53,.08); }\n.dsh-tavern-update-button.primary { border-color: #a66b35; color: #a66b35; background: rgba(166,107,53,.08); }\n.dsh-tavern-update-button:disabled { opacity: .55; cursor: default; }\n.dsh-tavern-update-status { margin-top: 5px; color: var(--dsw-alias-label-tertiary); font-size: 10px; line-height: 1.45; white-space: pre-wrap; }\n.dsh-tavern-update-status.error { color: #c45f5f; }\n.dsh-tavern-settings-section { display: flex; flex-direction: column; gap: 18px; color: var(--dsw-alias-label-primary); }\n.dsh-tavern-settings-intro { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 14px; line-height: 1.6; }\n.dsh-tavern-settings-group { overflow: hidden; border: 1px solid var(--dsw-alias-border-l2); border-radius: 14px; background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-settings-row { display: flex; align-items: center; gap: 24px; padding: 18px 20px; cursor: pointer; }\n.dsh-tavern-settings-copy { min-width: 0; flex: 1; }\n.dsh-tavern-settings-title { display: block; font-size: 15px; font-weight: 650; }\n.dsh-tavern-settings-desc { display: block; margin-top: 5px; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 1.55; }\n.dsh-tavern-settings-switch { position: relative; width: 42px; height: 24px; flex: none; }\n.dsh-tavern-settings-switch input { position: absolute; opacity: 0; pointer-events: none; }\n.dsh-tavern-settings-track { position: absolute; inset: 0; border-radius: 999px; background: var(--dsw-alias-interactive-bg-hover); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2); transition: background .18s ease; }\n.dsh-tavern-settings-track::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--dsw-alias-label-secondary); transition: transform .18s ease, background .18s ease; }\n.dsh-tavern-settings-switch input:checked + .dsh-tavern-settings-track { background: #9a622f; }\n.dsh-tavern-settings-switch input:checked + .dsh-tavern-settings-track::after { transform: translateX(18px); background: #fff; }\n.dsh-tavern-settings-switch input:focus-visible + .dsh-tavern-settings-track { outline: 2px solid #a66b35; outline-offset: 2px; }\n.dsh-tavern-settings-model-row { flex-wrap: wrap; }\n.dsh-tavern-settings-select { flex: 1 1 220px; max-width: 320px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; color: inherit; background: var(--dsw-specific-input-major); }\n.dsh-tavern-compaction-settings { display: flex; flex-direction: column; align-items: stretch; gap: 16px; padding: 20px; }\n.dsh-tavern-compaction-settings > h3, .dsh-tavern-compaction-settings > p { margin: 0; }\n.dsh-tavern-compaction-field { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; font-size: 14px; line-height: 1.6; }\n.dsh-tavern-compaction-field .dsh-tavern-settings-select { box-sizing: border-box; min-width: 0; width: 100%; font: inherit; }\n.dsh-tavern-compaction-settings > .dsh-tavern-btn { align-self: flex-start; margin-top: 4px; }\n.dsh-tavern-settings-error { color: #c45f5f; font-size: 13px; }\n.dsh-tavern-background-model { min-width: 0; max-width: min(360px,45cqw); height: 28px; display: flex; align-items: center; padding: 0 8px; color: var(--dsw-alias-label-secondary); font-size: 13px; font-weight: 500; line-height: 20px; }\n.dsh-tavern-background-model span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-system-prompt-editor { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; }\n.dsh-tavern-system-prompt-warning { margin-bottom: 14px; border: 1px solid rgba(196,95,95,.55); border-radius: 9px; padding: 11px 13px; background: rgba(196,95,95,.1); color: #d98080; font-size: 13px; line-height: 1.55; }\n.dsh-tavern-status-head.dsh-tavern-system-prompt-head { padding: 18px 20px 16px; }\n.dsh-tavern-system-prompt-top-actions { display: flex; flex-wrap: wrap; gap: 8px 10px; margin-top: 10px; }\n.dsh-tavern-preset-detail.dsh-tavern-system-prompt-body { padding: 20px 24px 28px; }\n.dsh-tavern-system-prompt-editor textarea { box-sizing: border-box; width: 100%; min-height: 320px; resize: vertical; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; padding: 14px; background: var(--dsw-specific-input-minor); color: var(--dsw-alias-label-primary); font: 13px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }\n.dsh-tavern-system-prompt-editor textarea:focus { outline: 2px solid #a66b35; outline-offset: 1px; }\n.dsh-tavern-system-prompt-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }\n.dsh-tavern-system-prompt-status { color: var(--dsw-alias-label-secondary); font-size: 13px; }\n.dsh-tavern-system-prompt-buttons { display: flex; gap: 10px; }\n.dsh-tavern-system-prompt-button { border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; padding: 8px 14px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); cursor: pointer; }\n.dsh-tavern-system-prompt-button-primary { border-color: #9a622f; color: #9a622f; }\n.dsh-tavern-system-prompt-button:disabled { cursor: default; opacity: .5; }\n.dsh-tavern-player-action { border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; padding: 4px 8px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 11px; }\n.dsh-tavern-player-action:hover { border-color: #a66b35; color: #a66b35; background: rgba(166,107,53,.08); }\n.dsh-tavern-preset-status { max-width: min(260px, 28vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; padding: 4px 8px; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-export-action { min-height: 36px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; padding: 7px 14px; background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer; font-size: 13px; white-space: nowrap; }\n.dsh-tavern-export-action:hover { border-color: #a66b35; color: #a66b35; background: rgba(166,107,53,.08); }\n.dsh-tavern-export-action:disabled { opacity: .55; cursor: default; }\n.dsh-tavern-picker-overlay { position: fixed; z-index: 1000; inset: 0; display: flex; align-items: center; justify-content: center; box-sizing: border-box; padding: 24px; background: rgba(20,18,24,.42); backdrop-filter: blur(2px); }\n.dsh-tavern-card-picker { width: min(860px, calc(100vw - 48px)); max-height: min(80vh, 760px); overflow: auto; box-sizing: border-box; padding: 20px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 16px; background: var(--dsw-specific-sidebar-fill); box-shadow: 0 22px 64px rgba(0,0,0,.30); }\n.dsh-tavern-card-picker-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-weight: 700; }\n.dsh-tavern-card-picker-help { margin: 4px 0 12px; color: var(--dsw-alias-text-l2); font-size: 13px; }\n.dsh-tavern-card-pick { width: 100%; padding: 9px; margin-top: 5px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: inherit; text-align: left; cursor: pointer; }\n.dsh-tavern-card-pick:hover { border-color: #a56d3c; background: rgba(145,92,44,.10); }\n.dsh-tavern-card-pick.selected { border-color: #a56d3c; background: rgba(145,92,44,.14); }\n.dsh-tavern-card-pick b { display: block; color: #a66b35; }\n.dsh-tavern-card-pick span { display: block; margin-top: 3px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.4; }\n.dsh-tavern-card-pick.with-image,.dsh-tavern-library-card.with-image { display: flex; align-items: center; gap: 12px; }\n.dsh-tavern-card-thumb { display: block; flex: none; width: 56px; height: 56px; margin: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 50%; object-fit: cover; object-position: center top; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-card-list-copy { display: block; min-width: 0; flex: 1; margin: 0; }\n.dsh-tavern-card-pick .dsh-tavern-card-list-copy,.dsh-tavern-library-card .dsh-tavern-card-list-copy { color: inherit; font-size: inherit; }\n.dsh-tavern-card-pick-wrap { display: flex; align-items: center; gap: 7px; width: 100%; box-sizing: border-box; }\n.dsh-tavern-card-pick-wrap .dsh-tavern-card-pick { flex: 1 1 auto; min-width: 0; margin-top: 0; }\n.dsh-tavern-card-pick-wrap .dsh-tavern-script-file { flex: 0 0 auto; }\n.dsh-tavern-greeting-preview { display: block; width: 100%; height: min(52vh, 560px); overflow: auto; overflow-anchor: none; box-sizing: border-box; margin: 8px 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-greeting-nav { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; }\n.dsh-tavern-greeting-count { color: var(--dsw-alias-label-secondary); text-align: center; font-size: 12px; }\n.dsh-tavern-player-name { display: grid; grid-template-columns: auto minmax(180px, 320px); gap: 10px; align-items: center; margin: 10px 0 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; }\n.dsh-tavern-player-name input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-primary); font: inherit; outline: none; }\n.dsh-tavern-player-name input:focus { border-color: #a66b35; }\n.dsh-tavern-player-name-help { margin: -3px 0 8px; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 1.5; }\n@media (max-width: 640px) {\n  .dsh-tavern-mobile-import { place-items: start center; padding-top: 12px; }\n  .dsh-tavern-picker-overlay { align-items: stretch; padding: 12px; }\n  .dsh-tavern-card-picker { width: 100%; max-height: none; padding: 14px; border-radius: 14px; }\n  .dsh-tavern-greeting-preview { max-height: 60vh; }\n  .dsh-tavern-player-name { grid-template-columns: 1fr; gap: 5px; }\n  .dsh-tavern-preset-status { display: none; }\n}\n.dsh-tavern-picker-group { margin-top: 10px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 700; }\n.dsh-tavern-picker-foot { position: sticky; bottom: -10px; display: flex; justify-content: flex-end; margin: 10px -10px -10px; padding: 10px; border-top: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-script-file { align-self: center; white-space: nowrap; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); padding: 6px 8px; cursor: pointer; font-size: 11px; }\n.dsh-tavern-script-file:hover { border-color: #a56d3c; color: #a66b35; }\n.dsh-tavern-choice-trigger { border: 1px solid rgba(166,107,53,.55); background: rgba(166,107,53,.10); color: #a66b35; cursor: pointer; padding: 3px 9px; border-radius: 7px; font-size: 12px; font-weight: 650; }\n.dsh-tavern-choice-trigger:hover { background: rgba(166,107,53,.20); color: #8e5728; }\n.dsh-tavern-dock-actions { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; max-width: var(--dsh-composer-card-max-width, 780px); box-sizing: border-box; margin: 0 auto; padding: 8px 12px 0; flex-wrap: wrap; }\n.dsh-tavern-more-actions { position: relative; }\n.dsh-tavern-more-menu { position: absolute; z-index: 40; right: 0; bottom: calc(100% + 6px); display: grid; min-width: 150px; padding: 5px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-sidebar-fill); box-shadow: 0 8px 24px rgba(0,0,0,.2); }\n.dsh-tavern-more-menu[hidden] { display: none; }\n.dsh-tavern-more-menu button { width: 100%; border: 0; border-radius: 6px; padding: 8px 10px; background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer; text-align: left; white-space: nowrap; }\n.dsh-tavern-more-menu button:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-more-menu button.danger { color: #c34f4f; }\n.dsh-tavern-more-menu button:disabled { cursor: default; opacity: .55; }\n.dsh-tavern-candidate-error-banner { width: 100%; max-width: var(--dsh-composer-card-max-width, 780px); box-sizing: border-box; margin: 0 auto; padding: 8px 12px; border: 1px solid rgba(196,95,95,.45); border-radius: 10px; background: rgba(196,95,95,.10); color: #c45f5f; font-size: 12px; line-height: 1.5; }\n.dsh-tavern-timeout-banner { display: flex; align-items: center; gap: 8px; width: 100%; max-width: var(--dsh-composer-card-max-width, 780px); box-sizing: border-box; margin: 0 auto; padding: 8px 12px; border: 1px solid rgba(196,145,72,.45); border-radius: 10px; background: rgba(196,145,72,.10); color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 1.5; }\n.dsh-tavern-timeout-banner span { flex: 1; }\n.dsh-tavern-timeout-banner button { flex: none; border: 1px solid rgba(166,107,53,.55); border-radius: 7px; padding: 4px 8px; background: transparent; color: #a66b35; cursor: pointer; }\n.dsh-tavern-choice-error { padding: 5px; color: #c45f5f; font-size: 12px; }\n.dsh-tavern-question { width: 100%; max-width: var(--dsh-composer-card-max-width, 780px); box-sizing: border-box; margin: 0 auto; padding: 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 14px; background: var(--dsw-specific-tip, var(--dsw-specific-sidebar-fill)); box-shadow: var(--dsw-shadow-lv1); }\n.dsh-tavern-candidate-question { max-width: 680px; }\n.dsh-tavern-question.collapsed { padding: 9px 12px; box-shadow: none; }\n.dsh-tavern-question-head { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; font-weight: 750; cursor: pointer; }\n.dsh-tavern-question.collapsed .dsh-tavern-question-head { margin-bottom: 0; }\n.dsh-tavern-question-close { margin-left: auto; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 16px; line-height: 1; }\n.dsh-tavern-question-sub { color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 400; }\n.dsh-tavern-question-body { max-height: min(360px, 45vh); overflow-y: auto; margin: 6px -4px 0; padding: 0 4px; }\n.dsh-tavern-question-option { width: 100%; box-sizing: border-box; display: flex; align-items: flex-start; gap: 9px; margin-top: 6px; padding: 9px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); text-align: left; line-height: 1.5; cursor: pointer; }\n.dsh-tavern-question-option:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-question-option.selected { border-color: #a66b35; background: rgba(166,107,53,.10); }\n.dsh-tavern-question-radio { flex: none; width: 14px; height: 14px; margin-top: 3px; border: 1.5px solid var(--dsw-alias-label-tertiary); border-radius: 50%; }\n.dsh-tavern-question-option.selected .dsh-tavern-question-radio { border: 4px solid #a66b35; }\n.dsh-tavern-question-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }\n.dsh-tavern-question-tag { align-self: flex-start; font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; color: #a66b35; background: rgba(166,107,53,.12); }\n.dsh-tavern-question-tag-scene { color: #6b7fa3; background: rgba(107,127,163,.16); }\n.dsh-tavern-question-free { width: 100%; margin-top: 6px; padding: 8px 10px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 9px; background: transparent; color: var(--dsw-alias-label-secondary); text-align: left; cursor: pointer; }\n.dsh-tavern-question-free:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-question-foot { display: flex; justify-content: flex-end; gap: 7px; margin-top: 10px; }\n.dsh-tavern-question-primary { border: 0; border-radius: 8px; padding: 6px 12px; background: var(--dsw-alias-button-info-fill); color: #fff; cursor: pointer; }\n.dsh-tavern-question-primary:disabled { opacity: .45; cursor: default; }\n.dsh-tavern-regen-input { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; resize: vertical; }\n.dsh-tavern-status { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-resources { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-library { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-library-search { box-sizing: border-box; width: calc(100% - 24px); margin: 10px 12px 2px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-specific-input-major); color: inherit; }\n.dsh-tavern-library-card { width: 100%; padding: 9px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; text-align: left; cursor: pointer; }\n.dsh-tavern-library-card:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-library-card b,.dsh-tavern-library-card span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-library-card span { margin-top: 3px; color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-library-card-row { display: flex; align-items: center; gap: 6px; }\n.dsh-tavern-library-card-row .dsh-tavern-library-card { flex: 1; min-width: 0; }\n.dsh-tavern-library-head-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }\n.dsh-tavern-resource-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 20px; }\n.dsh-tavern-script-preview { margin: 0; padding: 14px 16px 24px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.7; color: var(--dsw-alias-label-primary); }\n.dsh-tavern-resource-group { margin-bottom: 16px; }\n.dsh-tavern-resource-group-title { display: flex; align-items: center; justify-content: space-between; margin: 0 2px 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 750; }\n.dsh-tavern-resource-actions { display: flex; align-items: center; gap: 5px; }\n.dsh-tavern-resource-actions select { min-width: 0; max-width: 120px; height: 25px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: var(--dsw-specific-input-major); color: inherit; font-size: 10px; }\n.dsh-tavern-resource-import { height: 25px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 10px; }\n.dsh-tavern-resource-import:hover { border-color: #a66b35; color: #a66b35; }\n.dsh-tavern-resource-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 7px 8px; border-radius: 8px; }\n.dsh-tavern-resource-row:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-resource-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }\n.dsh-tavern-resource-open { padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }\n.dsh-tavern-resource-open:hover { color: #a66b35; text-decoration: underline; }\n.dsh-tavern-resource-meta { color: var(--dsw-alias-label-tertiary); font-size: 10px; white-space: nowrap; }\n.dsh-tavern-resource-at { flex: none; border: 1px solid rgba(166,107,53,.45); border-radius: 7px; padding: 3px 7px; background: rgba(166,107,53,.08); color: #a66b35; cursor: pointer; font-size: 11px; font-weight: 700; }\n.dsh-tavern-resource-at:hover { background: rgba(166,107,53,.18); }\n.dsh-tavern-resource-at.mounted { border-color: var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-tertiary); }\n.dsh-tavern-resource-binding { flex: 0 0 100%; display: flex; align-items: center; gap: 6px; padding-left: 2px; }\n.dsh-tavern-resource-binding select { flex: 1; min-width: 0; height: 25px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: var(--dsw-specific-input-major); color: inherit; font-size: 10px; }\n.dsh-tavern-presets { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-preset-list { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 20px; }\n.dsh-tavern-preset-row { margin-bottom: 8px; padding: 9px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-preset-row-head { display: block; }\n.dsh-tavern-preset-row-main { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }\n.dsh-tavern-preset-row-main b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }\n.dsh-tavern-preset-row-main span { display: block; margin-top: 3px; overflow: hidden; color: var(--dsw-alias-label-secondary); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-preset-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px; margin-top: 8px; }\n.dsh-tavern-preset-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 14px; }\n.dsh-tavern-preset-detail { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 24px; }\n/* U4 uses one scrolling page; its cards never become nested flex scrollers. */\n.dsh-tavern-usability { height: 100%; min-height: 0; box-sizing: border-box; overflow: auto; padding: 16px; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-usability-card { display: grid; align-content: start; gap: 12px; flex: none; min-width: 0; overflow: visible; box-sizing: border-box; padding: 16px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base, var(--dsw-specific-sidebar-fill)); font-size: 13px; line-height: 1.6; }\n.dsh-tavern-usability-card + .dsh-tavern-usability-card { margin-top: 16px; }\n.dsh-tavern-usability-card :is(h3,p,pre) { margin: 0; }\n.dsh-tavern-usability-card h3 { font-size: 15px; line-height: 1.5; font-weight: 650; }\n.dsh-tavern-usability-card :is(p,small,pre) { overflow-wrap: anywhere; }\n.dsh-tavern-usability-card small { color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-usability-card pre { white-space: pre-wrap; }\n.dsh-tavern-usability-card > .dsh-tavern-btn { justify-self: start; }\n.dsh-tavern-usability-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.dsh-tavern-usability-card :is(input:not([type=\"checkbox\"]),select,textarea) { box-sizing: border-box; width: 100%; min-width: 0; padding: 7px 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: var(--dsw-specific-input-major); color: inherit; font: inherit; }\n.dsh-tavern-usability-card textarea { resize: vertical; }\n.dsh-tavern-usability-number-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,110px),1fr)); gap: 12px; }\n.dsh-tavern-usability-checks,.dsh-tavern-usability-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; min-width: 0; }\n.dsh-tavern-usability-check { display: inline-flex; align-items: flex-start; gap: 7px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }\n.dsh-tavern-usability-check input { flex: none; margin: 4px 0 0; }\n.dsh-tavern-usability-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }\n.dsh-tavern-usability-fieldset legend { margin-bottom: 8px; }\n.dsh-tavern-usability-import-item { display: grid; gap: 10px; min-width: 0; padding: 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; }\n.dsh-tavern-preset-summary { margin-bottom: 10px; padding: 9px 10px; border: 1px solid rgba(166,107,53,.35); border-radius: 9px; background: rgba(166,107,53,.08); color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.5; }\n.dsh-tavern-external-preset-notice { padding: 14px 16px; font-size: 14px; line-height: 1.7; }\n.dsh-tavern-external-preset-notice p { margin: 4px 0 0; }\n.dsh-tavern-external-preset-notice strong { color: #a66b35; font-weight: 750; }\n.dsh-tavern-external-preset-notice .dsh-tavern-preset-warning { color: #b4473a; }\n.dsh-tavern-bypass-plan-notice { padding: 14px 16px; font-size: 14px; line-height: 1.7; }\n.dsh-tavern-bypass-plan-notice p { margin: 4px 0 0; }\n.dsh-tavern-bypass-plan-notice strong { color: #a66b35; font-weight: 750; }\n.dsh-tavern-bypass-plan-notice .dsh-tavern-preset-warning { color: #b4473a; }\n.dsh-tavern-preset-selector { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 8px; margin-bottom: 10px; padding: 9px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); font-size: 11px; }\n.dsh-tavern-preset-selector select { min-width: 0; width: 100%; height: 28px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; padding: 0 7px; background: var(--dsw-specific-input-major); color: inherit; }\n.dsh-tavern-preset-section-title { margin: 14px 2px 7px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 800; letter-spacing: .04em; }\n.dsh-tavern-plan-phase { margin-top: 12px; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-plan-phase-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 8px; }\n.dsh-tavern-plan-phase-title { font-size: 13px; font-weight: 800; }\n.dsh-tavern-plan-phase-description { margin-top: 3px; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.5; }\n.dsh-tavern-plan-phase-count { flex: none; color: var(--dsw-alias-label-secondary); font-size: 10px; white-space: nowrap; }\n.dsh-tavern-plan-phase-empty { padding: 8px 2px 2px; color: var(--dsw-alias-label-tertiary); font-size: 10px; }\n.dsh-tavern-preset-phase { margin-top: 12px; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-top: 3px solid #5b9cff; border-radius: 10px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-preset-phase.phase-middle { border-top-color: #35c76f; }\n.dsh-tavern-preset-phase.phase-back { border-top-color: #b47cff; }\n.dsh-tavern-preset-phase-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 9px; }\n.dsh-tavern-preset-phase-title { font-size: 14px; font-weight: 800; }\n.dsh-tavern-preset-phase-description { max-width: 620px; margin-top: 3px; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.5; }\n.dsh-tavern-preset-phase-count { flex: none; padding: 2px 7px; border-radius: 999px; background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-secondary); font-size: 10px; white-space: nowrap; }\n.dsh-tavern-preset-phase-empty { padding: 10px 2px 4px; color: var(--dsw-alias-label-tertiary); font-size: 10px; }\n.dsh-tavern-preset-unassigned { margin-top: 12px; padding: 10px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 10px; color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-preset-unassigned > summary { cursor: pointer; color: var(--dsw-alias-label-primary); font-size: 12px; font-weight: 750; }\n.dsh-tavern-preset-unassigned > p { margin: 7px 0 10px; font-size: 10px; line-height: 1.5; }\n.dsh-tavern-prompt-row { margin-bottom: 7px; border: 1px solid var(--dsw-alias-border-l2); border-left: 4px solid #5b9cff; border-radius: 9px; background: var(--dsw-specific-input-major); overflow: hidden; }\n.dsh-tavern-prompt-row.role-user { border-left-color: #35c76f; }\n.dsh-tavern-prompt-row.role-assistant { border-left-color: #b47cff; }\n.dsh-tavern-prompt-row.role-regex { border-left-color: #ed9714; }\n.dsh-tavern-prompt-row.role-script { border-left-color: #8b69d4; }\n.dsh-tavern-prompt-row.role-extension { border-left-color: #718096; }\n.dsh-tavern-prompt-head { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 8px; padding: 9px 10px; cursor: pointer; list-style: none; }\n.dsh-tavern-preset-entry-head { grid-template-columns: minmax(0,1fr) auto; }\n.dsh-tavern-prompt-head::-webkit-details-marker { display: none; }\n.dsh-tavern-prompt-title { min-width: 0; }\n.dsh-tavern-prompt-title b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }\n.dsh-tavern-prompt-title span { display: block; overflow: hidden; margin-top: 3px; color: var(--dsw-alias-label-tertiary); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-prompt-state { display: flex; align-items: center; gap: 5px; color: var(--dsw-alias-label-secondary); font-size: 9px; white-space: nowrap; }\n.dsh-tavern-prompt-state::before { width: 8px; height: 8px; border: 2px solid #23bd63; border-radius: 999px; content: \"\"; }\n.dsh-tavern-prompt-state.off::before { border-color: #91a0b5; }\n.dsh-tavern-system-prompt-row > .dsh-tavern-prompt-head { grid-template-columns: minmax(0, 1fr) auto; gap: 16px; padding: 14px 16px; }\n.dsh-tavern-system-prompt-row .dsh-tavern-prompt-title b { overflow: visible; white-space: normal; overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; }\n.dsh-tavern-system-prompt-row .dsh-tavern-prompt-title span { overflow: visible; white-space: normal; overflow-wrap: anywhere; font-size: 12px; line-height: 1.6; }\n.dsh-tavern-system-prompt-row .dsh-tavern-prompt-state { justify-self: end; font-size: 11px; }\n.dsh-tavern-system-prompt-row .dsh-tavern-prompt-state:not(.is-toggle)::before { display: none; }\n\n.dsh-tavern-prompt-state.is-toggle { position: relative; flex-shrink: 0; min-height: 32px; gap: 7px; border: 0; border-radius: 6px; padding: 4px 5px; background: transparent; font: inherit; font-weight: 600; cursor: pointer; }\n.dsh-tavern-prompt-state.is-toggle.on { color: #16766b; }\n.dsh-tavern-prompt-state.is-toggle.off { color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-prompt-state.is-toggle::before { flex-shrink: 0; width: 36px; height: 20px; border: 0; background: #64748b; transition: background .15s ease; }\n.dsh-tavern-prompt-state.is-toggle.on::before { background: #16766b; }\n.dsh-tavern-prompt-state.is-toggle::after { position: absolute; top: 50%; left: 7px; width: 16px; height: 16px; border-radius: 50%; background: #fff; content: \"\"; transform: translateY(-50%); transition: transform .15s ease; }\n.dsh-tavern-prompt-state.is-toggle.on::after { transform: translate(16px, -50%); }\n.dsh-tavern-prompt-state.is-toggle:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-prompt-state.is-toggle:focus-visible { outline: 2px solid #16766b; outline-offset: 2px; }\n.dsh-tavern-prompt-state.is-toggle:disabled { opacity: .6; cursor: wait; }\n@media (prefers-reduced-motion: reduce) { .dsh-tavern-prompt-state.is-toggle::before, .dsh-tavern-prompt-state.is-toggle::after { transition: none; } }\n.dsh-tavern-extract-state { gap: 8px; color: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 650; }\n.dsh-tavern-extract-state::before { width: 11px; height: 11px; }\n.dsh-tavern-extract-state input[type=\"checkbox\"] { width: 18px; height: 18px; margin: 0; accent-color: #23bd63; }\n.dsh-tavern-plan-name-field { display: grid; gap: 5px; margin-top: 8px; color: var(--dsw-alias-label-primary); font-size: 12px; font-weight: 650; }\n.dsh-tavern-plan-name-field input { box-sizing: border-box; width: 100%; min-width: 0; padding: 7px 9px; font: inherit; font-weight: 400; }\n.dsh-tavern-plan-model-editor { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 7px; }\n.dsh-tavern-plan-model-editor input { box-sizing: border-box; width: 100%; min-width: 0; padding: 7px 9px; font: inherit; font-weight: 400; }\n.dsh-tavern-prompt-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }\n.dsh-tavern-prompt-tag { padding: 1px 5px; border-radius: 4px; background: rgba(237,151,20,.14); color: #c77800; font-size: 9px; }\n.dsh-tavern-prompt-content { margin: 0; padding: 10px 12px; border-top: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); font: 10px/1.55 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }\n.dsh-tavern-prompt-view-actions { display: flex; justify-content: flex-end; padding: 8px 10px; border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-prompt-editor { display: grid; grid-template-columns: minmax(0,1fr) 150px; gap: 10px; padding: 12px; border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-prompt-editor-field { display: grid; gap: 5px; color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-prompt-editor-field.full { grid-column: 1 / -1; }\n.dsh-tavern-prompt-editor-field input[type=\"text\"], .dsh-tavern-prompt-editor-field select, .dsh-tavern-prompt-editor-field textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: var(--dsw-specific-input-minor); color: var(--dsw-alias-label-primary); padding: 8px 9px; font: inherit; }\n.dsh-tavern-prompt-editor-field textarea { min-height: 220px; resize: vertical; font: 10px/1.55 ui-monospace, monospace; }\n.dsh-tavern-prompt-editor-toggle { display: flex; align-items: center; gap: 7px; min-height: 34px; }\n.dsh-tavern-prompt-editor-note { grid-column: 1 / -1; color: var(--dsw-alias-label-secondary); font-size: 9px; }\n.dsh-tavern-prompt-editor-actions { position: sticky; bottom: 0; grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; padding: 9px 0 0; background: var(--dsw-specific-input-major); z-index: 1; }\n.dsh-tavern-regex-body { border-top: 1px solid var(--dsw-alias-border-l2); padding: 10px 12px; }\n.dsh-tavern-regex-label { margin: 8px 0 4px; color: var(--dsw-alias-label-secondary); font-size: 10px; font-weight: 750; }\n.dsh-tavern-regex-label:first-child { margin-top: 0; }\n.dsh-tavern-regex-code { max-height: 220px; overflow: auto; margin: 0; padding: 8px 9px; border-radius: 7px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-secondary); font: 10px/1.55 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }\n.dsh-tavern-regex-meta { margin-top: 9px; color: var(--dsw-alias-label-tertiary); font: 9px/1.6 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }\n.dsh-tavern-extension-note { margin: 9px 0; padding: 8px 9px; border: 1px solid rgba(166,107,53,.3); border-radius: 8px; background: rgba(166,107,53,.07); color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.55; }\n.dsh-tavern-mvu-list { display: grid; gap: 6px; }\n.dsh-tavern-mvu-row { display: grid; grid-template-columns: 74px minmax(0,1fr) auto; gap: 7px; align-items: center; padding: 7px 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-specific-input-major); font-size: 10px; }\n.dsh-tavern-mvu-kind { color: #a66b35; font-weight: 750; }\n.dsh-tavern-mvu-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-mvu-state { color: var(--dsw-alias-label-tertiary); white-space: nowrap; }\n.dsh-tavern-dsh-preset { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 24px; }\n.dsh-tavern-dsh-preset-controls { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 8px; margin-bottom: 10px; padding: 9px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); font-size: 11px; }\n.dsh-tavern-dsh-preset-controls select { min-width: 0; width: 100%; height: 28px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; padding: 0 7px; background: var(--dsw-specific-input-major); color: inherit; }\n.dsh-tavern-dsh-preset-summary { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }\n.dsh-tavern-dsh-preset-badge { border-radius: 999px; padding: 3px 8px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-dsh-preset-badge.front { background: rgba(58,132,255,.13); color: #4f92ff; }\n.dsh-tavern-dsh-preset-badge.middle { background: rgba(237,151,20,.15); color: #d27b00; }\n.dsh-tavern-dsh-preset-badge.back { background: rgba(180,124,255,.14); color: #9c62ed; }\n.dsh-tavern-dsh-preset-phase { margin-bottom: 15px; }\n.dsh-tavern-dsh-preset-phase-title { margin: 2px 2px 7px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 800; }\n.dsh-tavern-dsh-preset-row { margin-bottom: 6px; border: 1px solid var(--dsw-alias-border-l2); border-left: 4px solid #5b9cff; border-radius: 8px; background: var(--dsw-specific-input-major); overflow: hidden; }\n.dsh-tavern-dsh-preset-row.front { border-left-color: #4f92ff; }\n.dsh-tavern-dsh-preset-row.middle { border-left-color: #ed9714; }\n.dsh-tavern-dsh-preset-row.back { border-left-color: #b47cff; }\n.dsh-tavern-dsh-preset-row.off { opacity: .62; }\n.dsh-tavern-dsh-preset-row.unconverted { border-left-color: #e06c75; }\n.dsh-tavern-dsh-preset-row summary { display: grid; grid-template-columns: 36px minmax(0,1fr) auto; align-items: center; gap: 7px; padding: 8px 9px; cursor: pointer; list-style: none; }\n.dsh-tavern-dsh-preset-row summary::-webkit-details-marker { display: none; }\n.dsh-tavern-dsh-preset-index { color: var(--dsw-alias-label-tertiary); font: 9px/1 ui-monospace, monospace; }\n.dsh-tavern-dsh-preset-name { min-width: 0; }\n.dsh-tavern-dsh-preset-name b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }\n.dsh-tavern-dsh-preset-name span { display: block; overflow: hidden; margin-top: 3px; color: var(--dsw-alias-label-tertiary); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-dsh-preset-meta { color: var(--dsw-alias-label-secondary); font-size: 9px; white-space: nowrap; }\n.dsh-tavern-dsh-preset-content { margin: 0; padding: 9px 10px; border-top: 1px solid var(--dsw-alias-border-l3); color: var(--dsw-alias-label-secondary); font: 10px/1.55 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }\n.dsh-tavern-dsh-preset-diagnostics { margin-top: 12px; padding: 8px 10px; border: 1px solid rgba(237,151,20,.35); border-radius: 8px; background: rgba(237,151,20,.07); color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.55; }\n.dsh-tavern-dsh-preset-diagnostics summary { cursor: pointer; font-weight: 800; }\n.dsh-tavern-dsh-preset-diagnostics ul { margin: 7px 0 0; padding-left: 18px; }\n.dsh-tavern-dsh-preset-unconverted-group { margin-top: 9px; }\n.dsh-tavern-dsh-preset-unconverted-title { margin: 8px 0 6px; font-weight: 800; }\n.dsh-tavern-dsh-preset-raw { margin-top: 6px; border: 1px solid var(--dsw-alias-border-l3); border-radius: 7px; overflow: hidden; }\n.dsh-tavern-dsh-preset-raw summary { padding: 7px 8px; cursor: pointer; font-weight: 700; }\n.dsh-tavern-status-head { flex: none; padding: 16px 16px 12px; border-bottom: 1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-status-title { font-size: 15px; font-weight: 800; }\n.dsh-tavern-plan-head { display: flex; flex-direction: column; gap: 10px; }\n.dsh-tavern-plan-head-main { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.dsh-tavern-plan-head-main .dsh-tavern-status-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }\n.dsh-tavern-plan-head-actions { display: flex; flex-wrap: wrap; gap: 8px; }\n.dsh-tavern-status-role { margin-top: 5px; color: #a66b35; font-size: 13px; font-weight: 700; }\n.dsh-tavern-status-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }\n.dsh-tavern-status-tag { padding: 2px 6px; border-radius: 999px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-status-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 20px; }\n.dsh-tavern-status-section { margin-bottom: 16px; }\n.dsh-tavern-card-app-section[hidden] { display: none; }\n.dsh-tavern-card-app-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }\n.dsh-tavern-card-app-head .dsh-tavern-status-label { margin-bottom: 0; }\n.dsh-tavern-card-app-recovering { margin-bottom: 7px; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-card-app-slot { width: 100%; min-height: 120px; overflow: hidden; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: rgba(0,0,0,.14); }\n.dsh-tavern-script-buttons { display: flex; flex-wrap: wrap; gap: 7px; }\n.dsh-tavern-status-label { margin-bottom: 7px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 700; letter-spacing: .06em; }\n.dsh-tavern-status-now { padding: 9px 10px; border: 1px solid rgba(166,107,53,.30); border-radius: 9px; background: rgba(166,107,53,.08); font-size: 12px; line-height: 1.55; }\n.dsh-tavern-character-design-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.dsh-tavern-character-design-head > .dsh-tavern-status-label { margin-bottom: 0; }\n.dsh-tavern-character-designs { display: flex; flex-direction: column; gap: 7px; }\n.dsh-tavern-character-design { border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); overflow: hidden; }\n.dsh-tavern-character-design summary { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 8px; padding: 9px 10px; cursor: pointer; list-style: none; }\n.dsh-tavern-character-design summary::-webkit-details-marker { display: none; }\n.dsh-tavern-character-design-name { display: block; font-size: 12px; font-weight: 800; }\n.dsh-tavern-character-design-summary { display: block; margin-top: 3px; color: var(--dsw-alias-label-tertiary); font-size: 10px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-character-design-meta { color: #a66b35; font-size: 9px; white-space: nowrap; }\n.dsh-tavern-character-design-body { padding: 2px 10px 10px; border-top: 1px solid var(--dsw-alias-border-l3); }\n.dsh-tavern-character-design-row { padding-top: 8px; }\n.dsh-tavern-character-design-row b { display: block; color: var(--dsw-alias-label-tertiary); font-size: 9px; }\n.dsh-tavern-character-design-row p { margin: 3px 0 0; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-tavern-guide-list { display: flex; flex-direction: column; gap: 6px; }\n.dsh-tavern-guide-item { display: flex; align-items: flex-start; gap: 6px; padding: 7px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-guide-text { flex: 1; min-width: 0; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }\n.dsh-tavern-guide-add { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }\n.dsh-tavern-guide-add textarea { box-sizing: border-box; width: 100%; resize: vertical; min-height: 54px; padding: 7px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 12px; line-height: 1.5; }\n.dsh-tavern-script-preview { display: flex; flex-direction: column; gap: 7px; }\n.dsh-tavern-script-chunk { border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-interactive-bg-hover); padding: 7px 9px; font-size: 11px; line-height: 1.55; }\n.dsh-tavern-script-chunk-label { display: block; margin-bottom: 3px; color: #a66b35; font-size: 10px; font-weight: 700; }\n.dsh-tavern-script-chunk-text { color: var(--dsw-alias-label-secondary); white-space: pre-wrap; max-height: 160px; overflow-y: auto; }\n.dsh-tavern-status-item { padding: 7px 0; border-bottom: 1px solid var(--dsw-alias-border-l3); font-size: 12px; line-height: 1.5; }\n.dsh-tavern-status-item:last-child { border-bottom: 0; }\n.dsh-tavern-status-empty { color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 1.6; }\n.dsh-tavern-user-profile { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-user-profile-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 24px; }\n.dsh-tavern-user-profile-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }\n.dsh-tavern-user-profile-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); }\n.dsh-tavern-user-profile-switch b { display: block; font-size: 12px; }\n.dsh-tavern-user-profile-switch small { display: block; margin-top: 3px; color: var(--dsw-alias-label-tertiary); font-size: 9px; line-height: 1.45; }\n.dsh-tavern-user-profile-text { margin: 0; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-tavern-user-profile-dimension { margin-top: 7px; padding: 9px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-user-profile-dimension b { font-size: 11px; }\n.dsh-tavern-user-profile-dimension p { margin: 5px 0 0; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.55; }\n.dsh-tavern-user-profile-meta { margin-top: 5px; color: var(--dsw-alias-label-tertiary); font-size: 9px; line-height: 1.5; }\n.dsh-tavern-user-profile details { margin-top: 10px; }\n.dsh-tavern-user-profile details summary { cursor: pointer; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 700; }\n.dsh-tavern-user-profile-editor textarea { box-sizing: border-box; width: 100%; min-height: 130px; margin-top: 5px; padding: 8px 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; resize: vertical; background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 11px; line-height: 1.6; }\n.dsh-tavern-debug-panel { display: flex; flex-direction: column; gap: 7px; }\n.dsh-tavern-debug-panel select { width: 100%; box-sizing: border-box; padding: 7px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 12px; }\n.dsh-tavern-debug-preview { padding: 7px 8px; border-radius: 8px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }\n.dsh-tavern-debug-open { width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid rgba(166,107,53,.4); border-radius: 8px; background: rgba(166,107,53,.08); color: #a66b35; cursor: pointer; font-size: 12px; font-weight: 650; }\n.dsh-tavern-debug-open:hover { background: rgba(166,107,53,.16); }\n.dsh-tavern-debug-open:disabled { cursor: wait; opacity: .6; }\n.dsh-tavern-status-settle { display: inline-flex; align-items: center; gap: 5px; margin-top: 8px; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-status-dot { width: 6px; height: 6px; border-radius: 50%; background: #6ea676; }\n.dsh-tavern-status-dot.running { background: #c68a3a; animation: dsh-tavern-pulse 1s infinite alternate; }\n.dsh-tavern-status-dot.error { background: #c45f5f; }\n.dsh-tavern-status-view-switch { margin-top: 10px; border: 1px solid rgba(166,107,53,.42); border-radius: 999px; padding: 5px 10px; background: rgba(166,107,53,.09); color: #a66b35; cursor: pointer; font-size: 11px; font-weight: 700; }\n.dsh-tavern-phone-host { align-items: center; overflow: auto; padding: 12px; background: radial-gradient(circle at 50% 0, rgba(63,145,255,.08), transparent 38%), var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-phone-toolbar { width: min(100%, 360px); display: flex; justify-content: flex-end; margin-bottom: 8px; }\n.dsh-tavern-phone-exit { border: 0; border-radius: 999px; padding: 6px 11px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 11px; }\n.dsh-tavern-phone-device { position: relative; width: min(100%, 360px); height: min(720px, calc(100vh - 110px)); min-height: 520px; overflow: hidden; box-sizing: border-box; border: 9px solid #121318; border-radius: 44px; background: #edf3fb; box-shadow: 0 20px 55px rgba(0,0,0,.32), inset 0 0 0 1px rgba(255,255,255,.18); color: #162033; }\n.dsh-tavern-phone-screen { height: 100%; display: flex; flex-direction: column; overflow: hidden; background: linear-gradient(150deg,#dff8ff 0%,#b7dcff 25%,#314eae 56%,#071536 100%); }\n.dsh-tavern-phone-island { position: absolute; z-index: 4; top: 10px; left: 50%; width: 104px; height: 29px; transform: translateX(-50%); border-radius: 999px; background: #090b10; }\n.dsh-tavern-phone-statusbar { position: relative; z-index: 3; height: 49px; flex: none; display: flex; align-items: center; justify-content: space-between; box-sizing: border-box; padding: 7px 19px 0; color: #fff; font-size: 12px; font-weight: 800; text-shadow: 0 1px 3px rgba(0,0,0,.35); }\n.dsh-tavern-phone-status-icons { letter-spacing: 1px; }\n.dsh-tavern-phone-home { flex: 1; min-height: 0; padding: 32px 24px; }\n.dsh-tavern-phone-app { width: 68px; border: 0; padding: 0; background: transparent; color: #fff; cursor: pointer; text-align: center; text-shadow: 0 1px 4px rgba(0,0,0,.55); }\n.dsh-tavern-phone-app-icon { position: relative; width: 58px; height: 58px; display: grid; place-items: center; margin: 0 auto 7px; border-radius: 16px; background: linear-gradient(145deg,#4ed76f,#12a947); box-shadow: 0 8px 20px rgba(0,0,0,.22); color: #fff; text-shadow: none; }\n.dsh-tavern-phone-app-icon::before { content: \"\"; width: 31px; height: 25px; border-radius: 50%; background: #fff; }\n.dsh-tavern-phone-app-icon::after { content: \"\"; position: absolute; left: 16px; bottom: 14px; width: 10px; height: 10px; background: #fff; clip-path: polygon(0 0,100% 0,0 100%); transform: rotate(-10deg); }\n.dsh-tavern-phone-app-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 650; }\n.dsh-tavern-phone-page { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #f5f7fb; color: #172033; }\n.dsh-tavern-phone-nav { min-height: 48px; flex: none; display: grid; grid-template-columns: 56px minmax(0,1fr) 56px; align-items: center; padding: 0 8px; border-bottom: 1px solid #dce2eb; background: rgba(255,255,255,.94); }\n.dsh-tavern-phone-nav strong { overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }\n.dsh-tavern-phone-nav button { border: 0; background: transparent; color: #3478e5; cursor: pointer; font-size: 12px; }\n.dsh-tavern-phone-contact-list { min-height: 0; overflow-y: auto; background: #fff; }\n.dsh-tavern-phone-contact { width: 100%; display: grid; grid-template-columns: 42px minmax(0,1fr) auto; align-items: center; gap: 10px; box-sizing: border-box; border: 0; border-bottom: 1px solid #edf0f4; padding: 11px 14px; background: #fff; color: inherit; cursor: pointer; text-align: left; }\n.dsh-tavern-phone-avatar { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 13px; background: linear-gradient(145deg,#7b8cff,#5265d6); color: #fff; font-size: 17px; font-weight: 800; }\n.dsh-tavern-phone-contact-copy { min-width: 0; }\n.dsh-tavern-phone-contact-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 750; }\n.dsh-tavern-phone-contact-preview { display: block; margin-top: 4px; overflow: hidden; color: #89919f; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }\n.dsh-tavern-phone-contact-time { color: #a0a7b2; font-size: 9px; }\n.dsh-tavern-phone-empty { margin: auto; padding: 28px; color: #7d8694; text-align: center; font-size: 12px; line-height: 1.6; }\n.dsh-tavern-phone-messages { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 14px 12px; background: #eef1f6; }\n.dsh-tavern-phone-bubble { max-width: 82%; padding: 8px 10px; border-radius: 13px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.06); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-tavern-phone-bubble.user { align-self: flex-end; border-bottom-right-radius: 4px; background: #95e766; }\n.dsh-tavern-phone-bubble.assistant { align-self: flex-start; border-bottom-left-radius: 4px; }\n.dsh-tavern-phone-bubble.pending { opacity: .58; }\n.dsh-tavern-phone-bubble.failed { outline: 1px solid #e16a6a; }\n.dsh-tavern-phone-message-error { display: block; margin-top: 3px; color: #c54d4d; font-size: 9px; }\n.dsh-tavern-phone-compose { flex: none; display: flex; align-items: flex-end; gap: 7px; padding: 8px; border-top: 1px solid #dce2eb; background: #fff; }\n.dsh-tavern-phone-compose textarea { min-width: 0; flex: 1; resize: none; box-sizing: border-box; max-height: 96px; border: 1px solid #d4dae4; border-radius: 16px; padding: 7px 10px; background: #f7f8fa; color: #172033; font: inherit; font-size: 12px; line-height: 1.4; }\n.dsh-tavern-phone-compose button { width: 34px; height: 34px; flex: none; border: 0; border-radius: 50%; background: #2e79e8; color: #fff; cursor: pointer; font-size: 15px; }\n.dsh-tavern-phone-compose button:disabled { opacity: .4; cursor: default; }\n.dsh-tavern-phone-indicator { width: 96px; height: 4px; flex: none; margin: 7px auto 8px; border-radius: 999px; background: currentColor; opacity: .75; }\n.dsh-tavern-card-fields { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }\n.dsh-tavern-card-field { margin-bottom: 10px; }\n.dsh-tavern-card-field label { display: block; margin-bottom: 4px; color: var(--dsw-alias-label-secondary); font-size: 10px; font-weight: 700; }\n.dsh-tavern-card-field input,.dsh-tavern-card-field textarea { box-sizing: border-box; width: 100%; padding: 7px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 11px; line-height: 1.45; resize: vertical; }\n.dsh-tavern-card-field textarea { min-height: 76px; }\n.dsh-tavern-card-field textarea.large { min-height: 130px; }\n.dsh-tavern-card-advanced { margin: 10px 0; }\n.dsh-tavern-card-advanced summary { cursor: pointer; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 700; }\n.dsh-tavern-worldbook { margin-bottom: 14px; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; }\n.dsh-tavern-worldbook-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }\n.dsh-tavern-worldbook-title { color: var(--dsw-alias-label-secondary); font-size: 10px; font-weight: 700; }\n.dsh-tavern-worldbook-add { border: 1px solid rgba(166,107,53,.55); border-radius: 7px; background: rgba(166,107,53,.10); color: #a66b35; padding: 4px 8px; cursor: pointer; font-size: 11px; font-weight: 650; }\n.dsh-tavern-worldbook-add:hover { background: rgba(166,107,53,.20); }\n.dsh-tavern-worldbook-empty { padding: 10px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 8px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.6; }\n.dsh-tavern-worldbook-group + .dsh-tavern-worldbook-group { margin-top: 12px; }\n.dsh-tavern-worldbook-group-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 7px; color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-worldbook-group-head b { color: #a66b35; font-size: 11px; }\n.dsh-tavern-worldbook-entry { margin-bottom: 10px; padding: 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-worldbook-entry-head { color: #a66b35; cursor: pointer; font-size: 11px; font-weight: 700; }\n.dsh-tavern-worldbook-entry-body { padding-top: 9px; }\n.dsh-tavern-worldbook-entry-actions { display: flex; align-items: center; gap: 4px; }\n.dsh-tavern-worldbook-danger-zone { display: flex; justify-content: flex-end; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-worldbook-kind { border: 1px solid rgba(166,107,53,.45); border-radius: 999px; background: rgba(166,107,53,.08); color: #a66b35; cursor: pointer; padding: 2px 7px; font-size: 10px; }\n.dsh-tavern-worldbook-trigger { display: block; max-width: 100%; margin: 0 0 6px; padding: 1px 0; overflow: hidden; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 10px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-worldbook-trigger:hover { color: #a66b35; }\n.dsh-game-lore { margin: 8px 0; min-width: 0; }\n.dsh-game-lore > summary { cursor: pointer; padding: 8px 0; }\n.dsh-game-lore-body { font-size: 14px; line-height: 1.5; }\n.dsh-game-lore-body li { margin-block: 4px; }\n.dsh-game-lore-body li > span { margin-inline-end: 8px; }\n.dsh-game-lore :is(fieldset,textarea,select) { box-sizing: border-box; min-width: 0; max-width: 100%; }\n.dsh-game-lore :is(label,textarea) { display: block; margin-block: 6px; }\n.dsh-game-lore textarea { width: 100%; }\n.dsh-game-lore :is(pre,p) { white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-game-lore button { margin: 2px; }\n.dsh-tavern-worldbook-note { margin: -2px 0 8px; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.5; }\n.dsh-tavern-worldbook-sort { display: flex; align-items: center; gap: 7px; width: fit-content; margin: 2px 0 12px; padding: 4px 5px 4px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-secondary); cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,.04); }\n.dsh-tavern-worldbook-sort:focus-within { border-color: rgba(166,107,53,.65); box-shadow: 0 0 0 2px rgba(166,107,53,.12); }\n.dsh-tavern-worldbook-sort-icon { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; background: rgba(166,107,53,.12); color: #a66b35; font-size: 12px; font-weight: 800; }\n.dsh-tavern-worldbook-sort-label { font-size: 10px; font-weight: 700; white-space: nowrap; }\n.dsh-tavern-worldbook-sort-control { position: relative; display: inline-flex; align-items: center; }\n.dsh-tavern-worldbook-sort select { min-width: 76px; appearance: none; border: 0; border-radius: 6px; outline: 0; padding: 5px 24px 5px 8px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); cursor: pointer; font: inherit; font-size: 11px; font-weight: 700; }\n.dsh-tavern-worldbook-sort-chevron { position: absolute; right: 8px; top: 50%; transform: translateY(-58%); color: var(--dsw-alias-label-tertiary); pointer-events: none; font-size: 12px; }\n.dsh-tavern-worldbook-del { border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; padding: 2px 6px; font-size: 11px; }\n.dsh-tavern-worldbook-del:hover { color: #c45f5f; background: rgba(196,95,95,.12); }\n.dsh-tavern-worldbook-entry .dsh-tavern-card-field { margin-bottom: 6px; }\n.dsh-tavern-worldbook-entry .dsh-tavern-card-field:last-child { margin-bottom: 0; }\n.dsh-tavern-worldbook-editor { padding: 10px 12px 24px; overflow-y: auto; }\n.dsh-tavern-worldbook-summary { margin: 0 0 10px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.6; }\n.dsh-tavern-worldbook-editor-actions { position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: 6px; padding: 10px 0; background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-worldbook-entry details { margin-top: 7px; }\n.dsh-tavern-worldbook-entry summary { cursor: pointer; color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-worldbook-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 7px; }\n.dsh-tavern-worldbook-grid label { display: flex; flex-direction: column; gap: 3px; color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-worldbook-grid input,.dsh-tavern-worldbook-grid select { min-width: 0; padding: 6px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: var(--dsw-specific-input-major); color: inherit; }\n.dsh-tavern-worldbook-checks { display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 7px 0; color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-worldbook-checks label { display: inline-flex; align-items: center; gap: 4px; }\n.dsh-tavern-card-save { position: sticky; bottom: 0; display: flex; justify-content: flex-end; padding: 10px 0 2px; background: linear-gradient(transparent, var(--dsw-specific-sidebar-fill) 28%); }\n.dsh-tavern-script-row { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--dsw-alias-border-l3); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 11px; color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-script-info { flex: 1; min-width: 150px; line-height: 1.5; }\n.dsh-tavern-script-info b { color: #a66b35; }\n.dsh-tavern-script-hero { flex: none; margin: 10px 12px 0; padding: 12px; border: 1px solid rgba(166,107,53,.48); border-radius: 11px; background: rgba(166,107,53,.10); }\n.dsh-tavern-script-hero-title { color: #9a622f; font-size: 13px; font-weight: 800; cursor: pointer; }\n.dsh-tavern-script-hero-help { margin-top: 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.6; }\n.dsh-tavern-script-hero .dsh-tavern-script-row { border-top-color: rgba(166,107,53,.28); }\n.dsh-tavern-script-primary { border: 0; border-radius: 8px; padding: 6px 10px; background: #a66b35; color: #fff; cursor: pointer; font-size: 11px; font-weight: 700; }\n.dsh-tavern-script-primary:disabled { opacity: .5; cursor: default; }\n@keyframes dsh-tavern-pulse { from { opacity: .35; } to { opacity: 1; } }\n.dsh-card-primary { border: 0; border-radius: 8px; padding: 7px 14px; background: #9a622f; color: white; cursor: pointer; }\n.dsh-card-error { color: #c45f5f; font-size: 12px; }\n@media (max-width: 820px) {\n  .dsh-tavern-question { width: calc(100% - 24px); }\n}\n\n/* Compact writing-style navigation at the bottom of the status panel. */\n.dsh-tavern-style-guide > button {\n  display: flex; align-items: baseline; gap: 10px; width: 100%;\n  padding: 8px 0; border: 0; border-bottom: 1px solid var(--border, rgba(128,128,128,.16));\n  background: transparent; color: inherit; text-align: left; cursor: pointer;\n}\n.dsh-tavern-style-guide > button:last-child { border-bottom: 0; }\n.dsh-tavern-style-guide > button > span { flex-shrink: 0; font-size: 13px; }\n.dsh-tavern-style-guide > button > small { font-size: 11px; opacity: .65; }\n.dsh-tavern-style-guide > button:hover > span { text-decoration: underline; }\n.dsh-tavern-style-guide > button:disabled { opacity: .45; cursor: default; }\n\n.dsh-tavern-style-title { font-size: 17px; font-weight: 700; line-height: 1.5; margin-bottom: 8px; }\n\n/* The sidebar's translated, collapsed bottom panel extends beyond the viewport.\n   hidden still permits focus/scrollIntoView to scroll the whole fixed host,\n   stranding its tab bar above the viewport. Only pane content should scroll. */\nbody.dsh-tavern-shell-active [data-dsh-panel-host] { overflow: clip; }\n\n.dsh-tavern-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.dsh-tavern-history-action { appearance: none; border: 0; background: transparent; color: inherit; font: inherit; padding: 4px 6px; border-radius: 4px; cursor: pointer; }\n.dsh-tavern-history-action:hover:not(:disabled) { color: var(--dsw-alias-label-primary); background: rgba(128, 128, 128, .12); }\n.dsh-tavern-history-action:disabled { opacity: .45; cursor: default; }\n.dsh-tavern-history-selection { display: flex; align-items: center; justify-content: space-between; margin: 0 4px 7px; color: var(--dsw-alias-label-secondary); font-size: 12px; }\n\n/* Player notebook: fixed UI typography, independent of story font settings. */\n.dsh-ledger { font-size: 13px; line-height: 1.55; }\n.dsh-ledger button { cursor: pointer; color: inherit; }\n.dsh-ledger-toggle { display: flex; justify-content: space-between; width: 100%; padding: 0; border: 0; background: transparent; font-size: 14px; font-weight: 600; }\n.dsh-ledger-toggle span { font-size: 12px; font-weight: 400; opacity: .65; }\n.dsh-ledger-tabs { display: flex; gap: 3px; margin: 12px 0; padding: 3px; border-radius: 9px; background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,.12)); }\n.dsh-ledger-tabs button { display: flex; flex: 1; align-items: center; justify-content: center; gap: 6px; min-width: 0; border: 0; background: transparent; border-radius: 6px; padding: 6px 8px; font: inherit; color: var(--dsw-alias-label-secondary, inherit); }\n.dsh-ledger-tabs [aria-selected=\"true\"] { color: var(--dsw-alias-label-primary, inherit); background: var(--dsw-specific-sidebar-fill, Canvas); box-shadow: 0 1px 3px rgba(0,0,0,.12); font-weight: 600; }\n.dsh-ledger-count { font-size: 11px; opacity: .65; font-variant-numeric: tabular-nums; }\n.dsh-ledger .dsh-ledger-add, .dsh-ledger-actions button { border: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,.3)); background: transparent; color: var(--dsw-alias-label-primary, inherit); border-radius: 6px; padding: 5px 9px; font: inherit; }\n.dsh-ledger .dsh-ledger-add { font-size: 12px; }\n.dsh-ledger button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,.12)); }\n.dsh-ledger button:focus-visible { outline: 2px solid #a66b35; outline-offset: 2px; }\n.dsh-ledger-card { margin: 8px 0; padding: 10px; border: 1px solid var(--dsw-alias-border-subtle, #555); border-radius: 7px; overflow-wrap: anywhere; }\n.dsh-ledger-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }\n.dsh-ledger-actions { display: flex; flex-shrink: 0; gap: 5px; font-size: 12px; }\n.dsh-ledger p { margin: 5px 0; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-ledger small, .dsh-ledger-field-label { opacity: .65; }\n.dsh-ledger h4 { margin: 14px 0 6px; }\n.dsh-ledger-scene { margin: 8px 0 8px 8px; padding-left: 10px; border-left: 1px solid #a66b35; }\n.dsh-ledger-scene summary { cursor: pointer; overflow-wrap: anywhere; }\n.dsh-ledger-scene-content { padding: 5px 0; }\n.dsh-ledger-form { margin: 10px 0; padding: 10px; border: 1px solid #a66b35; border-radius: 6px; }\n.dsh-ledger-form label { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }\n.dsh-ledger-form input:not([type=\"checkbox\"]) { box-sizing: border-box; width: 100%; min-width: 0; padding: 6px; border: 1px solid #555; border-radius: 4px; color: inherit; background: transparent; font: inherit; }\n.dsh-ledger button:disabled { opacity: .45; cursor: default; }\n\n.dsh-tavern-panel-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; }\n.dsh-tavern-panel-tabs [aria-selected=\"true\"] { outline: 2px solid var(--dsw-alias-label-secondary, #ae793f); outline-offset: -2px; font-weight: 700; }\n.dsh-tavern-status-runtime > [role=\"tabpanel\"] { min-width: 0; width: 100%; }\n.dsh-tavern-status-runtime > [role=\"tabpanel\"][hidden] { display: none; }\n\n.dsh-tavern-choice-trigger:disabled { opacity: .5; cursor: not-allowed; }\n\n.dsh-tavern-image-preview { position: fixed; inset: 0; box-sizing: border-box; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 64px 20px 20px; border: 0; background: rgba(0,0,0,.92); overflow: hidden; }\n.dsh-tavern-image-preview::backdrop { background: rgba(0,0,0,.8); }\n.dsh-tavern-image-preview img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }\n.dsh-tavern-image-preview button { position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right)); min-height: 40px; padding: 8px 16px; border: 1px solid #aaa; border-radius: 8px; background: #fff; color: #111; cursor: pointer; font-size: 16px; }\n\n.dsh-tavern-error-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 12px; font-size: 12px; }\n.dsh-tavern-error-controls[hidden] { display: none; }\n.dsh-tavern-error-controls button { color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 5px; padding: 3px 8px; cursor: pointer; }\n\n/* Conversation groups are a sidebar projection, not folders in stored chat data. */\n.dsh-tavern-history-group { flex-shrink: 0; min-width: 0; }\n.dsh-tavern-history-group-toggle { display: flex; align-items: center; gap: 7px; width: 100%; padding: 9px 12px; border: 0; border-radius: 6px; background: transparent; color: inherit; text-align: left; cursor: pointer; }\n.dsh-tavern-history-group-toggle:hover { background: rgba(128,128,128,.12); }\n.dsh-tavern-history-group-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }\n.dsh-tavern-history-group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }\n.dsh-tavern-history-group-count { flex-shrink: 0; opacity: .6; font-size: 12px; }\n.dsh-tavern-history-group-items { padding-left: 10px; display: flex; flex-direction: column; gap: 4px; }\n\n.dsh-tavern-history-group-items .dsh-tavern-side-row-meta > span:last-child { white-space: nowrap; flex-shrink: 0; }\n\n.dsh-tavern-card-batch { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; }\n.dsh-tavern-card-batch .danger { color: #c34848; }\n.dsh-tavern-card-batch-count { color: var(--dsw-alias-label-secondary); font-size: 12px; padding: 0 4px; font-weight: 500; }\n.dsh-tavern-card-batch-notice { flex-basis: 100%; overflow-wrap: anywhere; font-size: 12px; margin-top: 4px; padding: 6px 10px; border-radius: 6px; background: rgba(166,107,53,.08); color: var(--dsw-alias-label-primary); }\n.dsh-tavern-card-batch-checkbox { flex: 0 0 18px; width: 18px; height: 18px; margin: 0 6px 0 2px; cursor: pointer; accent-color: #a66b35; border-radius: 4px; vertical-align: middle; }\n.dsh-tavern-library-card.selected { border-color: #a56d3c; background: rgba(145,92,44,.14); }\n\n.dsh-tavern-card-import-hint { padding: 12px 12px 4px; }\n.dsh-tavern-library > .dsh-tavern-card-batch { flex-shrink: 0; margin: 0 12px; padding: 10px 0 6px; gap: 10px; }\n.dsh-tavern-library > .dsh-tavern-card-batch + .dsh-tavern-library-search { margin-top: 12px; }\n\n/* The preparation dialog never exceeds the screen: its header, player name and start button stay\n   whole and only the opening preview shrinks. The preview sizes to its content; its frame keeps to\n   the free height and scrolls inside (upstream 5bb621f2 + c6b8b44f; tavernFrameViewportCap, Z94). */\n.dsh-tavern-card-picker:has(.dsh-tavern-greeting-preview) { display: flex; flex-direction: column; max-height: calc(100dvh - 48px); overflow: hidden; }\n/* In block pickers this is inert; avoid a descendant :has() before universal children. */\n.dsh-tavern-card-picker > * { flex-shrink: 0; }\n.dsh-tavern-card-picker:has(.dsh-tavern-greeting-preview) .dsh-tavern-card-picker-head { flex-wrap: wrap; }\n.dsh-tavern-opening-settings[hidden] { display: none; }\n.dsh-tavern-card-picker > .dsh-tavern-greeting-preview { height: auto; min-height: 120px; max-height: none; flex: 0 1 auto; overflow: auto; overscroll-behavior: contain; }\n.dsh-tavern-card-picker > .dsh-tavern-greeting-preview .dsh-tavern-message-frame-slot,\n.dsh-tavern-card-picker > .dsh-tavern-greeting-preview .dsh-tavern-message-frame { min-height: 0; }\n@media (max-width: 640px) {\n  .dsh-tavern-card-picker:has(.dsh-tavern-greeting-preview) { max-height: calc(100dvh - 24px); }\n}\n\n.dsh-tavern-worldbook-bound { padding: 8px 12px; font-size: 12px; text-align: left; overflow-wrap: anywhere; }\n.dsh-tavern-worldbook-new { margin: 12px 0 8px; padding: 8px 12px; }\n.dsh-tavern-worldbook > .dsh-tavern-script-row:first-child { border-top: 0; margin-top: 0; padding-top: 0; }\n\n/* Native database dashboard and companion views. */\n.dsh-sp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.dsh-sp-card{border:1px solid var(--border-color,#7775);border-radius:10px;padding:12px;margin:8px 0;overflow-wrap:anywhere}.dsh-sp-toggle{display:flex;gap:9px;align-items:flex-start;margin:10px 0}.dsh-sp-toggle small,.dsh-sp-field small{display:block;opacity:.72;margin-top:4px}.dsh-sp-field{display:flex;flex-direction:column;gap:5px;margin:10px 0}.dsh-sp-field input,.dsh-sp-field textarea,.dsh-sp-field select{min-width:0;width:100%;box-sizing:border-box}.dsh-sp-output{white-space:pre-wrap;overflow-wrap:anywhere;max-height:480px;overflow:auto;padding:12px;border-radius:8px;background:#8881}.dsh-sp-savebar{position:sticky;top:0;z-index:2;background:var(--background-color,var(--bg-color,#202126));padding:8px;border-radius:8px}.dsh-sp-advanced progress{width:100%;display:block}.dsh-sp-advanced fieldset{border:1px solid #8885;border-radius:8px;margin:12px 0}.dsh-migration-workbench nav{flex-wrap:wrap}.dsh-migration-workbench [aria-pressed=true]{box-shadow:inset 0 -2px currentColor}\n\n.dsh-v-companion{border-radius:12px;padding:12px;overflow:auto;max-height:calc(100vh - 160px)}.dsh-v-companion.floating{position:fixed;z-index:1000;inset:8vh 4vw 7vh 30vw;box-shadow:0 10px 80px #0009;background:var(--v-card,var(--background-color,#202126))}.dsh-v-companion.dense .dsh-sp-card{padding:8px;margin:3px 0}.dsh-v-companion dl{display:grid;grid-template-columns:minmax(65px,30%) 1fr;gap:6px}.dsh-v-companion dt{opacity:.7}.dsh-v-companion dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.dsh-v-graph{overflow:auto;border:1px solid #8885;border-radius:12px;padding:8px}.dsh-v-graph svg{width:100%;min-width:400px}.dsh-v-node{cursor:pointer}.dsh-v-calendar{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}.dsh-v-companion small{opacity:.65}@media(max-width:800px){.dsh-v-companion.floating{inset:5vh 2vw}.dsh-sp-grid{grid-template-columns:1fr}}\n\n.dsh-migration-workbench{font-family:system-ui,\"Microsoft YaHei\",sans-serif;font-size:13px;line-height:1.65;box-sizing:border-box;height:100%;min-height:0;overflow:auto;background:var(--dsw-alias-background-primary,#fff)}.dsh-migration-workbench>*{flex-shrink:0}.dsh-sp-savebar{background:var(--dsw-alias-background-primary,#fff);border:1px solid var(--dsw-alias-border-l2,#ddd)}.dsh-migration-workbench h3{font-size:16px}.dsh-migration-workbench h4{font-size:14px}.dsh-sp-card{background:var(--v-card,transparent)}.dsh-migration-workbench .dsh-v-companion input:not([type=checkbox]),.dsh-migration-workbench .dsh-v-companion textarea,.dsh-migration-workbench .dsh-v-companion select{color:inherit;background:var(--v-card,var(--dsw-specific-input-major,#f5f5f7))}\n\n.dsh-v-portrait{display:block;max-height:380px;max-width:100%;object-fit:contain;margin:10px auto;border-radius:8px}\n\n/* Shared page windows; body-level portals stay usable with either sidebar closed. */\n.dsh-floating-launchers{position:fixed;right:18px;bottom:82px;z-index:2147483000;display:flex;gap:6px;align-items:center;padding:7px;border-radius:18px;background:color-mix(in srgb,var(--dsw-bg-raised,#242834) 92%,transparent);border:1px solid #717c913f;box-shadow:0 5px 24px #0003}\n.dsh-floating-launcher,.dsh-floating-control{font:inherit;color:inherit;border:1px solid #8a95a343;background:var(--dsw-bg-raised,#292f3b);border-radius:10px;padding:7px 11px;cursor:pointer}\n.dsh-floating-launcher[aria-expanded=true]{border-color:#bb9361;color:#e4be86}\n.dsh-floating-window{position:fixed;display:flex;flex-direction:column;box-sizing:border-box;min-width:min(320px,calc(100vw - 16px));min-height:240px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);border:1px solid #8a95a35c;border-radius:16px;resize:both;overflow:hidden;background:var(--dsw-bg,#171b24);color:var(--dsw-fg,#e8edf6);box-shadow:0 15px 65px #0007;font-size:14px}\n.dsh-floating-titlebar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-shrink:0;padding:10px 14px;background:linear-gradient(105deg,#68523860,#202a3a);border-bottom:1px solid #8a95a333;cursor:grab;touch-action:none;user-select:none}\n.dsh-floating-titlebar strong{font-size:15px;white-space:nowrap}.dsh-floating-controls{display:flex;gap:5px;flex-wrap:wrap}.dsh-floating-control{font-size:12px;padding:5px 8px}\n.dsh-floating-content{flex:1;min-height:0;overflow:auto;padding:14px;overscroll-behavior:contain}\n.dsh-floating-content .dsh-v-companion.floating{position:static;inset:auto;width:auto;height:auto;max-height:none;box-shadow:none}\n.dsh-floating-error{padding:8px 14px;color:#ffb7b7;background:#7b25252e}\n[data-chat-flow-kind=context]:empty,[data-chat-flow-kind=assistant-step]:empty{display:none}\n@media(max-width:700px){.dsh-floating-launchers{right:8px;left:8px;bottom:70px;justify-content:center;flex-wrap:wrap}.dsh-floating-launcher{padding:6px 8px;font-size:12px}.dsh-floating-titlebar{align-items:flex-start;gap:6px;padding:8px}.dsh-floating-controls{justify-content:flex-end}.dsh-floating-control{font-size:11px;padding:4px}.dsh-floating-content{padding:9px}}\n\n.dsh-floating-launchers{color:var(--dsw-fg,#e8edf6)}\n.dsh-script-columns{display:grid;grid-template-columns:minmax(150px,25%) 1fr;gap:16px}.dsh-script-list{display:flex;flex-direction:column;gap:6px;align-items:stretch}.dsh-script-editor{min-width:0}.dsh-script-editor textarea{font-family:Consolas,monospace}\n\n/* The plugin dock shares the native composer flow, immediately before usage statistics. */\n.dsh-floating-launchers { position:relative; inset:auto; display:flex; flex-wrap:wrap; align-items:center; gap:6px; width:100%; padding:6px 0; z-index:30; pointer-events:auto; }\n.dsh-floating-launchers[data-plugin-dock=\"floating\"] { width:max-content; max-width:calc(100vw - 12px); padding:8px; background:var(--surface,#252938);border:1px solid #657089;border-radius:12px;box-shadow:0 8px 24px #0005; }\n.dsh-floating-launchers [hidden] { display:none!important; }\n.dsh-plugin-drag { cursor:grab; touch-action:none; background:none; color:inherit; border:0;font-size:22px; }\n.dsh-plugin-preset { border-color:#a288d3; }\n.dsh-plugin-companion { border-color:#bd8d69; }\n\n.dsh-database-navigation{display:flex;flex-wrap:wrap;gap:5px;padding:8px 0;border-block:1px solid #6d728633;margin:8px 0 14px}.dsh-database-navigation [aria-pressed=\"true\"]{background:#475d78;color:white}.dsh-workbench-floating .dsh-database-navigation{gap:8px;position:sticky;top:0;background:var(--surface,#20222d);z-index:4;padding:10px}.dsh-script-update-preview{padding:14px;border:1px solid #7286aa;border-radius:10px;margin-block:12px}\n\n.dsh-floating-launcher{display:inline-flex;align-items:center;gap:6px}.dsh-plugin-preset img{object-fit:contain;width:46px;height:46px}.dsh-plugin-companion>span:first-child{font-size:24px}.dsh-floating-launchers{min-height:58px}\n#izumi-floating-window-v1-panel.dsh-izumi-panel{position:relative!important;inset:auto!important;display:flex!important;opacity:1!important;visibility:visible!important;transform:none!important;pointer-events:auto!important;max-width:none!important;width:100%!important;height:100%!important;max-height:none!important;box-shadow:none!important;border:0!important;overflow:auto!important;flex-direction:column!important}\n#izumi-floating-window-v1-panel .dsh-izumi-body{padding:16px;flex:1;overflow:auto}#izumi-floating-window-v1-panel .dsh-izumi-item{padding:9px 10px;border-bottom:1px solid #aaa3}#izumi-floating-window-v1-panel .dsh-izumi-toggle{display:flex;gap:10px;align-items:center;cursor:pointer}#izumi-floating-window-v1-panel .dsh-izumi-body input:not([type=checkbox]){width:100%;box-sizing:border-box;padding:9px;border:1px solid #bfacc1;border-radius:8px;margin:8px 0}#izumi-floating-window-v1-panel footer{display:flex;flex-wrap:wrap;gap:14px;padding-block:12px}#izumi-floating-window-v1-panel .dsh-izumi-plan{padding:10px;display:flex;gap:10px;align-items:center}\n\n/* Only the original Izumi and V3 entry points float; other tools stay above composer statistics. */\n.dsh-original-floating-entry{position:fixed;z-index:1000000;width:70px;height:70px;border:0;padding:0;display:flex;align-items:center;justify-content:center;cursor:grab;touch-action:none;user-select:none;background:transparent;color:#d9bb80}\n.dsh-original-floating-entry[hidden]{display:none}\n.dsh-original-floating-entry:active{cursor:grabbing}.dsh-original-floating-entry:focus-visible{outline:2px solid #a5bcea;outline-offset:3px;border-radius:12px}.dsh-original-entry-preset img{width:70px;height:70px;object-fit:contain;pointer-events:none;filter:drop-shadow(0 4px 5px #0006)}\n.dsh-original-entry-companion{width:54px;height:54px;border-radius:50%;background:#27272c;border:1px solid #c8aa65;box-shadow:0 5px 20px #0005;font-size:31px}.dsh-original-entry-companion span{pointer-events:none}\n.dsh-floating-launchers[data-plugin-dock=\"anchored\"]{min-height:0;padding:7px;gap:8px;box-sizing:border-box;justify-content:flex-start}\n\n/* Fieldsets freeze edits while a script import preview is being reviewed. */\nfieldset.dsh-script-columns, fieldset.dsh-migration-toolbar {border:0; margin:0; padding:0; min-inline-size:0;}\n\n/* Plugin ownership matches the separate extensions in SillyTavern. */\n.dsh-plugin-panel{padding:14px;box-sizing:border-box;height:100%;overflow:auto;background:var(--dsw-alias-background-primary,#fff);color:var(--dsw-alias-label-primary,#222)}.dsh-plugin-tabs,.dsh-plugin-breadcrumb{display:flex;align-items:center;gap:10px;margin:0 0 18px}.dsh-extension-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}.dsh-extension-grid .dsh-sp-card{padding:20px}.dsh-plugin-panel .dsh-tavern-btn{margin:5px}.dsh-plugin-tabs [aria-pressed=true]{box-shadow:inset 0 -2px currentColor}\n.dsh-sp-shell{height:100%;min-height:0;display:flex;color:#d8dee1;background:#22272b;font-family:system-ui,'Microsoft YaHei',sans-serif;font-size:13px;line-height:1.6}.dsh-sp-sidebar{width:208px;flex:0 0 208px;box-sizing:border-box;padding:20px 10px;overflow:auto;background:#1d2327;border-right:1px solid #333a3f}.dsh-sp-sidebar.is-collapsed{display:none}.dsh-sp-brand{display:flex;gap:10px;align-items:center;margin:0 4px 30px}.dsh-sp-brand>b{width:36px;height:36px;display:grid;place-items:center;background:#7ed4c8;color:#183e3b;border-radius:6px;font-size:11px}.dsh-sp-brand strong,.dsh-sp-brand small{display:block}.dsh-sp-brand strong{color:#f0f4f4;font-size:15px}.dsh-sp-brand small,.dsh-sp-nav-group>small{font-size:11px;color:#919ca2}.dsh-sp-mode{margin:0 0 16px;width:100%;padding:9px;border:1px solid #384248;border-radius:6px;background:transparent;color:#c5cdd0;cursor:pointer}.dsh-sp-nav-group>small{display:block;padding:9px 12px}.dsh-sp-nav-group>button{display:block;width:100%;text-align:left;padding:11px 12px;background:none;border:0;border-radius:5px;color:#cbd2d4;font-size:13px;cursor:pointer;margin:0 0 2px}.dsh-sp-nav-group>button[aria-current=page]{background:#7ed4c8;color:#173b37;font-weight:600}.dsh-sp-nav-group>button:hover{background:#39494a}.dsh-sp-nav-group>button[aria-current=page]:hover{background:#8adccd}.dsh-sp-main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}.dsh-sp-page-header{height:54px;display:flex;gap:14px;align-items:center;padding:0 20px;background:#1f2529;border-bottom:1px solid #343c41;flex:none}.dsh-sp-page-header h2{font-size:20px;line-height:1;margin:0;flex:1}.dsh-sp-page-header button{border:0;background:none;color:#cbd4d8;cursor:pointer}.dsh-sp-page-content{padding:20px;overflow:auto;flex:1;min-height:0}.dsh-sp-page-content h3{font-size:16px;margin:0 0 14px}.dsh-sp-page-content h4{font-size:14px;margin:12px 0}.dsh-sp-shell .dsh-sp-card,.dsh-sp-shell fieldset{background:#232a2f;border:1px solid #343d43;border-radius:6px;padding:18px;margin:0 0 16px}.dsh-sp-shell input:not([type=checkbox]):not([type=range]),.dsh-sp-shell select,.dsh-sp-shell textarea{background:#2c343a;color:#d9e0e3;border:1px solid #384249;border-radius:5px;padding:8px;box-sizing:border-box}.dsh-sp-shell .dsh-tavern-btn{background:#2e383e;color:#dce3e5;border:1px solid #39444b;border-radius:5px;padding:8px 12px;cursor:pointer}.dsh-sp-shell .dsh-tavern-btn:disabled{opacity:.5;cursor:default}.dsh-sp-shell .dsh-sp-savebar{background:#232a2f;border:0;padding:0 0 12px;position:static}.dsh-sp-shell .dsh-sp-grid{gap:16px}.dsh-sp-shell .dsh-sp-output{background:#1d2327}.dsh-sp-shell input[type=checkbox]{accent-color:#7ed4c8}.dsh-sp-subnav{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}.dsh-sp-notice{padding:10px;background:#394344;border-radius:4px}.dsh-floating-content:has(>.dsh-sp-shell){padding:0;overflow:hidden}.dsh-sp-shell table{width:100%;border-collapse:collapse}.dsh-sp-shell th,.dsh-sp-shell td{border-bottom:1px solid #384247;padding:8px;text-align:left}\n@media(max-width:740px){.dsh-sp-sidebar{width:160px;flex-basis:160px}.dsh-sp-page-content{padding:12px}.dsh-sp-brand{gap:6px}.dsh-sp-brand strong{font-size:12px}}\n\n.dsh-tavern-play-management{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.dsh-tavern-play-management button{max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n\n.dsh-sp-data-columns{display:grid;grid-template-columns:1fr 1fr;gap:18px}.dsh-sp-data-columns .dsh-sp-card{margin:0 0 16px;padding:20px;line-height:1.6}.dsh-sp-data-columns h3{margin:0 0 24px}.dsh-sp-data-columns h4{margin:20px 0 8px}.dsh-sp-data-columns hr{border:0;border-top:1px solid #343c41;margin:24px 0}.dsh-sp-button-row{display:flex;gap:8px;flex-wrap:wrap}.dsh-sp-button-row>*{flex:1}.dsh-sp-data-columns input[type=file]{max-width:200px}@media(max-width:900px){.dsh-sp-data-columns{grid-template-columns:1fr}}\n\n.dsh-floating-content:has(>.dsh-plugin-panel){padding:0;background:#24292e;color:#e3e8e7}.dsh-plugin-panel{box-sizing:border-box;min-height:100%;background:#24292e;color:#e3e8e7;padding:20px;color-scheme:dark}.dsh-plugin-panel .dsh-sp-card{background:#282f35;border:1px solid #3b434a;border-radius:8px;padding:16px;margin:12px 0}.dsh-plugin-panel input,.dsh-plugin-panel textarea,.dsh-plugin-panel select{color:#e3e8e7;background:#303840;border:1px solid #48525c;border-radius:5px;padding:7px}.dsh-plugin-panel button{font:inherit}.dsh-plugin-panel .dsh-tavern-preset-row,.dsh-plugin-panel .dsh-tavern-prompt-row,.dsh-plugin-panel .dsh-tavern-card-advanced{background:#24292e;color:#e3e8e7}.dsh-plugin-panel .dsh-sp-field textarea{width:100%;box-sizing:border-box}.dsh-plugin-tabs{margin:18px 0}.dsh-plugin-tabs button[aria-pressed=true]{background:#80d4ca;color:#152b29}\n\n.dsh-sp-button-row>*{flex:1 1 180px;min-width:150px;white-space:nowrap;text-align:center}.dsh-audio-settings li{display:flex;align-items:center;gap:8px;margin:8px 0}.dsh-audio-settings li>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dsh-plugin-breadcrumb{position:relative}.dsh-sp-data-columns .dsh-tavern-btn{display:inline-block;margin:3px 3px 3px 0}\n\n.dsh-plugin-panel{--dsw-alias-label-primary:#e3e8e7;--dsw-alias-label-secondary:#b2bcc5;--dsw-alias-label-tertiary:#98a4ae;--dsw-alias-text-l2:#b2bcc5;--dsw-alias-background-primary:#24292e;--dsw-alias-bg-base:#24292e;--dsw-alias-border-l2:#48525c;--dsw-alias-border-l3:#3b444c;--dsw-specific-input-major:#303840;--dsw-specific-input-minor:#303840;--dsw-specific-sidebar-fill:#24292e}\n\n/* Compact plugin shortcuts use the native usage-row typography and quiet buttons. */\n.dsh-floating-launchers[data-plugin-dock=\"anchored\"]{padding:2px 0;gap:4px;font:inherit;color:var(--dsw-fg-muted,#9299a8)}\n.dsh-floating-launchers[data-plugin-dock=\"anchored\"] .dsh-floating-launcher{font-family:inherit;font-size:12px;line-height:20px;font-weight:400;color:inherit;background:transparent;border:1px solid transparent;border-radius:6px;padding:1px 6px;box-shadow:none;min-height:0}\n.dsh-floating-launchers[data-plugin-dock=\"anchored\"] .dsh-floating-launcher:hover,.dsh-floating-launchers[data-plugin-dock=\"anchored\"] .dsh-floating-launcher[aria-expanded=\"true\"]{color:var(--dsw-fg,#d9dee8);background:var(--dsw-bg-hover,#ffffff0d);border-color:var(--dsw-border,#ffffff18)}\n\n.dsh-sp-four-panels{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}.dsh-sp-four-panels>.dsh-sp-card{min-width:0}.dsh-sp-four-panels select,.dsh-sp-four-panels textarea{width:100%;box-sizing:border-box}.dsh-sp-entry-list{max-height:340px;overflow:auto}.dsh-sp-table-checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}.dsh-sp-four-panels fieldset{min-width:0;margin:12px 0;border:1px solid var(--dsw-border,#ffffff22)}@media(max-width:900px){.dsh-sp-four-panels{grid-template-columns:1fr}}\n\n.dsh-floating-launchers[data-plugin-dock=\"anchored\"]{background:transparent;border:0;border-radius:0;box-shadow:none;justify-content:center;min-height:22px}\n\n.dsh-worldbook-global{border:1px solid var(--border-color,#454550);border-radius:10px;padding:14px;margin-bottom:18px;background:var(--bg-secondary,rgba(128,128,128,.05))}\n.dsh-worldbook-global h3{font-size:14px;margin:0 0 10px}.dsh-worldbook-chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.dsh-worldbook-global input[type=search],.dsh-tavern-resource-body>input[type=search]{box-sizing:border-box;width:100%;padding:9px 12px;border:1px solid var(--border-color,#454550);border-radius:7px;color:inherit;background:transparent;margin-bottom:10px}\n.dsh-worldbook-search-results{max-height:200px;overflow:auto;display:grid;gap:8px}.dsh-worldbook-search-results label{display:flex;align-items:center;gap:8px;padding:5px}\n\n.dsh-input-edit-dialog{width:min(640px,90vw);padding:20px;color:var(--dsh-fg,#e6e6ec);background:var(--dsh-bg,#24252b);border:1px solid #555;border-radius:12px}.dsh-input-edit-dialog textarea{width:100%;box-sizing:border-box;color:inherit;background:#17191e;padding:10px}.dsh-input-edit-dialog::backdrop{background:#0008}\n\n/* Original extensions keep their own menu nodes and click listeners. */\n#dsh-tavern-legacy-menus{font:13px/1.5 var(--dsw-font-sans,system-ui);color:var(--dsw-fg,#e3e6ed)}\n#dsh-tavern-legacy-menus .dsh-legacy-menu{position:fixed;width:min(310px,calc(100vw - 16px));max-height:min(70vh,540px);overflow:auto;padding:6px;background:var(--dsw-bg-raised,#252938);border:1px solid var(--dsw-border,#64708966);border-radius:10px;box-shadow:0 8px 28px #0005}\n#dsh-tavern-legacy-menus [hidden]{display:none!important}\n#dsh-tavern-legacy-menus :is(button,a,[role=menuitem],.list-group-item){box-sizing:border-box;display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;text-decoration:none}\n#dsh-tavern-legacy-menus :is(button,a,[role=menuitem],.list-group-item):is(:hover,:focus-visible){background:var(--dsw-bg-hover,#ffffff12);outline:1px solid var(--dsw-border,#ffffff30)}\n#dsh-tavern-legacy-menus .fa-fw{min-width:18px;text-align:center}\n\n.dsh-tavern-prompt-row.role-regex > .dsh-tavern-prompt-head{grid-template-columns:auto minmax(0,1fr) auto}\n\n/* Worldbook bindings: existing relationships lead; additions stay folded. */\n.dsh-tavern-worldbook-bindings { margin: 0 0 16px; padding: 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; color: var(--dsw-alias-label-primary); }\n.dsh-tavern-worldbook-bindings-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; font-weight: 600; }\n.dsh-tavern-worldbook-bindings-count { color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 400; }\n.dsh-tavern-worldbook-bound-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }\n.dsh-tavern-worldbook-bound-card { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 9px 10px; border-radius: 7px; background: var(--dsw-specific-input-major); }\n.dsh-tavern-worldbook-bound-name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; font-weight: 500; }\n.dsh-tavern-worldbook-binding-link { flex-shrink: 0; padding: 3px 0 3px 6px; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11px; cursor: pointer; }\n.dsh-tavern-worldbook-binding-link:hover:not(:disabled) { color: var(--dsw-alias-label-primary); text-decoration: underline; }\n.dsh-tavern-worldbook-binding-add { margin-top: 10px; }\n.dsh-tavern-worldbook-binding-add summary { width: fit-content; padding: 3px 0; color: var(--dsw-alias-label-secondary); font-size: 11px; cursor: pointer; }\n.dsh-tavern-worldbook-binding-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }\n.dsh-tavern-worldbook-binding-form select { flex: 1 1 170px; min-width: 0; max-width: 100%; height: 32px; padding: 0 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 12px; }\n.dsh-tavern-worldbook-binding-confirm { min-height: 32px; padding: 4px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }\n.dsh-tavern-worldbook-bindings button:disabled { opacity: .45; cursor: default; }\n.dsh-tavern-worldbook-bindings :is(button, summary, select):focus-visible { outline: 2px solid var(--dsw-alias-label-secondary); outline-offset: 3px; }\n.dsh-tavern-worldbook-binding-empty, .dsh-tavern-worldbook-binding-hint { margin: 6px 0 0; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.6; }\n\n.dsh-tavern-preset-drag { cursor: grab; flex: none; padding: 4px 8px; border: 0; background: transparent; color: inherit; font-size: 20px; }\n.dsh-tavern-preset-drag:active { cursor: grabbing; }\n.dsh-tavern-preset-drop { height: 20px; line-height: 18px; box-sizing: border-box; border: 1px solid transparent; border-radius: 6px; text-align: center; font-size: 12px; color: var(--dsw-alias-label-secondary); }\n\n.dsh-tavern-preset-entry-head.has-drag { grid-template-columns: auto minmax(0, 1fr) auto; }\n\n/* Profile scope: current game, future games, and library browsing are separate. */\n.dsh-tavern-profile-controls { display: grid; gap: 18px; padding: 16px 18px 0; }\n.dsh-tavern-profile-game { padding: 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-specific-input-major); }\n.dsh-tavern-profile-section-title { font-size: 12px; font-weight: 600; margin-bottom: 9px; }\n.dsh-tavern-profile-current, .dsh-tavern-profile-library-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }\n.dsh-tavern-profile-current { justify-content: space-between; }\n.dsh-tavern-profile-current strong { font-size: 16px; overflow-wrap: anywhere; }\n.dsh-tavern-profile-current .dsh-tavern-user-profile-actions { margin: 0; }\n.dsh-tavern-profile-controls select { min-width: 0; max-width: 100%; padding: 7px 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: var(--dsw-specific-input-major); color: inherit; font: inherit; }\n.dsh-tavern-profile-library-bar select { flex: 1; }\n.dsh-tavern-profile-default { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; align-items: center; }\n.dsh-tavern-profile-controls small { display: block; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 1.5; margin-top: 6px; }\n.dsh-tavern-profile-default small { grid-column: 1 / -1; margin: 0; }\n.dsh-tavern-profile-library { border-top: 1px solid var(--dsw-alias-border-l2); padding-top: 16px; }\n.dsh-tavern-profile-update { margin-top: 12px; display: grid; justify-items: start; gap: 8px; font-size: 12px; line-height: 1.5; }\n.dsh-tavern-profile-choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }\n.dsh-tavern-profile-choices p { flex-basis: 100%; margin: 0; font-size: 11px; color: var(--dsw-alias-label-tertiary); }\n.dsh-tavern-history-window { min-height: 0; display: flex; flex-direction: column; flex: 1; }\n.dsh-tavern-history-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; position: sticky; top: 0; z-index: 2; background: var(--dsw-specific-input-major); }\n.dsh-tavern-history-controls small { color: var(--dsw-alias-label-tertiary); }\n\n/* Shared in-app text prompt. Replaces window.prompt, which Electron never implements;\n   every previous caller failed silently on desktop. */\n.dsh-tavern-prompt {\n  box-sizing: border-box; position: fixed; inset: 0; margin: auto;\n  width: min(400px, calc(100vw - 32px)); height: fit-content; max-height: calc(100vh - 32px);\n  padding: 16px; border: 1px solid var(--dsw-alias-border-l2);\n  border-radius: 14px; background: var(--dsw-specific-sidebar-fill);\n  color: var(--dsw-alias-label-primary); box-shadow: 0 18px 54px rgba(0, 0, 0, .35);\n}\n.dsh-tavern-prompt::backdrop { background: rgba(0, 0, 0, .52); }\n.dsh-tavern-prompt-panel { display: flex; flex-direction: column; gap: 10px; }\n.dsh-tavern-prompt-title { font-size: 15px; font-weight: 700; }\n.dsh-tavern-prompt-input {\n  box-sizing: border-box; width: 100%; padding: 8px 10px;\n  border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px;\n  background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 13px;\n}\n.dsh-tavern-prompt-input:focus-visible { outline: 2px solid #a66b35; outline-offset: 1px; }\n.dsh-tavern-prompt-error { color: #c45f5f; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }\n.dsh-tavern-prompt-actions { display: flex; justify-content: flex-end; gap: 8px; }\n\n.dsh-tavern-settings-text {\n  box-sizing: border-box; width: min(220px, 100%); padding: 7px 9px;\n  border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px;\n  background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 13px;\n}\n.dsh-tavern-settings-text:focus-visible { outline: 2px solid #a66b35; outline-offset: 1px; }\n\n/* Selectively ported upstream interaction rules (2026-09-21). */\n.dsh-tavern-presets.is-dragging .dsh-tavern-preset-drop { border: 1px dashed #a66b35; }\n.dsh-tavern-presets.is-dragging .is-drop-target { outline: 2px solid #a66b35; outline-offset: -2px; }\n.dsh-tavern-presets.is-dragging .dsh-tavern-prompt-row.is-drop-target { outline: none; box-shadow: 0 -3px #a66b35; }\n.dsh-tavern-message-frame-slot > iframe.dsh-tavern-message-frame:fullscreen { width: 100vw !important; height: 100vh !important; max-height: none !important; background: var(--dsw-alias-bg-base, Canvas); }\n.dsh-tavern-immersive-header { display: none !important; }\n.dsh-tavern-restore-header { align-self: center; flex: none; border: 1px solid var(--dsw-alias-border-l2); border-top: 0; border-radius: 0 0 9px 9px; padding: 2px 14px; background: var(--dsw-specific-sidebar-fill); color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11px; cursor: pointer; }\n.dsh-tavern-restore-header[hidden] { display: none !important; }\n.dsh-tavern-restore-header:focus-visible { outline: 2px solid var(--dsw-alias-label-primary); outline-offset: 2px; }\n\n/* Card organization, adopted from pinned upstream. */\n.dsh-tavern-card-organization { display: flex; gap: 10px; align-items: center; margin: 12px 0; }\n.dsh-tavern-card-organization > .dsh-tavern-library-search { flex: 1; width: 0; min-width: 80px; margin: 0; }\n.dsh-tavern-group-picker { position: relative; flex: 0 1 160px; min-width: 105px; }\n.dsh-tavern-group-picker > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; padding: 0 12px; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); border-radius: 9px; background: var(--dsw-specific-input-major, #ffffff08); cursor: pointer; list-style: none; transition: border-color .15s, background .15s; }\n.dsh-tavern-group-picker > summary::-webkit-details-marker { display: none; }\n.dsh-tavern-group-picker > summary > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-group-picker[open] > summary { border-color: rgba(166,107,53,.55); background: rgba(166,107,53,.08); }\n.dsh-tavern-group-picker > summary > span:last-child { opacity: .6; transition: transform .15s; }\n.dsh-tavern-group-picker[open] > summary > span:last-child { transform: rotate(180deg); }\n.dsh-tavern-group-picker > summary:focus-visible { outline: 2px solid rgba(166,107,53,.6); outline-offset: 2px; }\n.dsh-tavern-group-menu { position: absolute; top: calc(100% + 6px); left: 0; width: min(220px, 75vw); z-index: 60; border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 12px; padding: 5px; background: var(--dsw-specific-sidebar-fill, #202124); box-shadow: 0 8px 24px #0003; animation: tavern-group-menu-in .12s ease-out; }\n.dsh-tavern-group-options { max-height: 280px; overflow-y: auto; }\n.dsh-tavern-group-menu button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 7px 11px; border: 0; background: transparent; color: inherit; text-align: left; font: inherit; font-size: 13px; line-height: 1.4; cursor: pointer; border-radius: 7px; overflow-wrap: anywhere; transition: background .12s, color .12s; }\n.dsh-tavern-group-menu button:hover, .dsh-tavern-group-menu button:focus-visible { background: var(--dsw-specific-input-major, #ffffff12); }\n.dsh-tavern-group-menu button[aria-pressed=\"true\"] { font-weight: 500; color: #c59463; background: rgba(166,107,53,.13); }\n.dsh-tavern-group-options button > span { width: 16px; flex-shrink: 0; order: 1; margin-left: auto; text-align: center; }\n.dsh-tavern-group-menu-footer { border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); margin: 5px 5px 0; padding-top: 5px; }\n.dsh-tavern-group-menu-footer button { font-size: 12px; color: var(--dsw-alias-label-secondary); min-height: 32px; padding-left: 6px; }\n.dsh-tavern-group-manager { width: min(440px, calc(100vw - 32px)); max-height: 80vh; border: 1px solid var(--dsw-alias-border-l2, #454750); border-radius: 12px; background: var(--dsw-specific-sidebar-fill, #202124); color: var(--dsw-alias-label-primary, #eee); padding: 0; }\n.dsh-tavern-group-manager::backdrop { background: #0008; }\n.dsh-tavern-group-manager-content { padding: 20px; }\n.dsh-tavern-group-manager-head, .dsh-tavern-group-manager-row, .dsh-tavern-group-manager-footer { display: flex; align-items: center; gap: 8px; }\n.dsh-tavern-group-manager-head { justify-content: space-between; margin-bottom: 12px; }\n.dsh-tavern-group-manager-head h3 { margin: 0; font-size: 16px; }\n.dsh-tavern-group-manager-row { padding: 10px 0; border-bottom: 1px solid var(--dsw-alias-border-l2, #454750); }\n.dsh-tavern-group-manager-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n.dsh-tavern-group-manager-footer { margin-top: 18px; flex-wrap: wrap; }\n.dsh-tavern-card-row-menu { flex: none; }\n.dsh-tavern-card-row-menu > summary { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 5px; list-style: none; cursor: pointer; color: var(--dsw-alias-label-secondary); font-size: 18px; }\n.dsh-tavern-card-row-menu > summary::-webkit-details-marker { display: none; }\n.dsh-tavern-card-row-menu > summary:hover, .dsh-tavern-card-row-menu[open] > summary { background: var(--dsw-specific-input-major, #ffffff12); color: var(--dsw-alias-label-primary); }\n.dsh-tavern-card-row-popup { position: fixed; inset: auto; margin: 0; z-index: 1000; width: 168px; max-width: calc(100vw - 24px); box-sizing: border-box; overflow-y: auto; padding: 4px; border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 7px; background: var(--dsw-specific-sidebar-fill, #202124); box-shadow: 0 4px 14px #0003; }\n.dsh-tavern-card-row-menu-title { padding: 5px 8px; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-card-row-popup button { display: flex; gap: 8px; align-items: center; width: 100%; min-height: 30px; border: 0; border-radius: 4px; padding: 5px 8px; background: transparent; color: inherit; text-align: left; font: inherit; font-size: 12px; line-height: 20px; overflow-wrap: anywhere; cursor: pointer; }\n.dsh-tavern-card-row-popup button > span { width: 12px; flex-shrink: 0; order: 1; margin-left: auto; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-card-row-popup button:hover, .dsh-tavern-card-row-popup button:focus-visible { background: var(--dsw-specific-input-major, #ffffff12); }\n.dsh-tavern-group-add { display: block; margin: 12px auto; padding: 7px 14px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; }\n.dsh-tavern-group-add:hover { background: var(--dsw-specific-input-major, #ffffff12); color: var(--dsw-alias-label-primary); }\n.dsh-tavern-group-add-list { max-height: min(48vh, 360px); overflow-y: auto; margin-top: 12px; }\n.dsh-tavern-group-add-list label { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 6px; cursor: pointer; }\n.dsh-tavern-group-add-list label:hover { background: var(--dsw-specific-input-major, #ffffff12); }\n.dsh-tavern-group-add-list span { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }\n.dsh-tavern-group-add-list small { display: block; margin-top: 3px; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-group-menu[popover] { position: fixed; inset: auto; margin: 0; overflow-y: auto; color: var(--dsw-alias-label-primary); }\n\n/* On-demand, bounded model request context. */\n.dsh-tavern-full-context { box-sizing: border-box; width: 100%; min-width: 0; padding: 24px clamp(16px, 3vw, 40px) 32px; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }\n.dsh-context-header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 14px; }\n.dsh-context-header h3 { margin: 0; font-size: 18px; line-height: 1.5; font-weight: 600; }\n.dsh-context-header p { margin: 4px 0 0; font-size: 12px; color: var(--dsw-alias-label-tertiary); }\n.dsh-tavern-full-context button { flex: none; padding: 6px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; transition: background .15s; }\n.dsh-tavern-full-context button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }\n.dsh-tavern-full-context button:disabled { opacity: .5; cursor: default; }\n.dsh-context-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 18px; color: var(--dsw-alias-label-secondary); font-size: 12px; }\n.dsh-context-meta time { color: var(--dsw-alias-label-tertiary); }\n.dsh-context-badge { padding: 2px 8px; border-radius: 6px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-context-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }\n.dsh-context-archive { min-width: 0; max-width: 100%; margin-top: 12px; }\n.dsh-context-archive-toolbar { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin: 8px 0; }\n.dsh-context-archive-toolbar label { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 6px; max-width: 100%; }\n.dsh-context-archive-toolbar input { box-sizing: border-box; width: 6em; max-width: 100%; color: inherit; background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; padding: 6px; }\n.dsh-context-archive article { min-width: 0; max-width: 100%; padding: 12px 0; border-bottom: 1px solid var(--dsw-alias-border-l2); }\n.dsh-context-toolbar input { flex: 1 1 220px; min-width: 0; box-sizing: border-box; padding: 8px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-base); color: inherit; font: inherit; }\n.dsh-context-toolbar input::placeholder { color: var(--dsw-alias-label-tertiary); }\n.dsh-tavern-full-context :is(button,input,summary):focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }\n.dsh-context-list { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; }\n.dsh-context-list details + details { border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-context-list summary { display: flex; align-items: center; gap: 10px; padding: 12px 14px; cursor: pointer; list-style: none; border-radius: 8px; }\n.dsh-context-list summary::-webkit-details-marker { display: none; }\n.dsh-context-list summary:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-context-chevron { flex: none; width: 12px; color: var(--dsw-alias-label-tertiary); font-size: 20px; line-height: 20px; transition: transform .15s; }\n.dsh-context-list details[open] > summary .dsh-context-chevron { transform: rotate(90deg); }\n.dsh-context-section-title { min-width: 0; flex: 1; font-weight: 500; }\n.dsh-context-count { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-tertiary); }\n.dsh-context-list pre { margin: 0; padding: 16px 20px; border-top: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); font: 12px/1.8 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-context-footnote { margin: 14px 2px 0; font-size: 11px; color: var(--dsw-alias-label-tertiary); }\n.dsh-context-empty { margin: 0; padding: 28px 16px; text-align: center; color: var(--dsw-alias-label-tertiary); }\n.dsh-tavern-full-context [role=alert] { color: var(--dsw-alias-state-error-primary); }\n@media (max-width: 600px) { .dsh-context-toolbar input { flex-basis: 100%; } .dsh-context-list summary { padding: 10px; gap: 6px; } .dsh-context-list pre { padding: 12px; } }\n.dsh-context-list .dsh-context-source { margin: 8px 14px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; }\n.dsh-context-list .dsh-context-source > summary { font-size: 12px; color: var(--dsw-alias-label-tertiary); padding: 8px 10px; }\n.dsh-context-part-label { padding: 8px 20px; font-size: 12px; color: var(--dsw-alias-label-tertiary); }\n\n/* Compact controls inside the existing floating settings workspace. */\n.dsh-play-settings .dsh-plugin-panel{min-height:0;padding:16px;border-radius:8px}.dsh-play-settings .dsh-tavern-settings-select{flex:0 0 auto;height:36px;min-height:36px;max-width:100%;width:100%}.dsh-play-settings fieldset{border:1px solid #48525c;border-radius:8px;padding:12px}.dsh-play-settings label:has(>input[type=checkbox]){flex-direction:row;align-items:center;gap:10px;padding:6px 0}.dsh-play-settings input[type=checkbox]{width:16px;height:16px;flex:0 0 16px}.dsh-play-settings>details{margin:12px 0;border:1px solid #48525c;border-radius:8px}.dsh-play-settings>details>summary{padding:12px;cursor:pointer}.dsh-play-settings>button{margin:6px}\n\n/* The native row uses flex:none groups; wrap against the conversation pane, not the viewport. */\n[class*=\"_titleRow\"]:has(.dsh-tavern-play-management){flex-wrap:wrap;gap:8px;min-width:0;height:auto}\n[class*=\"_titleCluster\"]:has(.dsh-tavern-play-management){flex:1 1 320px;flex-wrap:wrap;gap:8px;min-width:0;max-width:100%}\n[class*=\"_headerActions\"]:has(.dsh-tavern-play-management){flex:1 1 260px;flex-wrap:wrap;min-width:0;max-width:100%}\n[class*=\"_headerUtilities\"]:has(.dsh-tavern-export-action){flex:0 1 auto;flex-wrap:wrap;min-width:0;max-width:100%;margin-left:auto}\n[data-slot=\"conversation.session.header.actions\"]:has(.dsh-tavern-play-management),[data-slot=\"conversation.session.header.utilities\"]:has(.dsh-tavern-export-action){flex-wrap:wrap;min-width:0;max-width:100%}\n.dsh-tavern-play-management{flex:1 1 auto;min-width:0;max-width:100%}\n.tavern-mvu-version{min-width:0;max-width:100%;overflow-wrap:anywhere;white-space:normal;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-secondary)}\n.dsh-tavern-play-management .dsh-tavern-player-action{box-sizing:border-box;min-width:0;max-width:min(360px,100%)}\n\n/* Worldbook entries put the editable text ahead of occasional configuration. */\n.dsh-tavern-worldbook-entry > .dsh-tavern-worldbook-entry-head { font-size: 14px; font-weight: 700; line-height: 1.6; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }\n.dsh-tavern-worldbook-entry-actions { gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }\n.dsh-tavern-worldbook-entry-actions > label { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-worldbook-entry-actions input { margin: 0; }\n.dsh-tavern-worldbook-content > label { font-size: 12px; color: var(--dsw-alias-label-primary); margin-bottom: 7px; }\n.dsh-tavern-worldbook-content textarea.large { min-height: 280px; max-height: 70vh; padding: 12px; font-size: 13px; line-height: 1.75; background: var(--dsw-specific-input-major); }\n.dsh-tavern-worldbook-entry-settings { border-top: 1px solid var(--dsw-alias-border-l2); padding-top: 10px; }\n.dsh-tavern-worldbook-entry-settings > summary { font-size: 11px; padding: 2px 0; }\n.dsh-tavern-worldbook-entry-settings[open] > summary { margin-bottom: 10px; }\n.dsh-tavern-worldbook-entry-settings .dsh-tavern-card-field input,\n.dsh-tavern-worldbook-entry-settings .dsh-tavern-worldbook-grid input,\n.dsh-tavern-worldbook-entry-settings .dsh-tavern-worldbook-grid select { font-size: 11px; padding: 5px 7px; }\n.dsh-tavern-worldbook-entry-settings .dsh-tavern-worldbook-checks { font-size: 11px; }\n\n/* U05: adapted from upstream dad334fe; labels wrap within the sidebar. */\n.dsh-script-nav { min-width: 0; font-size: 13px; line-height: 1.5; }\n.dsh-script-nav .dsh-tavern-status-label { font-size: 12px; letter-spacing: .03em; }\n.dsh-script-nav p { margin: 8px 0; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }\n.dsh-script-nav-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }\n.dsh-script-nav-count { font-size: 12px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }\n.dsh-script-nav-progress { height: 4px; margin: 8px 0 12px; border-radius: 2px; background: var(--dsw-alias-border-l2); overflow: hidden; }\n.dsh-script-nav-progress > span { display: block; height: 100%; border-radius: inherit; background: var(--dsh-tavern-accent); transition: width .2s; }\n.dsh-script-nav input { box-sizing: border-box; width: 64px; height: 30px; padding: 4px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: var(--dsw-specific-input-fill, transparent); color: var(--dsw-alias-label-primary); font: inherit; font-variant-numeric: tabular-nums; }\n.dsh-script-nav button { box-sizing: border-box; appearance: none; min-height: 30px; padding: 4px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; line-height: 1.4; white-space: nowrap; cursor: pointer; transition: background .15s, border-color .15s; }\n.dsh-script-nav button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); border-color: var(--dsh-tavern-accent); }\n.dsh-script-nav button:disabled { opacity: .4; cursor: default; }\n.dsh-script-nav button:focus-visible, .dsh-script-nav input:focus-visible, .dsh-script-nav summary:focus-visible { outline: 2px solid var(--dsh-tavern-accent); outline-offset: 2px; }\n.dsh-script-nav-list { border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-script-nav-item { border-bottom: 1px solid var(--dsw-alias-border-l2); }\n.dsh-script-nav-item > summary { display: flex; align-items: center; gap: 8px; padding: 8px 6px; cursor: pointer; list-style: none; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-primary); }\n.dsh-script-nav-item > summary::-webkit-details-marker { display: none; }\n.dsh-script-nav-item > summary:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-script-nav-item[aria-current=\"step\"] > summary { box-shadow: inset 3px 0 var(--dsh-tavern-accent); background: color-mix(in srgb, var(--dsh-tavern-accent) 7%, transparent); }\n.dsh-script-nav-number { flex: none; min-width: 2em; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }\n.dsh-script-nav-badge { flex: none; padding: 0 6px; border-radius: 4px; background: var(--dsh-tavern-accent); color: #fff; font-size: 11px; }\n.dsh-script-nav-preview { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-secondary); }\n.dsh-script-nav-item[open] .dsh-script-nav-preview { visibility: hidden; }\n.dsh-script-nav .dsh-tavern-script-chunk-text { margin: 0; padding: 4px 10px 8px 2.6em; max-height: 280px; overflow-y: auto; white-space: pre-wrap; font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }\n.dsh-script-nav .dsh-script-nav-choose { display: block; margin: 0 10px 10px auto; color: var(--dsh-tavern-accent); border-color: color-mix(in srgb, var(--dsh-tavern-accent) 40%, transparent); background: color-mix(in srgb, var(--dsh-tavern-accent) 8%, transparent); }\n.dsh-script-nav .dsh-script-nav-here { margin: 0 10px 10px; text-align: right; color: var(--dsh-tavern-accent); }\n.dsh-script-nav-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }\n.dsh-script-nav-jump { display: flex; align-items: center; gap: 6px; }\n.dsh-script-nav-jump label { display: flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; color: var(--dsw-alias-label-secondary); }\n.dsh-script-nav-settings { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-script-nav-settings > summary { cursor: pointer; font-size: 12px; color: var(--dsw-alias-label-secondary); }\n.dsh-script-nav-toolbar { display: flex; gap: 6px; align-items: center; margin-top: 8px; }\n.dsh-script-nav-toolbar input { width: 96px; }\n.dsh-script-nav-toolbar button[type=\"submit\"] { color: var(--dsh-tavern-accent); border-color: color-mix(in srgb, var(--dsh-tavern-accent) 40%, transparent); background: color-mix(in srgb, var(--dsh-tavern-accent) 8%, transparent); }\n.dsh-script-nav .dsh-script-nav-hint { margin: 6px 0 0; font-size: 11px; color: var(--dsw-alias-label-tertiary); }\n.dsh-script-nav [role=\"alert\"] { color: var(--dsw-alias-state-error-primary, #c45f5f); }\n.dsh-script-nav .dsh-script-nav-notice { padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--dsh-tavern-accent) 40%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--dsh-tavern-accent) 12%, transparent); color: inherit; font-weight: 600; }\n\n/* U08: secondary actions stay in document flow, without clipping in a narrow pane. */\n.dsh-tavern-resource-more { min-width: 0; max-width: 100%; font-size: 12px; }\n.dsh-tavern-resource-more > summary { cursor: pointer; width: fit-content; padding: 5px 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; color: var(--dsw-alias-label-primary); }\n.dsh-tavern-resource-more > summary:focus-visible { outline: 2px solid var(--dsh-tavern-accent); outline-offset: 2px; }\n.dsh-tavern-resource-more[open] { flex: 1 1 100%; }\n.dsh-tavern-resource-more-items { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0 2px; min-width: 0; }\n.dsh-tavern-resource-more-items button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }\n.dsh-tavern-resource-row > .dsh-tavern-resource-name { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }\n.dsh-tavern-resource-row .dsh-tavern-resource-actions { flex-wrap: wrap; min-width: 0; max-width: 100%; }\n.dsh-tavern-library-card-row { flex-wrap: wrap; gap: 5px; margin-block: 6px; }\n.dsh-tavern-library-card-row .dsh-tavern-library-card { flex: 1 1 160px; }\n.dsh-tavern-library-card-row .dsh-tavern-library-card b,\n.dsh-tavern-preset-row-main b { white-space: normal; overflow-wrap: anywhere; }\n.dsh-tavern-preset-row-actions, .dsh-tavern-library-head-actions { flex-wrap: wrap; min-width: 0; }\n.dsh-tavern-tool-workbench { min-width: 0; overflow-wrap: anywhere; margin-block: .7em; }\n.dsh-tavern-tool-workbench fieldset { min-width: 0; border: 0; padding: 0; }\n.dsh-tavern-tool-workbench .dsh-tavern-settings-row { flex-wrap: wrap; gap: .5em; }\n.dsh-tavern-tool-workbench select, .dsh-tavern-tool-workbench input { max-width: 100%; }\n.dsh-tavern-tool-workbench small { display: block; }\n.dsh-tavern-tool-members { display: flex; flex-direction: column; max-height: 20em; overflow: auto; }\n\n.dsh-tavern-side-row:has(> .dsh-storage-health) { flex-wrap: wrap; }\n.dsh-storage-health { box-sizing: border-box; flex: 0 0 100%; order: 5; min-width: 0; padding: 0 9px 8px; font-size: 12px; overflow-wrap: anywhere; }\n.dsh-storage-health > summary { color: #b44735; cursor: pointer; }\n.dsh-storage-health input { box-sizing: border-box; width: 100%; min-width: 0; }\n.dsh-storage-health button { margin: 3px 4px 0 0; white-space: normal; }\n.dsh-private-worldbook-changes{margin-block:12px;padding:12px;border:1px solid var(--border-color,#bbb);border-radius:10px;min-width:0;overflow-wrap:anywhere}\n.dsh-private-worldbook-changes input,.dsh-private-worldbook-changes select{max-width:100%}\n.dsh-private-worldbook-rows{max-height:55vh;overflow:auto;margin-block:8px}\n.dsh-private-worldbook-rows>div{padding-block:6px;border-bottom:1px solid var(--border-color,#bbb)}\n.dsh-private-worldbook-diff{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:8px}\n.dsh-private-worldbook-diff pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;font-size:12px}\n\n/* Presentation only: keep request/history data and actionable tool rows intact (upstream 33c399df). */\nhtml.dsh-tavern-hide-process [data-chat-flow-kind=\"context\"],\nhtml.dsh-tavern-hide-process [data-chat-flow-kind=\"system-prompt\"],\nhtml.dsh-tavern-hide-process .dsh-tavern-assistant-reasoning,\nhtml.dsh-tavern-hide-process [data-chat-flow-kind=\"turn-process\"]:has([data-turn-process-tool-calls=\"0\"][data-turn-process-subagents=\"0\"]) { display: none !important; }\n/* Story memory remains inspectable even when ordinary process injections are hidden. */\nhtml.dsh-tavern-hide-process [data-chat-flow-kind=\"context\"]:has(.dsh-tavern-story-summary) { display: block !important; }\n\n/* Guide library (upstream 2a5aea0d and follow-ups). */\n.dsh-tavern-guide-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }\n.dsh-tavern-guide-actions > button { flex: none; }\n.dsh-tavern-guide-library { margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-base); }\n.dsh-tavern-guide-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }\n.dsh-tavern-guide-heading h3 { margin: 0; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }\n.dsh-tavern-guide-heading > button { flex: none; margin-left: auto; }\n.dsh-tavern-guide-library > details { padding: 6px 0; color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-guide-library > details > summary { cursor: pointer; font-size: 12px; }\n.dsh-tavern-guide-library > details .dsh-tavern-guide-text { margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }\n.dsh-tavern-guide-editor { display: grid; gap: 12px; margin-top: 10px; }\n.dsh-tavern-guide-editor label { display: grid; gap: 6px; }\n.dsh-tavern-guide-editor textarea { box-sizing: border-box; width: 100%; margin-bottom: 6px; }\n.dsh-tavern-guide-editor > div:not(.dsh-tavern-guide-actions) { padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; }\n\n/* R34: owned landing and native modal surface. */\n.dsh-tavern-home-mount { width:100%; min-width:0; }\n.dsh-tavern-home-mount[hidden] { display:none!important; }\n.dsh-tavern-home { box-sizing:border-box; max-width:680px; margin:auto; padding:32px; color:var(--dsw-alias-label-primary); }\n.dsh-tavern-home-brand { color:#9a622f; font-weight:700; letter-spacing:.03em; }\n.dsh-tavern-home h1 { font-size:clamp(24px,3vw,34px); line-height:1.4; margin:16px 0; }\n.dsh-tavern-home p { line-height:1.7; }\n.dsh-tavern-home > button { display:block; margin:16px 0; max-width:100%; white-space:normal; }\n.dsh-tavern-home-secondary { display:flex; flex-wrap:wrap; gap:8px; margin-top:24px; }\n.dsh-tavern-home-secondary > button { margin:0!important; }\n.dsh-tavern-home-resources { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:20px; padding-top:16px; border-top:1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-home-resources > span { flex-basis:100%; font-size:13px; color:var(--dsw-alias-label-secondary); }\n.dsh-tavern-sidebar > .dsh-tavern-resource-entry { display:block; box-sizing:border-box; width:100%; margin:6px 0; }\n.dsh-tavern-sidebar > .dsh-tavern-game-package-import { display:block; box-sizing:border-box; width:100%; margin:0 0 8px; }\n.dsh-tavern-card-filename { display:block; margin-top:4px; font-size:12px; line-height:1.4; font-weight:400; color:var(--dsw-alias-label-secondary); overflow-wrap:anywhere; }\n.dsh-tavern-creation-hint { margin:4px 0 8px; font-size:13px; line-height:1.6; color:var(--dsw-alias-label-secondary); }\n.dsh-tavern-picker-dialog { padding:0; border:0; background:transparent; color:var(--dsw-alias-label-primary); max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); overflow:visible; }\n.dsh-tavern-picker-dialog::backdrop { background:rgba(20,18,24,.42); backdrop-filter:blur(2px); }\n.dsh-tavern-picker-dialog .dsh-tavern-card-picker { max-height:calc(100dvh - 48px); }\n\n/* R34: card selection keeps management separate from the primary action. */\n.dsh-tavern-card-pick-wrap { flex-wrap:wrap; align-items:center; padding:6px 0; }\n.dsh-tavern-card-pick-wrap .dsh-tavern-card-pick { width:auto; flex:1 1 220px; }\n.dsh-tavern-library-card:has(> .dsh-tavern-card-thumb) { display:flex; align-items:center; gap:12px; }\n.dsh-tavern-card-pick .dsh-tavern-card-thumb,.dsh-tavern-library-card .dsh-tavern-card-thumb { display:grid; place-items:center; flex:0 0 48px; width:48px; height:64px; margin:0; position:relative; overflow:hidden; border-radius:7px; background:var(--dsw-alias-interactive-bg-hover,rgba(154,98,47,.12)); color:var(--dsw-alias-label-secondary); font-size:22px; }\n.dsh-tavern-card-pick .dsh-tavern-card-thumb > span,.dsh-tavern-library-card .dsh-tavern-card-thumb > span { font-size:22px; margin:0; }\n.dsh-tavern-card-thumb img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }\n.dsh-tavern-card-thumb img[hidden] { display:none; }\n.dsh-tavern-card-pick { display:flex; align-items:center; gap:12px; min-width:0; }\n.dsh-tavern-card-details { font-size:13px; margin-left:auto; max-width:100%; }\n.dsh-tavern-card-details[open] { flex-basis:100%; }\n.dsh-tavern-card-details summary { cursor:pointer; padding:6px 10px; }\n.dsh-tavern-card-detail-body { padding:10px; margin-inline-start:12px; border-inline-start:3px solid var(--dsw-alias-border-l2); overflow-wrap:anywhere; background:var(--dsw-alias-interactive-bg-hover); border-radius:8px; }\n.dsh-tavern-card-detail-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }\n.dsh-tavern-card-group-control { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:8px; }\n.dsh-tavern-card-group-control select { max-width:100%; color:var(--dsw-alias-label-primary); background:var(--dsw-specific-input-major); border:1px solid var(--dsw-alias-border-l2); border-radius:6px; padding:6px; }\n\n.dsh-floating-tools-menu { min-width:0; }\n.dsh-floating-tools-menu > summary { cursor:pointer; font:inherit; font-size:13px; padding:7px 11px; border:1px solid var(--dsw-alias-border-l2); border-radius:10px; background:var(--dsw-specific-input-major); color:var(--dsw-alias-label-primary); }\n.dsh-floating-tools-menu[open] { flex-basis:100%; }\n.dsh-floating-tools-menu[open] > summary { width:max-content; }\n.dsh-floating-tools-body { display:flex; flex-wrap:wrap; gap:6px; padding:8px 0 2px; }\n.dsh-tavern-action-menu { position:relative; display:inline-block; min-width:0; max-width:100%; }\n.dsh-tavern-action-menu > summary { cursor:pointer; font:inherit; font-size:12px; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; padding:5px 9px; background:var(--dsw-specific-input-major); color:var(--dsw-alias-label-primary); }\n.dsh-tavern-action-menu-body { position:absolute; inset-block-start:calc(100% + 6px); inset-inline-end:0; z-index:4; display:flex; flex-direction:column; align-items:stretch; gap:6px; box-sizing:border-box; width:max-content; min-width:200px; max-width:min(320px,calc(100vw - 32px)); max-height:min(60vh,420px); overflow:auto; padding:10px; border:1px solid var(--dsw-alias-border-l2); border-radius:10px; background:var(--dsw-specific-sidebar-fill); color:var(--dsw-alias-label-primary); box-shadow:0 8px 24px #0003; }\n@media(max-width:700px) { .dsh-tavern-action-menu-body { position:fixed; inset-inline:12px; inset-block-start:auto; width:auto; min-width:0; max-width:none; margin-top:6px; } }\n.dsh-tavern-error-portal[data-in-modal] { position:sticky; top:0; z-index:3; flex-shrink:0; }\n.dsh-tavern-error-portal[data-in-modal] .dsh-tavern-error-center { position:relative; inset:auto; width:auto; max-width:100%; max-height:min(35vh,320px); margin:8px; }\n\n/* R34: settings panels stay mounted when their navigation changes. */\n.dsh-tavern-settings-nav { position:sticky; top:0; z-index:2; display:flex; flex-wrap:wrap; gap:6px; margin:16px 0 24px; padding-block:8px; background:var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-settings-nav button { font:inherit; font-size:13px; padding:8px 12px; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; color:var(--dsw-alias-label-primary); background:transparent; cursor:pointer; }\n.dsh-tavern-settings-nav button[aria-current=true] { background:#9a622f; color:#fff; border-color:#9a622f; }\n.dsh-tavern-settings-panel[hidden] { display:none!important; }\n.dsh-tavern-settings-panel h3 { margin:0 0 12px; font-size:17px; }\n.dsh-tavern-settings-scope { color:var(--dsw-alias-label-secondary); font-size:13px; line-height:1.65; }\n.dsh-tavern-settings-fields { margin:20px 0; padding:0; border:0; min-width:0; }\n.dsh-tavern-settings-fields legend { font-size:16px; font-weight:600; }\n.dsh-tavern-settings-panel .dsh-tavern-settings-row { gap:14px; }\n.dsh-tavern-settings-panel .dsh-tavern-settings-row:has(>select,>input:not([type=checkbox]),>textarea) { flex-direction:column; align-items:stretch; }\n.dsh-tavern-settings-panel .dsh-tavern-settings-select { width:100%; max-width:none; flex:none; box-sizing:border-box; }\n.dsh-tavern-settings-panel .dsh-tavern-settings-copy { min-width:0; }\n.dsh-tavern-settings-panel .dsh-tavern-settings-text { width:100%; max-width:none; box-sizing:border-box; }\n.dsh-tavern-settings-panel [role=alert] { line-height:1.6; }\n.dsh-tavern-settings-panel [role=alert] button { margin-left:8px; }\n.dsh-tavern-settings-panel [role=status] { font-size:13px; line-height:1.6; }\n\n/* R34: tokens apply only to Tavern-owned controls, not original plugin bodies. */\n.dsh-tavern-btn { background:var(--dsw-specific-input-major,#f7f7f8); color:var(--dsw-alias-label-primary,#282624); border-color:var(--dsw-alias-border-l2,#d6d3cf); font:inherit; font-size:13px; line-height:1.4; padding:7px 12px; min-height:32px; }\n.dsh-tavern-btn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(154,98,47,.1)); }\n.dsh-tavern-btn.primary,.dsh-tavern-question-primary { background:#9a622f; color:#fff; border-color:#9a622f; }\n.dsh-tavern-btn.danger { color:var(--dsw-alias-status-error,#b43838); }\n.dsh-tavern-btn:disabled { opacity:.55; cursor:default; }\n:is(.dsh-tavern-home,.dsh-tavern-picker-dialog,.dsh-tavern-settings-section,[data-tavern-owned-ui]) :is(button,input,textarea,select,summary):focus-visible { outline:2px solid var(--dsw-alias-label-primary,#75451e); outline-offset:3px; }\n.dsh-tavern-picker-dialog .dsh-tavern-card-picker { font-size:14px; }\n.dsh-tavern-card-picker-head { flex-wrap:wrap; line-height:1.5; }\n.dsh-tavern-card-picker-head > span:not(.dsh-tavern-spacer) { min-width:0; overflow-wrap:anywhere; }\n.dsh-tavern-card-list-copy { min-width:0; overflow-wrap:anywhere; }\n.dsh-tavern-card-list-copy > span { font-size:13px; line-height:1.55; }\n.dsh-tavern-card-list-copy > b { font-size:15px; }\n.dsh-tavern-settings-section { font-size:14px; }\n.dsh-tavern-settings-desc { font-size:13px; line-height:1.65; }\n:is(.dsh-plugin-panel,.dsh-play-settings)[data-tavern-owned-ui] { color-scheme:inherit; --dsw-alias-label-primary:inherit; --dsw-alias-label-secondary:inherit; --dsw-alias-label-tertiary:inherit; --dsw-alias-text-l2:inherit; --dsw-alias-background-primary:inherit; --dsw-alias-bg-base:inherit; --dsw-alias-border-l2:inherit; --dsw-alias-border-l3:inherit; --dsw-specific-input-major:inherit; --dsw-specific-input-minor:inherit; --dsw-specific-sidebar-fill:inherit; background:var(--dsw-specific-sidebar-fill,#fff); color:var(--dsw-alias-label-primary,#282624); font-size:14px; }\n.dsh-floating-content:has(>[data-tavern-owned-ui]) { background:var(--dsw-specific-sidebar-fill,#fff); color:var(--dsw-alias-label-primary,#282624); }\n.dsh-floating-window:has(>.dsh-floating-content>[data-tavern-owned-ui]) { background:var(--dsw-specific-sidebar-fill,#fff); color:var(--dsw-alias-label-primary,#282624); border-color:var(--dsw-alias-border-l2); }\n.dsh-floating-window:has(>.dsh-floating-content>[data-tavern-owned-ui]) > .dsh-floating-titlebar { background:var(--dsw-specific-input-major); border-color:var(--dsw-alias-border-l2); }\n.dsh-floating-window:has(>.dsh-floating-content>[data-tavern-owned-ui]) > .dsh-floating-titlebar .dsh-floating-control { background:var(--dsw-specific-input-major); color:var(--dsw-alias-label-primary); border-color:var(--dsw-alias-border-l2); }\n.dsh-floating-window[data-tavern-embedded-title] > .dsh-floating-content > [data-tavern-owned-ui] > h2:first-child { display:none; }\n.dsh-play-settings[data-tavern-owned-ui] fieldset,.dsh-play-settings[data-tavern-owned-ui] > details { border-color:var(--dsw-alias-border-l2); }\n.dsh-plugin-panel[data-tavern-owned-ui] :is(input,textarea,select,.dsh-tavern-preset-row,.dsh-tavern-prompt-row,.dsh-tavern-card-advanced) { color:var(--dsw-alias-label-primary); background:var(--dsw-specific-input-major); border-color:var(--dsw-alias-border-l2); }\n.dsh-plugin-panel[data-tavern-owned-ui] .dsh-sp-card { background:var(--dsw-specific-input-major); border-color:var(--dsw-alias-border-l2); }\n.dsh-plugin-panel[data-tavern-owned-ui] .dsh-plugin-tabs button[aria-pressed=true] { color:#fff; background:#9a622f; }\n.dsh-plugin-panel[data-tavern-owned-ui] .dsh-tavern-card-field :is(label,input,textarea) { font-size:14px; line-height:1.6; }\n.dsh-plugin-panel[data-tavern-owned-ui] .dsh-tavern-card-advanced summary { font-size:13px; line-height:1.6; }\n@media(max-width:760px) {\n .dsh-tavern-home { padding:20px; }\n .dsh-tavern-picker-dialog .dsh-tavern-card-picker { width:calc(100vw - 24px); padding:14px; max-height:calc(100dvh - 24px); }\n .dsh-tavern-settings-panel .dsh-tavern-settings-row { padding:14px; }\n .dsh-tavern-settings-nav { gap:6px; }\n}\n.dsh-tavern-story-speech summary { cursor: pointer; font-weight: 600; }\n.dsh-tavern-story-speech > label { display: grid; grid-template-columns: 5em minmax(0, 1fr); align-items: center; gap: .5em; margin: .6em 0; }\n.dsh-tavern-story-speech select, .dsh-tavern-story-speech input { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; }\n.dsh-tavern-story-speech > div { display: flex; flex-wrap: wrap; gap: .4em; }\n.dsh-tavern-speech-passage { max-height: 6em; overflow: auto; overflow-wrap: anywhere; }\n\n.dsh-creative-play > details { padding: .5rem 0; border-bottom: 1px solid color-mix(in srgb, currentColor 13%, transparent); }\n.dsh-creative-play > details > summary { cursor: pointer; font-weight: 600; }\n.dsh-creative-play details[open] > summary { margin-bottom: .5rem; }\n.dsh-creative-play .dsh-creative-check { display: flex; align-items: center; gap: .45rem; margin: .45rem 0; }\n.dsh-creative-play .dsh-creative-check input { width: auto; flex: none; margin: 0; }\n.dsh-creative-play button { margin: .15rem .3rem .15rem 0; }\n.dsh-creative-result { margin-top: .65rem; }\n.dsh-creative-routes article { padding: .6rem 0; border-top: 1px solid color-mix(in srgb, currentColor 13%, transparent); }\n.dsh-creative-routes article p { margin: .25rem 0; }\n\n/* Scope the extension preference to native play Markdown code blocks. */\n.dsh-tavern-colored-markdown pre.dsh-cocktail-code {cursor:pointer}\n.dsh-tavern-colored-markdown pre.dsh-cocktail-code::before {content:attr(aria-label);display:block;font:inherit;color:inherit;opacity:.75}\n.dsh-tavern-colored-markdown pre.dsh-cocktail-code[aria-expanded=\"false\"] > * {display:none}\n");
+		if (typeof document !== "undefined") installTavernStylesheet(document, ".dsh-sp-plot-editor { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.dsh-sp-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.dsh-sp-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(170px,1fr)); gap: 12px; }\n.dsh-sp-task > * + * { margin-top: 10px; }\n.dsh-sp-prompt { border-top: 1px solid var(--dsw-alias-border-l2,#ccd0da); padding-top: 8px; }\n.dsh-sp-result { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 500px; overflow: auto; }\n.dsh-sp-rules input { min-width: 90px; flex: 1; }\n.dsh-migration-workbench { padding: 12px; display: flex; flex-direction: column; gap: 12px; min-width: 0; color: var(--dsw-alias-label-primary, #222); }\n.dsh-migration-workbench input:not([type=checkbox]), .dsh-migration-workbench textarea, .dsh-migration-workbench select { background: var(--dsw-specific-input-major, #f5f5f7); color: var(--dsw-alias-label-primary, #222); border: 1px solid var(--dsw-alias-border-l2, #ccd0da); border-radius: 6px; padding: 7px; max-width: 100%; box-sizing: border-box; }\n.dsh-migration-workbench textarea { width: 100%; resize: vertical; font: inherit; }\n.dsh-migration-workbench details { border: 1px solid var(--dsw-alias-border-l2, #ccd0da); border-radius: 8px; padding: 10px; }\n.dsh-migration-workbench summary { cursor: pointer; font-weight: 600; }\n.dsh-migration-toolbar, .dsh-migration-table-tabs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }\n.dsh-migration-toolbar button[aria-pressed=true] { border-color: #a795f4; background: #393254; }\n.dsh-migration-check { display: inline-flex; gap: 5px; align-items: center; margin: 4px 8px 4px 0; font-size: 12px; }\n.dsh-migration-number { width: 64px; }\n.dsh-migration-table-scroll { overflow-x: auto; max-width: 100%; border: 1px solid var(--dsw-alias-border-l2, #ccd0da); border-radius: 8px; }\n.dsh-migration-table { border-collapse: collapse; font-size: 12px; width: 100%; }\n.dsh-migration-table th { background: var(--dsw-specific-input-major, #f5f5f7); text-align: left; position: sticky; top: 0; }\n.dsh-migration-table td, .dsh-migration-table th { border: 1px solid var(--dsw-alias-border-l2, #ccd0da); padding: 6px; min-width: 125px; vertical-align: top; }\n.dsh-migration-table td:first-child, .dsh-migration-table th:first-child { min-width: 60px; width: 70px; }\n.dsh-migration-table textarea { min-width: 115px; }\n.dsh-migration-table td:first-child textarea { min-width: 55px; }\n.dsh-migration-table textarea:disabled { opacity: .7; background: var(--dsw-alias-interactive-bg-hover, #ededf0); }\n.dsh-migration-report { padding: 12px; margin: 12px 0; border: 1px solid #555179; border-radius: 8px; }\n.dsh-migration-report details { margin-top: 8px; }\n.dsh-migration-report-item { display: flex; flex-direction: column; gap: 3px; margin: 8px 0; }\n.dsh-migration-report-item span { font-size: 12px; opacity: .8; }\n.dsh-migration-choices { display: grid; gap: 8px; margin: 10px 0; }\n.dsh-migration-choices .dsh-tavern-btn { text-align: left; display: flex; align-items: baseline; gap: 9px; padding: 10px 12px; white-space: pre-wrap; line-height: 1.6; }\n.dsh-migration-choice-index { color: #c5b6ff; font-weight: 700; }\n.dsh-migration-multicolor { border: 1px solid #6c5882; border-radius: 12px; background: linear-gradient(125deg, #29233a, #202e3f); padding: 14px 16px; white-space: pre-wrap; }\n.dsh-migration-multicolor-title { color: #cfb5f5; font-size: 12px; margin-bottom: 10px; }\n.dsh-migration-input-line { line-height: 1.7; margin: 4px 0; }\n.dsh-migration-input-line.tone-0 { color: #eee5ff; } .dsh-migration-input-line.tone-1 { color: #bbdcf8; }\n.dsh-migration-input-line.tone-2 { color: #f2c7d7; } .dsh-migration-input-line.tone-3 { color: #c4e9d8; }\n.dsh-migration-inspiration { padding: 12px; border: 1px solid #4b4765; border-radius: 10px; }\n@media (max-width: 640px) { .dsh-migration-workbench { padding: 8px; } .dsh-migration-toolbar .dsh-tavern-btn { padding: 7px 10px; } }\n\n.dsh-tavern-spacer { flex: 1 1 auto; }\n.dsh-tavern-btn {\n  background: #2a2a36; color: #e8e6e3; border: 1px solid #3f3f4d;\n  border-radius: 6px; padding: 3px 10px; cursor: pointer; font-size: 12px;\n}\n.dsh-tavern-btn:hover { background: #34343f; }\n.dsh-tavern-btn:disabled { opacity: .45; cursor: default; }\n.dsh-tavern-btn.danger { border-color: rgba(196,79,79,.55); color: #d96b6b; }\n.dsh-tavern-btn.danger:hover { background: rgba(196,79,79,.14); }\n.dsh-tavern-mobile-import { position: fixed; inset: 0; z-index: 2300; display: grid; place-items: center; padding: 18px; background: rgba(0,0,0,.52); }\n.dsh-tavern-mobile-import-shell { display: contents; }\n.dsh-tavern-mobile-import-panel { box-sizing: border-box; width: min(520px, 100%); max-height: min(78vh, 680px); display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 14px; background: var(--dsw-specific-sidebar-fill); color: var(--dsw-alias-label-primary); box-shadow: 0 18px 54px rgba(0,0,0,.35); }\n.dsh-tavern-mobile-import-title { font-size: 15px; font-weight: 750; }\n.dsh-tavern-mobile-import-list { display: flex; flex-direction: column; gap: 7px; overflow: auto; }\n.dsh-tavern-mobile-import-file { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-bg-base); color: inherit; text-align: left; cursor: pointer; }\n.dsh-tavern-mobile-import-file span { color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-empty { margin: auto; text-align: center; color: #6b6878; padding: 24px; line-height: 1.8; white-space: pre-wrap; }\n.dsh-tavern-dock-error { color: #ef8f8f; padding: 0 10px 7px; font-size: 12px; }\n.dsh-tavern-picker-error { position: sticky; top: 0; z-index: 2; margin: 0 0 10px; padding: 10px 12px; border: 1px solid rgba(196,95,95,.45); border-radius: 10px; background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 88%, #c45f5f 12%); color: #c45f5f; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-tavern-error-center { position: fixed; z-index: 2200; top: 16px; right: 16px; width: min(480px, calc(100vw - 32px)); max-height: min(70vh, 640px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid rgba(196,95,95,.5); border-radius: 14px; background: var(--dsw-specific-sidebar-fill); box-shadow: 0 18px 54px rgba(0,0,0,.32); color: var(--dsw-alias-label-primary); }\n.dsh-tavern-error-center-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid rgba(196,95,95,.25); font-size: 13px; font-weight: 700; }\n.dsh-tavern-error-center-head span { flex: 1; }\n.dsh-tavern-error-list { overflow: auto; padding: 8px; }\n.dsh-tavern-error-item { padding: 10px; border: 1px solid rgba(196,95,95,.25); border-radius: 10px; background: rgba(196,95,95,.08); }\n.dsh-tavern-error-item + .dsh-tavern-error-item { margin-top: 8px; }\n.dsh-tavern-error-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; color: #c45f5f; font-size: 12px; font-weight: 700; }\n.dsh-tavern-error-meta time { margin-left: auto; color: var(--dsw-alias-label-secondary); font-weight: 400; }\n.dsh-tavern-error-message { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.55; }\n.dsh-tavern-assistant { display: flex; flex-direction: column; gap: 16px; color: var(--dsw-alias-label-primary); font-size: calc(16px + var(--dsh-content-font-delta, 0px)); line-height: calc(28px + var(--dsh-content-font-delta, 0px)); }\n.dsh-tavern-illustration { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }\n.dsh-tavern-illustration > a { display: block; max-width: 100%; }\n.dsh-tavern-illustration img { display: block; width: auto; height: auto; max-width: min(100%, 320px); max-height: min(240px, 35svh); object-fit: contain; border-radius: 12px; }\n.dsh-tavern-image-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }\n.dsh-tavern-image-adjust { box-sizing: border-box; width: min(100%, 560px); padding: 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; }\n.dsh-tavern-image-adjust textarea { box-sizing: border-box; display: block; width: 100%; min-height: 80px; margin: 8px 0; }\n.dsh-tavern-image-reference { overflow-wrap: anywhere; }\n.dsh-tavern-image-reference select { box-sizing: border-box; display: block; width: 100%; margin: 8px 0; }\n.dsh-tavern-image-settings { display: flex; flex-direction: column; gap: 12px; padding: 20px; }\n.dsh-tavern-image-settings label { display: flex; flex-direction: column; gap: 5px; }\n.dsh-tavern-image-settings input, .dsh-tavern-image-settings select, .dsh-tavern-image-settings textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; color: inherit; background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-assistant-reasoning { color: var(--dsw-alias-label-secondary); font-size: 14px; line-height: 22px; }\n.dsh-tavern-assistant-reasoning summary { cursor: pointer; user-select: none; }\n.dsh-tavern-assistant-reasoning pre { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }\n.dsh-tavern-assistant-stopped { align-self: flex-start; border-radius: 6px; padding: 0 6px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 18px; }\n.dsh-tavern-message-fork { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: inherit; cursor: pointer; }\n.dsh-tavern-message-fork:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-message-fork:disabled { cursor: wait; opacity: .5; }\n.dsh-tavern-swipe-controls { align-self: center; display: flex; align-items: center; gap: 8px; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 24px; }\n.dsh-tavern-swipe-controls button { min-width: 28px; height: 26px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-secondary); cursor: pointer; }\n.dsh-tavern-swipe-controls button:disabled { opacity: .35; cursor: default; }\n.dsh-tavern-mvu-receipt { align-self: flex-start; width: min(100%, 760px); border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 20px; }\n.dsh-tavern-mvu-receipt[data-status=\"pending\"] { border-color: rgba(68,126,230,.42); }\n.dsh-tavern-mvu-receipt[data-status=\"updated\"] { border-color: rgba(70,160,105,.42); }\n.dsh-tavern-mvu-receipt[data-status=\"stale\"] { border-color: rgba(196,132,42,.46); }\n.dsh-tavern-mvu-receipt[data-status=\"partial\"], .dsh-tavern-mvu-receipt[data-status=\"error\"], .dsh-tavern-mvu-receipt[data-status=\"interrupted\"] { border-color: rgba(220,94,94,.48); }\n.dsh-tavern-mvu-receipt-summary { display: flex; align-items: center; gap: 7px; padding: 7px 10px; cursor: pointer; user-select: none; font-weight: 750; }\n.dsh-tavern-mvu-receipt-summary::-webkit-details-marker { display: none; }\n.dsh-tavern-mvu-receipt-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--dsw-alias-label-tertiary); }\n.dsh-tavern-mvu-receipt[data-status=\"pending\"] .dsh-tavern-mvu-receipt-dot { background: #447ee6; }\n.dsh-tavern-mvu-receipt[data-status=\"updated\"] .dsh-tavern-mvu-receipt-dot { background: #4da66d; }\n.dsh-tavern-mvu-receipt[data-status=\"stale\"] .dsh-tavern-mvu-receipt-dot { background: #c4842a; }\n.dsh-tavern-mvu-receipt[data-status=\"partial\"] .dsh-tavern-mvu-receipt-dot, .dsh-tavern-mvu-receipt[data-status=\"error\"] .dsh-tavern-mvu-receipt-dot, .dsh-tavern-mvu-receipt[data-status=\"interrupted\"] .dsh-tavern-mvu-receipt-dot { background: #dc5e5e; }\n.dsh-tavern-mvu-receipt-body { display: grid; gap: 8px; padding: 0 10px 9px; border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-mvu-receipt-reason { margin-top: 8px; color: var(--dsw-alias-label-primary); }\n.dsh-tavern-mvu-change { display: grid; gap: 2px; padding: 6px 8px; border-radius: 7px; background: var(--dsw-alias-bg-base); }\n.dsh-tavern-mvu-change-path { color: #a66b35; font-family: ui-monospace,SFMono-Regular,Menlo,monospace; overflow-wrap: anywhere; }\n.dsh-tavern-mvu-change-values { overflow-wrap: anywhere; }\n.dsh-tavern-mvu-side-effect-title { color: var(--dsw-alias-label-tertiary); font-weight: 700; }\n.dsh-tavern-mvu-change[data-origin=\"card-script\"] .dsh-tavern-mvu-change-path { color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-mvu-failure { color: #d96767; overflow-wrap: anywhere; }\n.dsh-tavern-mvu-retry { justify-self: start; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; padding: 4px 9px; background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer; }\n.dsh-tavern-mvu-retry:disabled { cursor: wait; opacity: .58; }\n.dsh-tavern-message-frame-slot { display: block; width: 100%; min-height: 48px; overflow: hidden; }\n/* Legacy card resizers may write an inline height larger than the host slot. */\n.dsh-tavern-message-frame-slot > iframe:not([aria-hidden=\"true\"]) { max-height: 100% !important; }\n.dsh-tavern-message-frame { display: block; width: 100%; min-height: 48px; border: 0; background: transparent; overflow: hidden; }\n/* Apply saved browser reading preferences only to Tavern-owned prose. Without\n   the marker, native Markdown/theme defaults and embedded controls stay intact. */\nbody[data-dsh-tavern-reading-spacing] :is(.dsh-tavern-plain-text,.dsh-migration-input-line,.dsh-tavern-colored-markdown,.dsh-tavern-colored-markdown > *, .dsh-tavern-colored-markdown :where(p,li,blockquote,td,th)) {\n  line-height: var(--dsh-content-line-height, inherit);\n  letter-spacing: var(--dsh-content-letter-spacing, inherit);\n}\n/* Z96: shown over a card's opening while it waits for MVU; clicks still reach the card. */\n.dsh-tavern-frame-wait-notice { position: absolute; left: 50%; top: 50%; z-index: 2; transform: translate(-50%, -50%); box-sizing: border-box; max-width: calc(100% - 24px); padding: 8px 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 18px; text-align: center; box-shadow: 0 4px 16px rgba(0, 0, 0, .18); pointer-events: none; }\n.dsh-tavern-status-runtime { width: 100%; min-width: 0; margin: 0 0 10px; overflow: hidden; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-base); }\n.dsh-tavern-user-row { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }\n.dsh-tavern-user-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; max-width: min(525px, 82%); }\n.dsh-tavern-user-bubble { max-width: 100%; padding: 10px 16px; border-radius: 22px; background: var(--dsw-specific-bubble); color: var(--dsw-alias-label-primary); font-size: calc(16px + var(--dsh-content-font-delta, 0px)); line-height: calc(24px + var(--dsh-content-font-delta, 0px)); overflow-wrap: anywhere; }\n.dsh-tavern-user-extra { margin-top: 8px; }\n.dsh-tavern-user-actions { display: flex; align-items: center; gap: 7px; min-height: 20px; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }\n.dsh-tavern-user-copy { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }\n.dsh-tavern-user-copy:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-sidebar { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; padding: 12px; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-sidebar.collapsed { padding: 12px 10px; align-items: center; }\nbody.dsh-tavern-shell-active button[aria-label=\"新建会话\"], body.dsh-tavern-shell-active button[aria-label=\"New session\"] { display: none !important; }\nbody.dsh-tavern-shell-active [data-turn-tail] > [data-slot=\"conversation.chat.turnTail\"] + div > button { display: none !important; }\nbody.dsh-tavern-shell-active [data-turn-tail] [data-slot=\"conversation.chat.assistant-actions\"] > :not(.dsh-tavern-message-fork) { display: none !important; }\nbody.dsh-tavern-shell-active .dsh-tavern-hero-preset-row { display: none !important; }\n/* A blank session is also a hero. Only the session-less landing page loses its composer. */\nbody.dsh-tavern-shell-active .dsh-tavern-landing { display: grid !important; place-items: center; }\nbody.dsh-tavern-shell-active .dsh-tavern-landing > :not(.dsh-tavern-home-mount) { display: none !important; }\nbody.dsh-tavern-shell-active .dsh-tavern-landing::before { content: none; }\nbody.dsh-tavern-shell-active [data-ref-chip=\"file\"] { max-width: calc(100% - 4px); min-width: 0; overflow: hidden; text-overflow: ellipsis; }\n.dsh-tavern-side-head { height: 48px; display: flex; align-items: center; gap: 8px; flex: none; }\n.dsh-tavern-side-brand { flex: 1; min-width: 0; font-size: 16px; font-weight: 800; color: #9a622f; white-space: nowrap; overflow: hidden; }\n.dsh-tavern-side-icon { width: 34px; height: 34px; border: 0; border-radius: 9px; background: transparent; color: inherit; cursor: pointer; font-size: 17px; }\n.dsh-tavern-side-icon:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-side-new { height: 40px; flex: none; border: 1px solid var(--dsw-alias-border-l2); border-radius: 11px; background: var(--dsw-alias-button-elevated-fill); color: inherit; cursor: pointer; font-weight: 650; }\n.dsh-tavern-side-new:hover { background: var(--dsw-alias-button-floating-hover); }\n.dsh-tavern-mode-switch { display: grid; grid-template-columns: repeat(2, 1fr); gap: 3px; margin-bottom: 8px; padding: 3px; border-radius: 10px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-mode-switch.compatibility-enabled { grid-template-columns: repeat(3, 1fr); }\n.dsh-tavern-mode-switch button { height: 30px; border: 0; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 12px; }\n.dsh-tavern-mode-switch button.active { background: var(--dsw-specific-input-major); color: #9a622f; box-shadow: var(--dsw-shadow-lv1); font-weight: 700; }\n.dsh-tavern-picker-tabs { display: flex; gap: 6px; margin: 2px 0 8px; }\n.dsh-tavern-picker-tabs button { flex: 1; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); padding: 6px 8px; cursor: pointer; font-size: 12px; }\n.dsh-tavern-picker-tabs button.active { border-color: #a66b35; color: #a66b35; background: rgba(166,107,53,.10); font-weight: 700; }\n.dsh-tavern-side-title { margin: 16px 4px 7px; color: var(--dsw-alias-label-secondary); font-size: 12px; }\n.dsh-tavern-compatibility-notice { margin: 10px 2px 0; padding: 10px 11px; border: 1px solid rgba(166,107,53,.28); border-radius: 9px; background: rgba(166,107,53,.08); color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.55; }\n.dsh-tavern-compatibility-notice strong { color: var(--dsw-alias-label-primary); }\n.dsh-tavern-side-list { min-height: 0; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }\n.dsh-tavern-side-row { position: relative; display: flex; align-items: center; border: 0; border-radius: 8px; background: transparent; color: inherit; }\n.dsh-tavern-side-row:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-side-row.active { background: var(--dsw-alias-interactive-bg-selected, rgba(120,90,60,.14)); }\n.dsh-tavern-side-row-main { min-width: 0; flex: 1; border: 0; padding: 8px 5px 8px 9px; text-align: left; background: transparent; color: inherit; cursor: pointer; }\n.dsh-tavern-side-row-more { width: 28px; height: 28px; flex: none; margin-right: 3px; border: 0; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; opacity: 0; }\n.dsh-tavern-side-row:hover .dsh-tavern-side-row-more, .dsh-tavern-side-row-more[aria-expanded=\"true\"] { opacity: 1; }\n.dsh-tavern-side-row-more:hover { background: var(--dsw-alias-interactive-bg-hover); color: inherit; }\n/* Sidebar menus sit in the root stacking context: keep them above card overlays (51-59). */\n.dsh-tavern-side-row-menu { position: absolute; z-index: 60; top: 32px; right: 4px; min-width: 96px; padding: 4px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-sidebar-fill); box-shadow: 0 8px 24px rgba(0,0,0,.14); }\n.dsh-tavern-side-row-menu button { display: block; width: 100%; border: 0; border-radius: 6px; padding: 7px 10px; text-align: left; background: transparent; color: inherit; cursor: pointer; }\n.dsh-tavern-side-row-menu button:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-side-row-menu button.danger { color: #c34f4f; }\n.dsh-tavern-side-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }\n.dsh-tavern-side-row-meta { margin-top: 3px; display: flex; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-side-empty { padding: 18px 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.6; text-align: center; }\n.dsh-tavern-update { flex: none; margin-top: 8px; padding-top: 9px; border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-update-identity { color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.45; }\n.dsh-tavern-update-actions { display: flex; gap: 6px; margin-top: 7px; }\n.dsh-tavern-update-button { width: 100%; height: 32px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 11px; }\n.dsh-tavern-update-button:hover { border-color: #a66b35; color: #a66b35; background: rgba(166,107,53,.08); }\n.dsh-tavern-update-button.primary { border-color: #a66b35; color: #a66b35; background: rgba(166,107,53,.08); }\n.dsh-tavern-update-button:disabled { opacity: .55; cursor: default; }\n.dsh-tavern-update-status { margin-top: 5px; color: var(--dsw-alias-label-tertiary); font-size: 10px; line-height: 1.45; white-space: pre-wrap; }\n.dsh-tavern-update-status.error { color: #c45f5f; }\n.dsh-tavern-settings-section { display: flex; flex-direction: column; gap: 18px; color: var(--dsw-alias-label-primary); }\n.dsh-tavern-settings-intro { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 14px; line-height: 1.6; }\n.dsh-tavern-settings-group { overflow: hidden; border: 1px solid var(--dsw-alias-border-l2); border-radius: 14px; background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-settings-row { display: flex; align-items: center; gap: 24px; padding: 18px 20px; cursor: pointer; }\n.dsh-tavern-settings-copy { min-width: 0; flex: 1; }\n.dsh-tavern-settings-title { display: block; font-size: 15px; font-weight: 650; }\n.dsh-tavern-settings-desc { display: block; margin-top: 5px; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 1.55; }\n.dsh-tavern-settings-switch { position: relative; width: 42px; height: 24px; flex: none; }\n.dsh-tavern-settings-switch input { position: absolute; opacity: 0; pointer-events: none; }\n.dsh-tavern-settings-track { position: absolute; inset: 0; border-radius: 999px; background: var(--dsw-alias-interactive-bg-hover); box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2); transition: background .18s ease; }\n.dsh-tavern-settings-track::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--dsw-alias-label-secondary); transition: transform .18s ease, background .18s ease; }\n.dsh-tavern-settings-switch input:checked + .dsh-tavern-settings-track { background: #9a622f; }\n.dsh-tavern-settings-switch input:checked + .dsh-tavern-settings-track::after { transform: translateX(18px); background: #fff; }\n.dsh-tavern-settings-switch input:focus-visible + .dsh-tavern-settings-track { outline: 2px solid #a66b35; outline-offset: 2px; }\n.dsh-tavern-settings-model-row { flex-wrap: wrap; }\n.dsh-tavern-settings-select { flex: 1 1 220px; max-width: 320px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; color: inherit; background: var(--dsw-specific-input-major); }\n.dsh-tavern-compaction-settings { display: flex; flex-direction: column; align-items: stretch; gap: 16px; padding: 20px; }\n.dsh-tavern-compaction-settings > h3, .dsh-tavern-compaction-settings > p { margin: 0; }\n.dsh-tavern-compaction-field { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; font-size: 14px; line-height: 1.6; }\n.dsh-tavern-compaction-field .dsh-tavern-settings-select { box-sizing: border-box; min-width: 0; width: 100%; font: inherit; }\n.dsh-tavern-compaction-settings > .dsh-tavern-btn { align-self: flex-start; margin-top: 4px; }\n.dsh-tavern-settings-error { color: #c45f5f; font-size: 13px; }\n.dsh-tavern-background-model { min-width: 0; max-width: min(360px,45cqw); height: 28px; display: flex; align-items: center; padding: 0 8px; color: var(--dsw-alias-label-secondary); font-size: 13px; font-weight: 500; line-height: 20px; }\n.dsh-tavern-background-model span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-system-prompt-editor { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; }\n.dsh-tavern-system-prompt-warning { margin-bottom: 14px; border: 1px solid rgba(196,95,95,.55); border-radius: 9px; padding: 11px 13px; background: rgba(196,95,95,.1); color: #d98080; font-size: 13px; line-height: 1.55; }\n.dsh-tavern-status-head.dsh-tavern-system-prompt-head { padding: 18px 20px 16px; }\n.dsh-tavern-system-prompt-top-actions { display: flex; flex-wrap: wrap; gap: 8px 10px; margin-top: 10px; }\n.dsh-tavern-preset-detail.dsh-tavern-system-prompt-body { padding: 20px 24px 28px; }\n.dsh-tavern-system-prompt-editor textarea { box-sizing: border-box; width: 100%; min-height: 320px; resize: vertical; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; padding: 14px; background: var(--dsw-specific-input-minor); color: var(--dsw-alias-label-primary); font: 13px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }\n.dsh-tavern-system-prompt-editor textarea:focus { outline: 2px solid #a66b35; outline-offset: 1px; }\n.dsh-tavern-system-prompt-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }\n.dsh-tavern-system-prompt-status { color: var(--dsw-alias-label-secondary); font-size: 13px; }\n.dsh-tavern-system-prompt-buttons { display: flex; gap: 10px; }\n.dsh-tavern-system-prompt-button { border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; padding: 8px 14px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); cursor: pointer; }\n.dsh-tavern-system-prompt-button-primary { border-color: #9a622f; color: #9a622f; }\n.dsh-tavern-system-prompt-button:disabled { cursor: default; opacity: .5; }\n.dsh-tavern-player-action { border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; padding: 4px 8px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 11px; }\n.dsh-tavern-player-action:hover { border-color: #a66b35; color: #a66b35; background: rgba(166,107,53,.08); }\n.dsh-tavern-preset-status { max-width: min(260px, 28vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; padding: 4px 8px; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-export-action { min-height: 36px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; padding: 7px 14px; background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer; font-size: 13px; white-space: nowrap; }\n.dsh-tavern-export-action:hover { border-color: #a66b35; color: #a66b35; background: rgba(166,107,53,.08); }\n.dsh-tavern-export-action:disabled { opacity: .55; cursor: default; }\n.dsh-tavern-picker-overlay { position: fixed; z-index: 1000; inset: 0; display: flex; align-items: center; justify-content: center; box-sizing: border-box; padding: 24px; background: rgba(20,18,24,.42); backdrop-filter: blur(2px); }\n.dsh-tavern-card-picker { width: min(860px, calc(100vw - 48px)); max-height: min(80vh, 760px); overflow: auto; box-sizing: border-box; padding: 20px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 16px; background: var(--dsw-specific-sidebar-fill); box-shadow: 0 22px 64px rgba(0,0,0,.30); }\n.dsh-tavern-card-picker-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-weight: 700; }\n.dsh-tavern-card-picker-help { margin: 4px 0 12px; color: var(--dsw-alias-text-l2); font-size: 13px; }\n.dsh-tavern-card-pick { width: 100%; padding: 9px; margin-top: 5px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: inherit; text-align: left; cursor: pointer; }\n.dsh-tavern-card-pick:hover { border-color: #a56d3c; background: rgba(145,92,44,.10); }\n.dsh-tavern-card-pick.selected { border-color: #a56d3c; background: rgba(145,92,44,.14); }\n.dsh-tavern-card-pick b { display: block; color: #a66b35; }\n.dsh-tavern-card-pick span { display: block; margin-top: 3px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.4; }\n.dsh-tavern-card-pick.with-image,.dsh-tavern-library-card.with-image { display: flex; align-items: center; gap: 12px; }\n.dsh-tavern-card-thumb { display: block; flex: none; width: 56px; height: 56px; margin: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 50%; object-fit: cover; object-position: center top; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-card-list-copy { display: block; min-width: 0; flex: 1; margin: 0; }\n.dsh-tavern-card-pick .dsh-tavern-card-list-copy,.dsh-tavern-library-card .dsh-tavern-card-list-copy { color: inherit; font-size: inherit; }\n.dsh-tavern-card-pick-wrap { display: flex; align-items: center; gap: 7px; width: 100%; box-sizing: border-box; }\n.dsh-tavern-card-pick-wrap .dsh-tavern-card-pick { flex: 1 1 auto; min-width: 0; margin-top: 0; }\n.dsh-tavern-card-pick-wrap .dsh-tavern-script-file { flex: 0 0 auto; }\n.dsh-tavern-greeting-preview { display: block; width: 100%; height: min(52vh, 560px); overflow: auto; overflow-anchor: none; box-sizing: border-box; margin: 8px 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-greeting-nav { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; }\n.dsh-tavern-greeting-count { color: var(--dsw-alias-label-secondary); text-align: center; font-size: 12px; }\n.dsh-tavern-player-name { display: grid; grid-template-columns: auto minmax(180px, 320px); gap: 10px; align-items: center; margin: 10px 0 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; }\n.dsh-tavern-player-name input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-primary); font: inherit; outline: none; }\n.dsh-tavern-player-name input:focus { border-color: #a66b35; }\n.dsh-tavern-player-name-help { margin: -3px 0 8px; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 1.5; }\n@media (max-width: 640px) {\n  .dsh-tavern-mobile-import { place-items: start center; padding-top: 12px; }\n  .dsh-tavern-picker-overlay { align-items: stretch; padding: 12px; }\n  .dsh-tavern-card-picker { width: 100%; max-height: none; padding: 14px; border-radius: 14px; }\n  .dsh-tavern-greeting-preview { max-height: 60vh; }\n  .dsh-tavern-player-name { grid-template-columns: 1fr; gap: 5px; }\n  .dsh-tavern-preset-status { display: none; }\n}\n.dsh-tavern-picker-group { margin-top: 10px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 700; }\n.dsh-tavern-picker-foot { position: sticky; bottom: -10px; display: flex; justify-content: flex-end; margin: 10px -10px -10px; padding: 10px; border-top: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-script-file { align-self: center; white-space: nowrap; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); padding: 6px 8px; cursor: pointer; font-size: 11px; }\n.dsh-tavern-script-file:hover { border-color: #a56d3c; color: #a66b35; }\n.dsh-tavern-choice-trigger { border: 1px solid rgba(166,107,53,.55); background: rgba(166,107,53,.10); color: #a66b35; cursor: pointer; padding: 3px 9px; border-radius: 7px; font-size: 12px; font-weight: 650; }\n.dsh-tavern-choice-trigger:hover { background: rgba(166,107,53,.20); color: #8e5728; }\n.dsh-tavern-dock-actions { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; max-width: var(--dsh-composer-card-max-width, 780px); box-sizing: border-box; margin: 0 auto; padding: 8px 12px 0; flex-wrap: wrap; }\n.dsh-tavern-more-actions { position: relative; }\n.dsh-tavern-more-menu { position: absolute; z-index: 40; right: 0; bottom: calc(100% + 6px); display: grid; min-width: 150px; padding: 5px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-sidebar-fill); box-shadow: 0 8px 24px rgba(0,0,0,.2); }\n.dsh-tavern-more-menu[hidden] { display: none; }\n.dsh-tavern-more-menu button { width: 100%; border: 0; border-radius: 6px; padding: 8px 10px; background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer; text-align: left; white-space: nowrap; }\n.dsh-tavern-more-menu button:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-more-menu button.danger { color: #c34f4f; }\n.dsh-tavern-more-menu button:disabled { cursor: default; opacity: .55; }\n.dsh-tavern-candidate-error-banner { width: 100%; max-width: var(--dsh-composer-card-max-width, 780px); box-sizing: border-box; margin: 0 auto; padding: 8px 12px; border: 1px solid rgba(196,95,95,.45); border-radius: 10px; background: rgba(196,95,95,.10); color: #c45f5f; font-size: 12px; line-height: 1.5; }\n.dsh-tavern-timeout-banner { display: flex; align-items: center; gap: 8px; width: 100%; max-width: var(--dsh-composer-card-max-width, 780px); box-sizing: border-box; margin: 0 auto; padding: 8px 12px; border: 1px solid rgba(196,145,72,.45); border-radius: 10px; background: rgba(196,145,72,.10); color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 1.5; }\n.dsh-tavern-timeout-banner span { flex: 1; }\n.dsh-tavern-timeout-banner button { flex: none; border: 1px solid rgba(166,107,53,.55); border-radius: 7px; padding: 4px 8px; background: transparent; color: #a66b35; cursor: pointer; }\n.dsh-tavern-choice-error { padding: 5px; color: #c45f5f; font-size: 12px; }\n.dsh-tavern-question { width: 100%; max-width: var(--dsh-composer-card-max-width, 780px); box-sizing: border-box; margin: 0 auto; padding: 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 14px; background: var(--dsw-specific-tip, var(--dsw-specific-sidebar-fill)); box-shadow: var(--dsw-shadow-lv1); }\n.dsh-tavern-candidate-question { max-width: 680px; }\n.dsh-tavern-question.collapsed { padding: 9px 12px; box-shadow: none; }\n.dsh-tavern-question-head { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; font-weight: 750; cursor: pointer; }\n.dsh-tavern-question.collapsed .dsh-tavern-question-head { margin-bottom: 0; }\n.dsh-tavern-question-close { margin-left: auto; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 16px; line-height: 1; }\n.dsh-tavern-question-sub { color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 400; }\n.dsh-tavern-question-body { max-height: min(360px, 45vh); overflow-y: auto; margin: 6px -4px 0; padding: 0 4px; }\n.dsh-tavern-question-option { width: 100%; box-sizing: border-box; display: flex; align-items: flex-start; gap: 9px; margin-top: 6px; padding: 9px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); text-align: left; line-height: 1.5; cursor: pointer; }\n.dsh-tavern-question-option:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-question-option.selected { border-color: #a66b35; background: rgba(166,107,53,.10); }\n.dsh-tavern-question-radio { flex: none; width: 14px; height: 14px; margin-top: 3px; border: 1.5px solid var(--dsw-alias-label-tertiary); border-radius: 50%; }\n.dsh-tavern-question-option.selected .dsh-tavern-question-radio { border: 4px solid #a66b35; }\n.dsh-tavern-question-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }\n.dsh-tavern-question-tag { align-self: flex-start; font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; color: #a66b35; background: rgba(166,107,53,.12); }\n.dsh-tavern-question-tag-scene { color: #6b7fa3; background: rgba(107,127,163,.16); }\n.dsh-tavern-question-free { width: 100%; margin-top: 6px; padding: 8px 10px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 9px; background: transparent; color: var(--dsw-alias-label-secondary); text-align: left; cursor: pointer; }\n.dsh-tavern-question-free:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-question-foot { display: flex; justify-content: flex-end; gap: 7px; margin-top: 10px; }\n.dsh-tavern-question-primary { border: 0; border-radius: 8px; padding: 6px 12px; background: var(--dsw-alias-button-info-fill); color: #fff; cursor: pointer; }\n.dsh-tavern-question-primary:disabled { opacity: .45; cursor: default; }\n.dsh-tavern-regen-input { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; resize: vertical; }\n.dsh-tavern-status { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-resources { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-library { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-library-search { box-sizing: border-box; width: calc(100% - 24px); margin: 10px 12px 2px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-specific-input-major); color: inherit; }\n.dsh-tavern-library-card { width: 100%; padding: 9px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; text-align: left; cursor: pointer; }\n.dsh-tavern-library-card:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-library-card b,.dsh-tavern-library-card span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-library-card span { margin-top: 3px; color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-library-card-row { display: flex; align-items: center; gap: 6px; }\n.dsh-tavern-library-card-row .dsh-tavern-library-card { flex: 1; min-width: 0; }\n.dsh-tavern-library-head-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }\n.dsh-tavern-resource-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 20px; }\n.dsh-tavern-script-preview { margin: 0; padding: 14px 16px 24px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.7; color: var(--dsw-alias-label-primary); }\n.dsh-tavern-resource-group { margin-bottom: 16px; }\n.dsh-tavern-resource-group-title { display: flex; align-items: center; justify-content: space-between; margin: 0 2px 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 750; }\n.dsh-tavern-resource-actions { display: flex; align-items: center; gap: 5px; }\n.dsh-tavern-resource-actions select { min-width: 0; max-width: 120px; height: 25px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: var(--dsw-specific-input-major); color: inherit; font-size: 10px; }\n.dsh-tavern-resource-import { height: 25px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 10px; }\n.dsh-tavern-resource-import:hover { border-color: #a66b35; color: #a66b35; }\n.dsh-tavern-resource-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 7px 8px; border-radius: 8px; }\n.dsh-tavern-resource-row:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-resource-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }\n.dsh-tavern-resource-open { padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }\n.dsh-tavern-resource-open:hover { color: #a66b35; text-decoration: underline; }\n.dsh-tavern-resource-meta { color: var(--dsw-alias-label-tertiary); font-size: 10px; white-space: nowrap; }\n.dsh-tavern-resource-at { flex: none; border: 1px solid rgba(166,107,53,.45); border-radius: 7px; padding: 3px 7px; background: rgba(166,107,53,.08); color: #a66b35; cursor: pointer; font-size: 11px; font-weight: 700; }\n.dsh-tavern-resource-at:hover { background: rgba(166,107,53,.18); }\n.dsh-tavern-resource-at.mounted { border-color: var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-tertiary); }\n.dsh-tavern-resource-binding { flex: 0 0 100%; display: flex; align-items: center; gap: 6px; padding-left: 2px; }\n.dsh-tavern-resource-binding select { flex: 1; min-width: 0; height: 25px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: var(--dsw-specific-input-major); color: inherit; font-size: 10px; }\n.dsh-tavern-presets { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-preset-list { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 20px; }\n.dsh-tavern-preset-row { margin-bottom: 8px; padding: 9px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-preset-row-head { display: block; }\n.dsh-tavern-preset-row-main { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }\n.dsh-tavern-preset-row-main b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }\n.dsh-tavern-preset-row-main span { display: block; margin-top: 3px; overflow: hidden; color: var(--dsw-alias-label-secondary); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-preset-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px; margin-top: 8px; }\n.dsh-tavern-preset-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 14px; }\n.dsh-tavern-preset-detail { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 24px; }\n/* U4 uses one scrolling page; its cards never become nested flex scrollers. */\n.dsh-tavern-usability { height: 100%; min-height: 0; box-sizing: border-box; overflow: auto; padding: 16px; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-usability-card { display: grid; align-content: start; gap: 12px; flex: none; min-width: 0; overflow: visible; box-sizing: border-box; padding: 16px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base, var(--dsw-specific-sidebar-fill)); font-size: 13px; line-height: 1.6; }\n.dsh-tavern-usability-card + .dsh-tavern-usability-card { margin-top: 16px; }\n.dsh-tavern-usability-card :is(h3,p,pre) { margin: 0; }\n.dsh-tavern-usability-card h3 { font-size: 15px; line-height: 1.5; font-weight: 650; }\n.dsh-tavern-usability-card :is(p,small,pre) { overflow-wrap: anywhere; }\n.dsh-tavern-usability-card small { color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-usability-card pre { white-space: pre-wrap; }\n.dsh-tavern-usability-card > .dsh-tavern-btn { justify-self: start; }\n.dsh-tavern-usability-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.dsh-tavern-usability-card :is(input:not([type=\"checkbox\"]),select,textarea) { box-sizing: border-box; width: 100%; min-width: 0; padding: 7px 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: var(--dsw-specific-input-major); color: inherit; font: inherit; }\n.dsh-tavern-usability-card textarea { resize: vertical; }\n.dsh-tavern-usability-number-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,110px),1fr)); gap: 12px; }\n.dsh-tavern-usability-checks,.dsh-tavern-usability-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; min-width: 0; }\n.dsh-tavern-usability-check { display: inline-flex; align-items: flex-start; gap: 7px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }\n.dsh-tavern-usability-check input { flex: none; margin: 4px 0 0; }\n.dsh-tavern-usability-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }\n.dsh-tavern-usability-fieldset legend { margin-bottom: 8px; }\n.dsh-tavern-usability-import-item { display: grid; gap: 10px; min-width: 0; padding: 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; }\n.dsh-tavern-preset-summary { margin-bottom: 10px; padding: 9px 10px; border: 1px solid rgba(166,107,53,.35); border-radius: 9px; background: rgba(166,107,53,.08); color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.5; }\n.dsh-tavern-external-preset-notice { padding: 14px 16px; font-size: 14px; line-height: 1.7; }\n.dsh-tavern-external-preset-notice p { margin: 4px 0 0; }\n.dsh-tavern-external-preset-notice strong { color: #a66b35; font-weight: 750; }\n.dsh-tavern-external-preset-notice .dsh-tavern-preset-warning { color: #b4473a; }\n.dsh-tavern-bypass-plan-notice { padding: 14px 16px; font-size: 14px; line-height: 1.7; }\n.dsh-tavern-bypass-plan-notice p { margin: 4px 0 0; }\n.dsh-tavern-bypass-plan-notice strong { color: #a66b35; font-weight: 750; }\n.dsh-tavern-bypass-plan-notice .dsh-tavern-preset-warning { color: #b4473a; }\n.dsh-tavern-preset-selector { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 8px; margin-bottom: 10px; padding: 9px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); font-size: 11px; }\n.dsh-tavern-preset-selector select { min-width: 0; width: 100%; height: 28px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; padding: 0 7px; background: var(--dsw-specific-input-major); color: inherit; }\n.dsh-tavern-preset-section-title { margin: 14px 2px 7px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 800; letter-spacing: .04em; }\n.dsh-tavern-plan-phase { margin-top: 12px; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-plan-phase-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 8px; }\n.dsh-tavern-plan-phase-title { font-size: 13px; font-weight: 800; }\n.dsh-tavern-plan-phase-description { margin-top: 3px; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.5; }\n.dsh-tavern-plan-phase-count { flex: none; color: var(--dsw-alias-label-secondary); font-size: 10px; white-space: nowrap; }\n.dsh-tavern-plan-phase-empty { padding: 8px 2px 2px; color: var(--dsw-alias-label-tertiary); font-size: 10px; }\n.dsh-tavern-preset-phase { margin-top: 12px; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-top: 3px solid #5b9cff; border-radius: 10px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-preset-phase.phase-middle { border-top-color: #35c76f; }\n.dsh-tavern-preset-phase.phase-back { border-top-color: #b47cff; }\n.dsh-tavern-preset-phase-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 9px; }\n.dsh-tavern-preset-phase-title { font-size: 14px; font-weight: 800; }\n.dsh-tavern-preset-phase-description { max-width: 620px; margin-top: 3px; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.5; }\n.dsh-tavern-preset-phase-count { flex: none; padding: 2px 7px; border-radius: 999px; background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-secondary); font-size: 10px; white-space: nowrap; }\n.dsh-tavern-preset-phase-empty { padding: 10px 2px 4px; color: var(--dsw-alias-label-tertiary); font-size: 10px; }\n.dsh-tavern-preset-unassigned { margin-top: 12px; padding: 10px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 10px; color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-preset-unassigned > summary { cursor: pointer; color: var(--dsw-alias-label-primary); font-size: 12px; font-weight: 750; }\n.dsh-tavern-preset-unassigned > p { margin: 7px 0 10px; font-size: 10px; line-height: 1.5; }\n.dsh-tavern-prompt-row { margin-bottom: 7px; border: 1px solid var(--dsw-alias-border-l2); border-left: 4px solid #5b9cff; border-radius: 9px; background: var(--dsw-specific-input-major); overflow: hidden; }\n.dsh-tavern-prompt-row.role-user { border-left-color: #35c76f; }\n.dsh-tavern-prompt-row.role-assistant { border-left-color: #b47cff; }\n.dsh-tavern-prompt-row.role-regex { border-left-color: #ed9714; }\n.dsh-tavern-prompt-row.role-script { border-left-color: #8b69d4; }\n.dsh-tavern-prompt-row.role-extension { border-left-color: #718096; }\n.dsh-tavern-prompt-head { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 8px; padding: 9px 10px; cursor: pointer; list-style: none; }\n.dsh-tavern-preset-entry-head { grid-template-columns: minmax(0,1fr) auto; }\n.dsh-tavern-prompt-head::-webkit-details-marker { display: none; }\n.dsh-tavern-prompt-title { min-width: 0; }\n.dsh-tavern-prompt-title b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }\n.dsh-tavern-prompt-title span { display: block; overflow: hidden; margin-top: 3px; color: var(--dsw-alias-label-tertiary); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-prompt-state { display: flex; align-items: center; gap: 5px; color: var(--dsw-alias-label-secondary); font-size: 9px; white-space: nowrap; }\n.dsh-tavern-prompt-state::before { width: 8px; height: 8px; border: 2px solid #23bd63; border-radius: 999px; content: \"\"; }\n.dsh-tavern-prompt-state.off::before { border-color: #91a0b5; }\n.dsh-tavern-system-prompt-row > .dsh-tavern-prompt-head { grid-template-columns: minmax(0, 1fr) auto; gap: 16px; padding: 14px 16px; }\n.dsh-tavern-system-prompt-row .dsh-tavern-prompt-title b { overflow: visible; white-space: normal; overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; }\n.dsh-tavern-system-prompt-row .dsh-tavern-prompt-title span { overflow: visible; white-space: normal; overflow-wrap: anywhere; font-size: 12px; line-height: 1.6; }\n.dsh-tavern-system-prompt-row .dsh-tavern-prompt-state { justify-self: end; font-size: 11px; }\n.dsh-tavern-system-prompt-row .dsh-tavern-prompt-state:not(.is-toggle)::before { display: none; }\n\n.dsh-tavern-prompt-state.is-toggle { position: relative; flex-shrink: 0; min-height: 32px; gap: 7px; border: 0; border-radius: 6px; padding: 4px 5px; background: transparent; font: inherit; font-weight: 600; cursor: pointer; }\n.dsh-tavern-prompt-state.is-toggle.on { color: #16766b; }\n.dsh-tavern-prompt-state.is-toggle.off { color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-prompt-state.is-toggle::before { flex-shrink: 0; width: 36px; height: 20px; border: 0; background: #64748b; transition: background .15s ease; }\n.dsh-tavern-prompt-state.is-toggle.on::before { background: #16766b; }\n.dsh-tavern-prompt-state.is-toggle::after { position: absolute; top: 50%; left: 7px; width: 16px; height: 16px; border-radius: 50%; background: #fff; content: \"\"; transform: translateY(-50%); transition: transform .15s ease; }\n.dsh-tavern-prompt-state.is-toggle.on::after { transform: translate(16px, -50%); }\n.dsh-tavern-prompt-state.is-toggle:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-prompt-state.is-toggle:focus-visible { outline: 2px solid #16766b; outline-offset: 2px; }\n.dsh-tavern-prompt-state.is-toggle:disabled { opacity: .6; cursor: wait; }\n@media (prefers-reduced-motion: reduce) { .dsh-tavern-prompt-state.is-toggle::before, .dsh-tavern-prompt-state.is-toggle::after { transition: none; } }\n.dsh-tavern-extract-state { gap: 8px; color: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 650; }\n.dsh-tavern-extract-state::before { width: 11px; height: 11px; }\n.dsh-tavern-extract-state input[type=\"checkbox\"] { width: 18px; height: 18px; margin: 0; accent-color: #23bd63; }\n.dsh-tavern-plan-name-field { display: grid; gap: 5px; margin-top: 8px; color: var(--dsw-alias-label-primary); font-size: 12px; font-weight: 650; }\n.dsh-tavern-plan-name-field input { box-sizing: border-box; width: 100%; min-width: 0; padding: 7px 9px; font: inherit; font-weight: 400; }\n.dsh-tavern-plan-model-editor { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 7px; }\n.dsh-tavern-plan-model-editor input { box-sizing: border-box; width: 100%; min-width: 0; padding: 7px 9px; font: inherit; font-weight: 400; }\n.dsh-tavern-prompt-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }\n.dsh-tavern-prompt-tag { padding: 1px 5px; border-radius: 4px; background: rgba(237,151,20,.14); color: #c77800; font-size: 9px; }\n.dsh-tavern-prompt-content { margin: 0; padding: 10px 12px; border-top: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); font: 10px/1.55 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }\n.dsh-tavern-prompt-view-actions { display: flex; justify-content: flex-end; padding: 8px 10px; border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-prompt-editor { display: grid; grid-template-columns: minmax(0,1fr) 150px; gap: 10px; padding: 12px; border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-prompt-editor-field { display: grid; gap: 5px; color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-prompt-editor-field.full { grid-column: 1 / -1; }\n.dsh-tavern-prompt-editor-field input[type=\"text\"], .dsh-tavern-prompt-editor-field select, .dsh-tavern-prompt-editor-field textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: var(--dsw-specific-input-minor); color: var(--dsw-alias-label-primary); padding: 8px 9px; font: inherit; }\n.dsh-tavern-prompt-editor-field textarea { min-height: 220px; resize: vertical; font: 10px/1.55 ui-monospace, monospace; }\n.dsh-tavern-prompt-editor-toggle { display: flex; align-items: center; gap: 7px; min-height: 34px; }\n.dsh-tavern-prompt-editor-note { grid-column: 1 / -1; color: var(--dsw-alias-label-secondary); font-size: 9px; }\n.dsh-tavern-prompt-editor-actions { position: sticky; bottom: 0; grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; padding: 9px 0 0; background: var(--dsw-specific-input-major); z-index: 1; }\n.dsh-tavern-regex-body { border-top: 1px solid var(--dsw-alias-border-l2); padding: 10px 12px; }\n.dsh-tavern-regex-label { margin: 8px 0 4px; color: var(--dsw-alias-label-secondary); font-size: 10px; font-weight: 750; }\n.dsh-tavern-regex-label:first-child { margin-top: 0; }\n.dsh-tavern-regex-code { max-height: 220px; overflow: auto; margin: 0; padding: 8px 9px; border-radius: 7px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-secondary); font: 10px/1.55 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }\n.dsh-tavern-regex-meta { margin-top: 9px; color: var(--dsw-alias-label-tertiary); font: 9px/1.6 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }\n.dsh-tavern-extension-note { margin: 9px 0; padding: 8px 9px; border: 1px solid rgba(166,107,53,.3); border-radius: 8px; background: rgba(166,107,53,.07); color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.55; }\n.dsh-tavern-mvu-list { display: grid; gap: 6px; }\n.dsh-tavern-mvu-row { display: grid; grid-template-columns: 74px minmax(0,1fr) auto; gap: 7px; align-items: center; padding: 7px 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-specific-input-major); font-size: 10px; }\n.dsh-tavern-mvu-kind { color: #a66b35; font-weight: 750; }\n.dsh-tavern-mvu-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-mvu-state { color: var(--dsw-alias-label-tertiary); white-space: nowrap; }\n.dsh-tavern-dsh-preset { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 24px; }\n.dsh-tavern-dsh-preset-controls { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 8px; margin-bottom: 10px; padding: 9px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); font-size: 11px; }\n.dsh-tavern-dsh-preset-controls select { min-width: 0; width: 100%; height: 28px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; padding: 0 7px; background: var(--dsw-specific-input-major); color: inherit; }\n.dsh-tavern-dsh-preset-summary { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }\n.dsh-tavern-dsh-preset-badge { border-radius: 999px; padding: 3px 8px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-dsh-preset-badge.front { background: rgba(58,132,255,.13); color: #4f92ff; }\n.dsh-tavern-dsh-preset-badge.middle { background: rgba(237,151,20,.15); color: #d27b00; }\n.dsh-tavern-dsh-preset-badge.back { background: rgba(180,124,255,.14); color: #9c62ed; }\n.dsh-tavern-dsh-preset-phase { margin-bottom: 15px; }\n.dsh-tavern-dsh-preset-phase-title { margin: 2px 2px 7px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 800; }\n.dsh-tavern-dsh-preset-row { margin-bottom: 6px; border: 1px solid var(--dsw-alias-border-l2); border-left: 4px solid #5b9cff; border-radius: 8px; background: var(--dsw-specific-input-major); overflow: hidden; }\n.dsh-tavern-dsh-preset-row.front { border-left-color: #4f92ff; }\n.dsh-tavern-dsh-preset-row.middle { border-left-color: #ed9714; }\n.dsh-tavern-dsh-preset-row.back { border-left-color: #b47cff; }\n.dsh-tavern-dsh-preset-row.off { opacity: .62; }\n.dsh-tavern-dsh-preset-row.unconverted { border-left-color: #e06c75; }\n.dsh-tavern-dsh-preset-row summary { display: grid; grid-template-columns: 36px minmax(0,1fr) auto; align-items: center; gap: 7px; padding: 8px 9px; cursor: pointer; list-style: none; }\n.dsh-tavern-dsh-preset-row summary::-webkit-details-marker { display: none; }\n.dsh-tavern-dsh-preset-index { color: var(--dsw-alias-label-tertiary); font: 9px/1 ui-monospace, monospace; }\n.dsh-tavern-dsh-preset-name { min-width: 0; }\n.dsh-tavern-dsh-preset-name b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }\n.dsh-tavern-dsh-preset-name span { display: block; overflow: hidden; margin-top: 3px; color: var(--dsw-alias-label-tertiary); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-dsh-preset-meta { color: var(--dsw-alias-label-secondary); font-size: 9px; white-space: nowrap; }\n.dsh-tavern-dsh-preset-content { margin: 0; padding: 9px 10px; border-top: 1px solid var(--dsw-alias-border-l3); color: var(--dsw-alias-label-secondary); font: 10px/1.55 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }\n.dsh-tavern-dsh-preset-diagnostics { margin-top: 12px; padding: 8px 10px; border: 1px solid rgba(237,151,20,.35); border-radius: 8px; background: rgba(237,151,20,.07); color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.55; }\n.dsh-tavern-dsh-preset-diagnostics summary { cursor: pointer; font-weight: 800; }\n.dsh-tavern-dsh-preset-diagnostics ul { margin: 7px 0 0; padding-left: 18px; }\n.dsh-tavern-dsh-preset-unconverted-group { margin-top: 9px; }\n.dsh-tavern-dsh-preset-unconverted-title { margin: 8px 0 6px; font-weight: 800; }\n.dsh-tavern-dsh-preset-raw { margin-top: 6px; border: 1px solid var(--dsw-alias-border-l3); border-radius: 7px; overflow: hidden; }\n.dsh-tavern-dsh-preset-raw summary { padding: 7px 8px; cursor: pointer; font-weight: 700; }\n.dsh-tavern-status-head { flex: none; padding: 16px 16px 12px; border-bottom: 1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-status-title { font-size: 15px; font-weight: 800; }\n.dsh-tavern-plan-head { display: flex; flex-direction: column; gap: 10px; }\n.dsh-tavern-plan-head-main { display: flex; align-items: center; gap: 8px; min-width: 0; }\n.dsh-tavern-plan-head-main .dsh-tavern-status-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }\n.dsh-tavern-plan-head-actions { display: flex; flex-wrap: wrap; gap: 8px; }\n.dsh-tavern-status-role { margin-top: 5px; color: #a66b35; font-size: 13px; font-weight: 700; }\n.dsh-tavern-status-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }\n.dsh-tavern-status-tag { padding: 2px 6px; border-radius: 999px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-status-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 20px; }\n.dsh-tavern-status-section { margin-bottom: 16px; }\n.dsh-tavern-card-app-section[hidden] { display: none; }\n.dsh-tavern-card-app-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }\n.dsh-tavern-card-app-head .dsh-tavern-status-label { margin-bottom: 0; }\n.dsh-tavern-card-app-recovering { margin-bottom: 7px; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-card-app-slot { width: 100%; min-height: 120px; overflow: hidden; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: rgba(0,0,0,.14); }\n.dsh-tavern-script-buttons { display: flex; flex-wrap: wrap; gap: 7px; }\n.dsh-tavern-status-label { margin-bottom: 7px; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 700; letter-spacing: .06em; }\n.dsh-tavern-status-now { padding: 9px 10px; border: 1px solid rgba(166,107,53,.30); border-radius: 9px; background: rgba(166,107,53,.08); font-size: 12px; line-height: 1.55; }\n.dsh-tavern-character-design-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.dsh-tavern-character-design-head > .dsh-tavern-status-label { margin-bottom: 0; }\n.dsh-tavern-character-designs { display: flex; flex-direction: column; gap: 7px; }\n.dsh-tavern-character-design { border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); overflow: hidden; }\n.dsh-tavern-character-design summary { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 8px; padding: 9px 10px; cursor: pointer; list-style: none; }\n.dsh-tavern-character-design summary::-webkit-details-marker { display: none; }\n.dsh-tavern-character-design-name { display: block; font-size: 12px; font-weight: 800; }\n.dsh-tavern-character-design-summary { display: block; margin-top: 3px; color: var(--dsw-alias-label-tertiary); font-size: 10px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-character-design-meta { color: #a66b35; font-size: 9px; white-space: nowrap; }\n.dsh-tavern-character-design-body { padding: 2px 10px 10px; border-top: 1px solid var(--dsw-alias-border-l3); }\n.dsh-tavern-character-design-row { padding-top: 8px; }\n.dsh-tavern-character-design-row b { display: block; color: var(--dsw-alias-label-tertiary); font-size: 9px; }\n.dsh-tavern-character-design-row p { margin: 3px 0 0; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-tavern-guide-list { display: flex; flex-direction: column; gap: 6px; }\n.dsh-tavern-guide-item { display: flex; align-items: flex-start; gap: 6px; padding: 7px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-guide-text { flex: 1; min-width: 0; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }\n.dsh-tavern-guide-add { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }\n.dsh-tavern-guide-add textarea { box-sizing: border-box; width: 100%; resize: vertical; min-height: 54px; padding: 7px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 12px; line-height: 1.5; }\n.dsh-tavern-script-preview { display: flex; flex-direction: column; gap: 7px; }\n.dsh-tavern-script-chunk { border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-interactive-bg-hover); padding: 7px 9px; font-size: 11px; line-height: 1.55; }\n.dsh-tavern-script-chunk-label { display: block; margin-bottom: 3px; color: #a66b35; font-size: 10px; font-weight: 700; }\n.dsh-tavern-script-chunk-text { color: var(--dsw-alias-label-secondary); white-space: pre-wrap; max-height: 160px; overflow-y: auto; }\n.dsh-tavern-status-item { padding: 7px 0; border-bottom: 1px solid var(--dsw-alias-border-l3); font-size: 12px; line-height: 1.5; }\n.dsh-tavern-status-item:last-child { border-bottom: 0; }\n.dsh-tavern-status-empty { color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 1.6; }\n.dsh-tavern-user-profile { height: 100%; box-sizing: border-box; display: flex; flex-direction: column; color: var(--dsw-alias-label-primary); background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-user-profile-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 24px; }\n.dsh-tavern-user-profile-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }\n.dsh-tavern-user-profile-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); }\n.dsh-tavern-user-profile-switch b { display: block; font-size: 12px; }\n.dsh-tavern-user-profile-switch small { display: block; margin-top: 3px; color: var(--dsw-alias-label-tertiary); font-size: 9px; line-height: 1.45; }\n.dsh-tavern-user-profile-text { margin: 0; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-tavern-user-profile-dimension { margin-top: 7px; padding: 9px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-user-profile-dimension b { font-size: 11px; }\n.dsh-tavern-user-profile-dimension p { margin: 5px 0 0; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.55; }\n.dsh-tavern-user-profile-meta { margin-top: 5px; color: var(--dsw-alias-label-tertiary); font-size: 9px; line-height: 1.5; }\n.dsh-tavern-user-profile details { margin-top: 10px; }\n.dsh-tavern-user-profile details summary { cursor: pointer; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 700; }\n.dsh-tavern-user-profile-editor textarea { box-sizing: border-box; width: 100%; min-height: 130px; margin-top: 5px; padding: 8px 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; resize: vertical; background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 11px; line-height: 1.6; }\n.dsh-tavern-debug-panel { display: flex; flex-direction: column; gap: 7px; }\n.dsh-tavern-debug-panel select { width: 100%; box-sizing: border-box; padding: 7px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 12px; }\n.dsh-tavern-debug-preview { padding: 7px 8px; border-radius: 8px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }\n.dsh-tavern-debug-open { width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid rgba(166,107,53,.4); border-radius: 8px; background: rgba(166,107,53,.08); color: #a66b35; cursor: pointer; font-size: 12px; font-weight: 650; }\n.dsh-tavern-debug-open:hover { background: rgba(166,107,53,.16); }\n.dsh-tavern-debug-open:disabled { cursor: wait; opacity: .6; }\n.dsh-tavern-status-settle { display: inline-flex; align-items: center; gap: 5px; margin-top: 8px; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-status-dot { width: 6px; height: 6px; border-radius: 50%; background: #6ea676; }\n.dsh-tavern-status-dot.running { background: #c68a3a; animation: dsh-tavern-pulse 1s infinite alternate; }\n.dsh-tavern-status-dot.error { background: #c45f5f; }\n.dsh-tavern-status-view-switch { margin-top: 10px; border: 1px solid rgba(166,107,53,.42); border-radius: 999px; padding: 5px 10px; background: rgba(166,107,53,.09); color: #a66b35; cursor: pointer; font-size: 11px; font-weight: 700; }\n.dsh-tavern-phone-host { align-items: center; overflow: auto; padding: 12px; background: radial-gradient(circle at 50% 0, rgba(63,145,255,.08), transparent 38%), var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-phone-toolbar { width: min(100%, 360px); display: flex; justify-content: flex-end; margin-bottom: 8px; }\n.dsh-tavern-phone-exit { border: 0; border-radius: 999px; padding: 6px 11px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 11px; }\n.dsh-tavern-phone-device { position: relative; width: min(100%, 360px); height: min(720px, calc(100vh - 110px)); min-height: 520px; overflow: hidden; box-sizing: border-box; border: 9px solid #121318; border-radius: 44px; background: #edf3fb; box-shadow: 0 20px 55px rgba(0,0,0,.32), inset 0 0 0 1px rgba(255,255,255,.18); color: #162033; }\n.dsh-tavern-phone-screen { height: 100%; display: flex; flex-direction: column; overflow: hidden; background: linear-gradient(150deg,#dff8ff 0%,#b7dcff 25%,#314eae 56%,#071536 100%); }\n.dsh-tavern-phone-island { position: absolute; z-index: 4; top: 10px; left: 50%; width: 104px; height: 29px; transform: translateX(-50%); border-radius: 999px; background: #090b10; }\n.dsh-tavern-phone-statusbar { position: relative; z-index: 3; height: 49px; flex: none; display: flex; align-items: center; justify-content: space-between; box-sizing: border-box; padding: 7px 19px 0; color: #fff; font-size: 12px; font-weight: 800; text-shadow: 0 1px 3px rgba(0,0,0,.35); }\n.dsh-tavern-phone-status-icons { letter-spacing: 1px; }\n.dsh-tavern-phone-home { flex: 1; min-height: 0; padding: 32px 24px; }\n.dsh-tavern-phone-app { width: 68px; border: 0; padding: 0; background: transparent; color: #fff; cursor: pointer; text-align: center; text-shadow: 0 1px 4px rgba(0,0,0,.55); }\n.dsh-tavern-phone-app-icon { position: relative; width: 58px; height: 58px; display: grid; place-items: center; margin: 0 auto 7px; border-radius: 16px; background: linear-gradient(145deg,#4ed76f,#12a947); box-shadow: 0 8px 20px rgba(0,0,0,.22); color: #fff; text-shadow: none; }\n.dsh-tavern-phone-app-icon::before { content: \"\"; width: 31px; height: 25px; border-radius: 50%; background: #fff; }\n.dsh-tavern-phone-app-icon::after { content: \"\"; position: absolute; left: 16px; bottom: 14px; width: 10px; height: 10px; background: #fff; clip-path: polygon(0 0,100% 0,0 100%); transform: rotate(-10deg); }\n.dsh-tavern-phone-app-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 650; }\n.dsh-tavern-phone-page { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #f5f7fb; color: #172033; }\n.dsh-tavern-phone-nav { min-height: 48px; flex: none; display: grid; grid-template-columns: 56px minmax(0,1fr) 56px; align-items: center; padding: 0 8px; border-bottom: 1px solid #dce2eb; background: rgba(255,255,255,.94); }\n.dsh-tavern-phone-nav strong { overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }\n.dsh-tavern-phone-nav button { border: 0; background: transparent; color: #3478e5; cursor: pointer; font-size: 12px; }\n.dsh-tavern-phone-contact-list { min-height: 0; overflow-y: auto; background: #fff; }\n.dsh-tavern-phone-contact { width: 100%; display: grid; grid-template-columns: 42px minmax(0,1fr) auto; align-items: center; gap: 10px; box-sizing: border-box; border: 0; border-bottom: 1px solid #edf0f4; padding: 11px 14px; background: #fff; color: inherit; cursor: pointer; text-align: left; }\n.dsh-tavern-phone-avatar { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 13px; background: linear-gradient(145deg,#7b8cff,#5265d6); color: #fff; font-size: 17px; font-weight: 800; }\n.dsh-tavern-phone-contact-copy { min-width: 0; }\n.dsh-tavern-phone-contact-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 750; }\n.dsh-tavern-phone-contact-preview { display: block; margin-top: 4px; overflow: hidden; color: #89919f; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }\n.dsh-tavern-phone-contact-time { color: #a0a7b2; font-size: 9px; }\n.dsh-tavern-phone-empty { margin: auto; padding: 28px; color: #7d8694; text-align: center; font-size: 12px; line-height: 1.6; }\n.dsh-tavern-phone-messages { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 14px 12px; background: #eef1f6; }\n.dsh-tavern-phone-bubble { max-width: 82%; padding: 8px 10px; border-radius: 13px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.06); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-tavern-phone-bubble.user { align-self: flex-end; border-bottom-right-radius: 4px; background: #95e766; }\n.dsh-tavern-phone-bubble.assistant { align-self: flex-start; border-bottom-left-radius: 4px; }\n.dsh-tavern-phone-bubble.pending { opacity: .58; }\n.dsh-tavern-phone-bubble.failed { outline: 1px solid #e16a6a; }\n.dsh-tavern-phone-message-error { display: block; margin-top: 3px; color: #c54d4d; font-size: 9px; }\n.dsh-tavern-phone-compose { flex: none; display: flex; align-items: flex-end; gap: 7px; padding: 8px; border-top: 1px solid #dce2eb; background: #fff; }\n.dsh-tavern-phone-compose textarea { min-width: 0; flex: 1; resize: none; box-sizing: border-box; max-height: 96px; border: 1px solid #d4dae4; border-radius: 16px; padding: 7px 10px; background: #f7f8fa; color: #172033; font: inherit; font-size: 12px; line-height: 1.4; }\n.dsh-tavern-phone-compose button { width: 34px; height: 34px; flex: none; border: 0; border-radius: 50%; background: #2e79e8; color: #fff; cursor: pointer; font-size: 15px; }\n.dsh-tavern-phone-compose button:disabled { opacity: .4; cursor: default; }\n.dsh-tavern-phone-indicator { width: 96px; height: 4px; flex: none; margin: 7px auto 8px; border-radius: 999px; background: currentColor; opacity: .75; }\n.dsh-tavern-card-fields { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }\n.dsh-tavern-card-field { margin-bottom: 10px; }\n.dsh-tavern-card-field label { display: block; margin-bottom: 4px; color: var(--dsw-alias-label-secondary); font-size: 10px; font-weight: 700; }\n.dsh-tavern-card-field input,.dsh-tavern-card-field textarea { box-sizing: border-box; width: 100%; padding: 7px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 11px; line-height: 1.45; resize: vertical; }\n.dsh-tavern-card-field textarea { min-height: 76px; }\n.dsh-tavern-card-field textarea.large { min-height: 130px; }\n.dsh-tavern-card-advanced { margin: 10px 0; }\n.dsh-tavern-card-advanced summary { cursor: pointer; color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 700; }\n.dsh-tavern-worldbook { margin-bottom: 14px; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; }\n.dsh-tavern-worldbook-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }\n.dsh-tavern-worldbook-title { color: var(--dsw-alias-label-secondary); font-size: 10px; font-weight: 700; }\n.dsh-tavern-worldbook-add { border: 1px solid rgba(166,107,53,.55); border-radius: 7px; background: rgba(166,107,53,.10); color: #a66b35; padding: 4px 8px; cursor: pointer; font-size: 11px; font-weight: 650; }\n.dsh-tavern-worldbook-add:hover { background: rgba(166,107,53,.20); }\n.dsh-tavern-worldbook-empty { padding: 10px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 8px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.6; }\n.dsh-tavern-worldbook-group + .dsh-tavern-worldbook-group { margin-top: 12px; }\n.dsh-tavern-worldbook-group-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 7px; color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-worldbook-group-head b { color: #a66b35; font-size: 11px; }\n.dsh-tavern-worldbook-entry { margin-bottom: 10px; padding: 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-tavern-worldbook-entry-head { color: #a66b35; cursor: pointer; font-size: 11px; font-weight: 700; }\n.dsh-tavern-worldbook-entry-body { padding-top: 9px; }\n.dsh-tavern-worldbook-entry-actions { display: flex; align-items: center; gap: 4px; }\n.dsh-tavern-worldbook-danger-zone { display: flex; justify-content: flex-end; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-worldbook-kind { border: 1px solid rgba(166,107,53,.45); border-radius: 999px; background: rgba(166,107,53,.08); color: #a66b35; cursor: pointer; padding: 2px 7px; font-size: 10px; }\n.dsh-tavern-worldbook-trigger { display: block; max-width: 100%; margin: 0 0 6px; padding: 1px 0; overflow: hidden; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 10px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-worldbook-trigger:hover { color: #a66b35; }\n.dsh-game-lore { margin: 8px 0; min-width: 0; }\n.dsh-game-lore > summary { cursor: pointer; padding: 8px 0; }\n.dsh-game-lore-body { font-size: 14px; line-height: 1.5; }\n.dsh-game-lore-body li { margin-block: 4px; }\n.dsh-game-lore-body li > span { margin-inline-end: 8px; }\n.dsh-game-lore :is(fieldset,textarea,select) { box-sizing: border-box; min-width: 0; max-width: 100%; }\n.dsh-game-lore :is(label,textarea) { display: block; margin-block: 6px; }\n.dsh-game-lore textarea { width: 100%; }\n.dsh-game-lore :is(pre,p) { white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-game-lore button { margin: 2px; }\n.dsh-tavern-worldbook-note { margin: -2px 0 8px; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.5; }\n.dsh-tavern-worldbook-sort { display: flex; align-items: center; gap: 7px; width: fit-content; margin: 2px 0 12px; padding: 4px 5px 4px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-secondary); cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,.04); }\n.dsh-tavern-worldbook-sort:focus-within { border-color: rgba(166,107,53,.65); box-shadow: 0 0 0 2px rgba(166,107,53,.12); }\n.dsh-tavern-worldbook-sort-icon { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; background: rgba(166,107,53,.12); color: #a66b35; font-size: 12px; font-weight: 800; }\n.dsh-tavern-worldbook-sort-label { font-size: 10px; font-weight: 700; white-space: nowrap; }\n.dsh-tavern-worldbook-sort-control { position: relative; display: inline-flex; align-items: center; }\n.dsh-tavern-worldbook-sort select { min-width: 76px; appearance: none; border: 0; border-radius: 6px; outline: 0; padding: 5px 24px 5px 8px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); cursor: pointer; font: inherit; font-size: 11px; font-weight: 700; }\n.dsh-tavern-worldbook-sort-chevron { position: absolute; right: 8px; top: 50%; transform: translateY(-58%); color: var(--dsw-alias-label-tertiary); pointer-events: none; font-size: 12px; }\n.dsh-tavern-worldbook-del { border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; padding: 2px 6px; font-size: 11px; }\n.dsh-tavern-worldbook-del:hover { color: #c45f5f; background: rgba(196,95,95,.12); }\n.dsh-tavern-worldbook-entry .dsh-tavern-card-field { margin-bottom: 6px; }\n.dsh-tavern-worldbook-entry .dsh-tavern-card-field:last-child { margin-bottom: 0; }\n.dsh-tavern-worldbook-editor { padding: 10px 12px 24px; overflow-y: auto; }\n.dsh-tavern-worldbook-summary { margin: 0 0 10px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.6; }\n.dsh-tavern-worldbook-editor-actions { position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: 6px; padding: 10px 0; background: var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-worldbook-entry details { margin-top: 7px; }\n.dsh-tavern-worldbook-entry summary { cursor: pointer; color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-worldbook-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 7px; }\n.dsh-tavern-worldbook-grid label { display: flex; flex-direction: column; gap: 3px; color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-worldbook-grid input,.dsh-tavern-worldbook-grid select { min-width: 0; padding: 6px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: var(--dsw-specific-input-major); color: inherit; }\n.dsh-tavern-worldbook-checks { display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 7px 0; color: var(--dsw-alias-label-secondary); font-size: 10px; }\n.dsh-tavern-worldbook-checks label { display: inline-flex; align-items: center; gap: 4px; }\n.dsh-tavern-card-save { position: sticky; bottom: 0; display: flex; justify-content: flex-end; padding: 10px 0 2px; background: linear-gradient(transparent, var(--dsw-specific-sidebar-fill) 28%); }\n.dsh-tavern-script-row { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--dsw-alias-border-l3); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 11px; color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-script-info { flex: 1; min-width: 150px; line-height: 1.5; }\n.dsh-tavern-script-info b { color: #a66b35; }\n.dsh-tavern-script-hero { flex: none; margin: 10px 12px 0; padding: 12px; border: 1px solid rgba(166,107,53,.48); border-radius: 11px; background: rgba(166,107,53,.10); }\n.dsh-tavern-script-hero-title { color: #9a622f; font-size: 13px; font-weight: 800; cursor: pointer; }\n.dsh-tavern-script-hero-help { margin-top: 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.6; }\n.dsh-tavern-script-hero .dsh-tavern-script-row { border-top-color: rgba(166,107,53,.28); }\n.dsh-tavern-script-primary { border: 0; border-radius: 8px; padding: 6px 10px; background: #a66b35; color: #fff; cursor: pointer; font-size: 11px; font-weight: 700; }\n.dsh-tavern-script-primary:disabled { opacity: .5; cursor: default; }\n@keyframes dsh-tavern-pulse { from { opacity: .35; } to { opacity: 1; } }\n.dsh-card-primary { border: 0; border-radius: 8px; padding: 7px 14px; background: #9a622f; color: white; cursor: pointer; }\n.dsh-card-error { color: #c45f5f; font-size: 12px; }\n@media (max-width: 820px) {\n  .dsh-tavern-question { width: calc(100% - 24px); }\n}\n\n/* Compact writing-style navigation at the bottom of the status panel. */\n.dsh-tavern-style-guide > button {\n  display: flex; align-items: baseline; gap: 10px; width: 100%;\n  padding: 8px 0; border: 0; border-bottom: 1px solid var(--border, rgba(128,128,128,.16));\n  background: transparent; color: inherit; text-align: left; cursor: pointer;\n}\n.dsh-tavern-style-guide > button:last-child { border-bottom: 0; }\n.dsh-tavern-style-guide > button > span { flex-shrink: 0; font-size: 13px; }\n.dsh-tavern-style-guide > button > small { font-size: 11px; opacity: .65; }\n.dsh-tavern-style-guide > button:hover > span { text-decoration: underline; }\n.dsh-tavern-style-guide > button:disabled { opacity: .45; cursor: default; }\n\n.dsh-tavern-style-title { font-size: 17px; font-weight: 700; line-height: 1.5; margin-bottom: 8px; }\n\n/* The sidebar's translated, collapsed bottom panel extends beyond the viewport.\n   hidden still permits focus/scrollIntoView to scroll the whole fixed host,\n   stranding its tab bar above the viewport. Only pane content should scroll. */\nbody.dsh-tavern-shell-active [data-dsh-panel-host] { overflow: clip; }\n\n.dsh-tavern-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.dsh-tavern-history-action { appearance: none; border: 0; background: transparent; color: inherit; font: inherit; padding: 4px 6px; border-radius: 4px; cursor: pointer; }\n.dsh-tavern-history-action:hover:not(:disabled) { color: var(--dsw-alias-label-primary); background: rgba(128, 128, 128, .12); }\n.dsh-tavern-history-action:disabled { opacity: .45; cursor: default; }\n.dsh-tavern-history-selection { display: flex; align-items: center; justify-content: space-between; margin: 0 4px 7px; color: var(--dsw-alias-label-secondary); font-size: 12px; }\n\n/* Player notebook: fixed UI typography, independent of story font settings. */\n.dsh-ledger { font-size: 13px; line-height: 1.55; }\n.dsh-ledger button { cursor: pointer; color: inherit; }\n.dsh-ledger-toggle { display: flex; justify-content: space-between; width: 100%; padding: 0; border: 0; background: transparent; font-size: 14px; font-weight: 600; }\n.dsh-ledger-toggle span { font-size: 12px; font-weight: 400; opacity: .65; }\n.dsh-ledger-tabs { display: flex; gap: 3px; margin: 12px 0; padding: 3px; border-radius: 9px; background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,.12)); }\n.dsh-ledger-tabs button { display: flex; flex: 1; align-items: center; justify-content: center; gap: 6px; min-width: 0; border: 0; background: transparent; border-radius: 6px; padding: 6px 8px; font: inherit; color: var(--dsw-alias-label-secondary, inherit); }\n.dsh-ledger-tabs [aria-selected=\"true\"] { color: var(--dsw-alias-label-primary, inherit); background: var(--dsw-specific-sidebar-fill, Canvas); box-shadow: 0 1px 3px rgba(0,0,0,.12); font-weight: 600; }\n.dsh-ledger-count { font-size: 11px; opacity: .65; font-variant-numeric: tabular-nums; }\n.dsh-ledger .dsh-ledger-add, .dsh-ledger-actions button { border: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,.3)); background: transparent; color: var(--dsw-alias-label-primary, inherit); border-radius: 6px; padding: 5px 9px; font: inherit; }\n.dsh-ledger .dsh-ledger-add { font-size: 12px; }\n.dsh-ledger button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,.12)); }\n.dsh-ledger button:focus-visible { outline: 2px solid #a66b35; outline-offset: 2px; }\n.dsh-ledger-card { margin: 8px 0; padding: 10px; border: 1px solid var(--dsw-alias-border-subtle, #555); border-radius: 7px; overflow-wrap: anywhere; }\n.dsh-ledger-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }\n.dsh-ledger-actions { display: flex; flex-shrink: 0; gap: 5px; font-size: 12px; }\n.dsh-ledger p { margin: 5px 0; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-ledger small, .dsh-ledger-field-label { opacity: .65; }\n.dsh-ledger h4 { margin: 14px 0 6px; }\n.dsh-ledger-scene { margin: 8px 0 8px 8px; padding-left: 10px; border-left: 1px solid #a66b35; }\n.dsh-ledger-scene summary { cursor: pointer; overflow-wrap: anywhere; }\n.dsh-ledger-scene-content { padding: 5px 0; }\n.dsh-ledger-form { margin: 10px 0; padding: 10px; border: 1px solid #a66b35; border-radius: 6px; }\n.dsh-ledger-form label { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }\n.dsh-ledger-form input:not([type=\"checkbox\"]) { box-sizing: border-box; width: 100%; min-width: 0; padding: 6px; border: 1px solid #555; border-radius: 4px; color: inherit; background: transparent; font: inherit; }\n.dsh-ledger button:disabled { opacity: .45; cursor: default; }\n\n.dsh-tavern-panel-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; }\n.dsh-tavern-panel-tabs [aria-selected=\"true\"] { outline: 2px solid var(--dsw-alias-label-secondary, #ae793f); outline-offset: -2px; font-weight: 700; }\n.dsh-tavern-status-runtime > [role=\"tabpanel\"] { min-width: 0; width: 100%; }\n.dsh-tavern-status-runtime > [role=\"tabpanel\"][hidden] { display: none; }\n\n.dsh-tavern-choice-trigger:disabled { opacity: .5; cursor: not-allowed; }\n\n.dsh-tavern-image-preview { position: fixed; inset: 0; box-sizing: border-box; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 64px 20px 20px; border: 0; background: rgba(0,0,0,.92); overflow: hidden; }\n.dsh-tavern-image-preview::backdrop { background: rgba(0,0,0,.8); }\n.dsh-tavern-image-preview img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }\n.dsh-tavern-image-preview button { position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right)); min-height: 40px; padding: 8px 16px; border: 1px solid #aaa; border-radius: 8px; background: #fff; color: #111; cursor: pointer; font-size: 16px; }\n\n.dsh-tavern-error-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 12px; font-size: 12px; }\n.dsh-tavern-error-controls[hidden] { display: none; }\n.dsh-tavern-error-controls button { color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 5px; padding: 3px 8px; cursor: pointer; }\n\n/* Conversation groups are a sidebar projection, not folders in stored chat data. */\n.dsh-tavern-history-group { flex-shrink: 0; min-width: 0; }\n.dsh-tavern-history-group-toggle { display: flex; align-items: center; gap: 7px; width: 100%; padding: 9px 12px; border: 0; border-radius: 6px; background: transparent; color: inherit; text-align: left; cursor: pointer; }\n.dsh-tavern-history-group-toggle:hover { background: rgba(128,128,128,.12); }\n.dsh-tavern-history-group-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }\n.dsh-tavern-history-group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }\n.dsh-tavern-history-group-count { flex-shrink: 0; opacity: .6; font-size: 12px; }\n.dsh-tavern-history-group-items { padding-left: 10px; display: flex; flex-direction: column; gap: 4px; }\n\n.dsh-tavern-history-group-items .dsh-tavern-side-row-meta > span:last-child { white-space: nowrap; flex-shrink: 0; }\n\n.dsh-tavern-card-batch { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; }\n.dsh-tavern-card-batch .danger { color: #c34848; }\n.dsh-tavern-card-batch-count { color: var(--dsw-alias-label-secondary); font-size: 12px; padding: 0 4px; font-weight: 500; }\n.dsh-tavern-card-batch-notice { flex-basis: 100%; overflow-wrap: anywhere; font-size: 12px; margin-top: 4px; padding: 6px 10px; border-radius: 6px; background: rgba(166,107,53,.08); color: var(--dsw-alias-label-primary); }\n.dsh-tavern-card-batch-checkbox { flex: 0 0 18px; width: 18px; height: 18px; margin: 0 6px 0 2px; cursor: pointer; accent-color: #a66b35; border-radius: 4px; vertical-align: middle; }\n.dsh-tavern-library-card.selected { border-color: #a56d3c; background: rgba(145,92,44,.14); }\n\n.dsh-tavern-card-import-hint { padding: 12px 12px 4px; }\n.dsh-tavern-library > .dsh-tavern-card-batch { flex-shrink: 0; margin: 0 12px; padding: 10px 0 6px; gap: 10px; }\n.dsh-tavern-library > .dsh-tavern-card-batch + .dsh-tavern-library-search { margin-top: 12px; }\n\n/* The preparation dialog never exceeds the screen: its header, player name and start button stay\n   whole and only the opening preview shrinks. The preview sizes to its content; its frame keeps to\n   the free height and scrolls inside (upstream 5bb621f2 + c6b8b44f; tavernFrameViewportCap, Z94). */\n.dsh-tavern-card-picker:has(.dsh-tavern-greeting-preview) { display: flex; flex-direction: column; max-height: calc(100dvh - 48px); overflow: hidden; }\n/* In block pickers this is inert; avoid a descendant :has() before universal children. */\n.dsh-tavern-card-picker > * { flex-shrink: 0; }\n.dsh-tavern-card-picker:has(.dsh-tavern-greeting-preview) .dsh-tavern-card-picker-head { flex-wrap: wrap; }\n.dsh-tavern-opening-settings[hidden] { display: none; }\n.dsh-tavern-card-picker > .dsh-tavern-greeting-preview { height: auto; min-height: 120px; max-height: none; flex: 0 1 auto; overflow: auto; overscroll-behavior: contain; }\n.dsh-tavern-card-picker > .dsh-tavern-greeting-preview .dsh-tavern-message-frame-slot,\n.dsh-tavern-card-picker > .dsh-tavern-greeting-preview .dsh-tavern-message-frame { min-height: 0; }\n@media (max-width: 640px) {\n  .dsh-tavern-card-picker:has(.dsh-tavern-greeting-preview) { max-height: calc(100dvh - 24px); }\n}\n\n.dsh-tavern-worldbook-bound { padding: 8px 12px; font-size: 12px; text-align: left; overflow-wrap: anywhere; }\n.dsh-tavern-worldbook-new { margin: 12px 0 8px; padding: 8px 12px; }\n.dsh-tavern-worldbook > .dsh-tavern-script-row:first-child { border-top: 0; margin-top: 0; padding-top: 0; }\n\n/* Native database dashboard and companion views. */\n.dsh-sp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.dsh-sp-card{border:1px solid var(--border-color,#7775);border-radius:10px;padding:12px;margin:8px 0;overflow-wrap:anywhere}.dsh-sp-toggle{display:flex;gap:9px;align-items:flex-start;margin:10px 0}.dsh-sp-toggle small,.dsh-sp-field small{display:block;opacity:.72;margin-top:4px}.dsh-sp-field{display:flex;flex-direction:column;gap:5px;margin:10px 0}.dsh-sp-field input,.dsh-sp-field textarea,.dsh-sp-field select{min-width:0;width:100%;box-sizing:border-box}.dsh-sp-output{white-space:pre-wrap;overflow-wrap:anywhere;max-height:480px;overflow:auto;padding:12px;border-radius:8px;background:#8881}.dsh-sp-savebar{position:sticky;top:0;z-index:2;background:var(--background-color,var(--bg-color,#202126));padding:8px;border-radius:8px}.dsh-sp-advanced progress{width:100%;display:block}.dsh-sp-advanced fieldset{border:1px solid #8885;border-radius:8px;margin:12px 0}.dsh-migration-workbench nav{flex-wrap:wrap}.dsh-migration-workbench [aria-pressed=true]{box-shadow:inset 0 -2px currentColor}\n\n.dsh-v-companion{border-radius:12px;padding:12px;overflow:auto;max-height:calc(100vh - 160px)}.dsh-v-companion.floating{position:fixed;z-index:1000;inset:8vh 4vw 7vh 30vw;box-shadow:0 10px 80px #0009;background:var(--v-card,var(--background-color,#202126))}.dsh-v-companion.dense .dsh-sp-card{padding:8px;margin:3px 0}.dsh-v-companion dl{display:grid;grid-template-columns:minmax(65px,30%) 1fr;gap:6px}.dsh-v-companion dt{opacity:.7}.dsh-v-companion dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.dsh-v-graph{overflow:auto;border:1px solid #8885;border-radius:12px;padding:8px}.dsh-v-graph svg{width:100%;min-width:400px}.dsh-v-node{cursor:pointer}.dsh-v-calendar{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}.dsh-v-companion small{opacity:.65}@media(max-width:800px){.dsh-v-companion.floating{inset:5vh 2vw}.dsh-sp-grid{grid-template-columns:1fr}}\n\n.dsh-migration-workbench{font-family:system-ui,\"Microsoft YaHei\",sans-serif;font-size:13px;line-height:1.65;box-sizing:border-box;height:100%;min-height:0;overflow:auto;background:var(--dsw-alias-background-primary,#fff)}.dsh-migration-workbench>*{flex-shrink:0}.dsh-sp-savebar{background:var(--dsw-alias-background-primary,#fff);border:1px solid var(--dsw-alias-border-l2,#ddd)}.dsh-migration-workbench h3{font-size:16px}.dsh-migration-workbench h4{font-size:14px}.dsh-sp-card{background:var(--v-card,transparent)}.dsh-migration-workbench .dsh-v-companion input:not([type=checkbox]),.dsh-migration-workbench .dsh-v-companion textarea,.dsh-migration-workbench .dsh-v-companion select{color:inherit;background:var(--v-card,var(--dsw-specific-input-major,#f5f5f7))}\n\n.dsh-v-portrait{display:block;max-height:380px;max-width:100%;object-fit:contain;margin:10px auto;border-radius:8px}\n\n/* Shared page windows; body-level portals stay usable with either sidebar closed. */\n.dsh-floating-launchers{position:fixed;right:18px;bottom:82px;z-index:2147483000;display:flex;gap:6px;align-items:center;padding:7px;border-radius:18px;background:color-mix(in srgb,var(--dsw-bg-raised,#242834) 92%,transparent);border:1px solid #717c913f;box-shadow:0 5px 24px #0003}\n.dsh-floating-launcher,.dsh-floating-control{font:inherit;color:inherit;border:1px solid #8a95a343;background:var(--dsw-bg-raised,#292f3b);border-radius:10px;padding:7px 11px;cursor:pointer}\n.dsh-floating-launcher[aria-expanded=true]{border-color:#bb9361;color:#e4be86}\n.dsh-floating-window{position:fixed;display:flex;flex-direction:column;box-sizing:border-box;min-width:min(320px,calc(100vw - 16px));min-height:240px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);border:1px solid #8a95a35c;border-radius:16px;resize:both;overflow:hidden;background:var(--dsw-bg,#171b24);color:var(--dsw-fg,#e8edf6);box-shadow:0 15px 65px #0007;font-size:14px}\n.dsh-floating-titlebar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-shrink:0;padding:10px 14px;background:linear-gradient(105deg,#68523860,#202a3a);border-bottom:1px solid #8a95a333;cursor:grab;touch-action:none;user-select:none}\n.dsh-floating-titlebar strong{font-size:15px;white-space:nowrap}.dsh-floating-controls{display:flex;gap:5px;flex-wrap:wrap}.dsh-floating-control{font-size:12px;padding:5px 8px}\n.dsh-floating-content{flex:1;min-height:0;overflow:auto;padding:14px;overscroll-behavior:contain}\n.dsh-floating-content .dsh-v-companion.floating{position:static;inset:auto;width:auto;height:auto;max-height:none;box-shadow:none}\n.dsh-floating-error{padding:8px 14px;color:#ffb7b7;background:#7b25252e}\n[data-chat-flow-kind=context]:empty,[data-chat-flow-kind=assistant-step]:empty{display:none}\n@media(max-width:700px){.dsh-floating-launchers{right:8px;left:8px;bottom:70px;justify-content:center;flex-wrap:wrap}.dsh-floating-launcher{padding:6px 8px;font-size:12px}.dsh-floating-titlebar{align-items:flex-start;gap:6px;padding:8px}.dsh-floating-controls{justify-content:flex-end}.dsh-floating-control{font-size:11px;padding:4px}.dsh-floating-content{padding:9px}}\n\n.dsh-floating-launchers{color:var(--dsw-fg,#e8edf6)}\n.dsh-script-columns{display:grid;grid-template-columns:minmax(150px,25%) 1fr;gap:16px}.dsh-script-list{display:flex;flex-direction:column;gap:6px;align-items:stretch}.dsh-script-editor{min-width:0}.dsh-script-editor textarea{font-family:Consolas,monospace}\n\n/* The plugin dock shares the native composer flow, immediately before usage statistics. */\n.dsh-floating-launchers { position:relative; inset:auto; display:flex; flex-wrap:wrap; align-items:center; gap:6px; width:100%; padding:6px 0; z-index:30; pointer-events:auto; }\n.dsh-floating-launchers[data-plugin-dock=\"floating\"] { width:max-content; max-width:calc(100vw - 12px); padding:8px; background:var(--surface,#252938);border:1px solid #657089;border-radius:12px;box-shadow:0 8px 24px #0005; }\n.dsh-floating-launchers [hidden] { display:none!important; }\n.dsh-plugin-drag { cursor:grab; touch-action:none; background:none; color:inherit; border:0;font-size:22px; }\n.dsh-plugin-preset { border-color:#a288d3; }\n.dsh-plugin-companion { border-color:#bd8d69; }\n\n.dsh-database-navigation{display:flex;flex-wrap:wrap;gap:5px;padding:8px 0;border-block:1px solid #6d728633;margin:8px 0 14px}.dsh-database-navigation [aria-pressed=\"true\"]{background:#475d78;color:white}.dsh-workbench-floating .dsh-database-navigation{gap:8px;position:sticky;top:0;background:var(--surface,#20222d);z-index:4;padding:10px}.dsh-script-update-preview{padding:14px;border:1px solid #7286aa;border-radius:10px;margin-block:12px}\n\n.dsh-floating-launcher{display:inline-flex;align-items:center;gap:6px}.dsh-plugin-preset img{object-fit:contain;width:46px;height:46px}.dsh-plugin-companion>span:first-child{font-size:24px}.dsh-floating-launchers{min-height:58px}\n#izumi-floating-window-v1-panel.dsh-izumi-panel{position:relative!important;inset:auto!important;display:flex!important;opacity:1!important;visibility:visible!important;transform:none!important;pointer-events:auto!important;max-width:none!important;width:100%!important;height:100%!important;max-height:none!important;box-shadow:none!important;border:0!important;overflow:auto!important;flex-direction:column!important}\n#izumi-floating-window-v1-panel .dsh-izumi-body{padding:16px;flex:1;overflow:auto}#izumi-floating-window-v1-panel .dsh-izumi-item{padding:9px 10px;border-bottom:1px solid #aaa3}#izumi-floating-window-v1-panel .dsh-izumi-toggle{display:flex;gap:10px;align-items:center;cursor:pointer}#izumi-floating-window-v1-panel .dsh-izumi-body input:not([type=checkbox]){width:100%;box-sizing:border-box;padding:9px;border:1px solid #bfacc1;border-radius:8px;margin:8px 0}#izumi-floating-window-v1-panel footer{display:flex;flex-wrap:wrap;gap:14px;padding-block:12px}#izumi-floating-window-v1-panel .dsh-izumi-plan{padding:10px;display:flex;gap:10px;align-items:center}\n\n/* Only the original Izumi and V3 entry points float; other tools stay above composer statistics. */\n.dsh-original-floating-entry{position:fixed;z-index:1000000;width:70px;height:70px;border:0;padding:0;display:flex;align-items:center;justify-content:center;cursor:grab;touch-action:none;user-select:none;background:transparent;color:#d9bb80}\n.dsh-original-floating-entry[hidden]{display:none}\n.dsh-original-floating-entry:active{cursor:grabbing}.dsh-original-floating-entry:focus-visible{outline:2px solid #a5bcea;outline-offset:3px;border-radius:12px}.dsh-original-entry-preset img{width:70px;height:70px;object-fit:contain;pointer-events:none;filter:drop-shadow(0 4px 5px #0006)}\n.dsh-original-entry-companion{width:54px;height:54px;border-radius:50%;background:#27272c;border:1px solid #c8aa65;box-shadow:0 5px 20px #0005;font-size:31px}.dsh-original-entry-companion span{pointer-events:none}\n.dsh-floating-launchers[data-plugin-dock=\"anchored\"]{min-height:0;padding:7px;gap:8px;box-sizing:border-box;justify-content:flex-start}\n\n/* Fieldsets freeze edits while a script import preview is being reviewed. */\nfieldset.dsh-script-columns, fieldset.dsh-migration-toolbar {border:0; margin:0; padding:0; min-inline-size:0;}\n\n/* Plugin ownership matches the separate extensions in SillyTavern. */\n.dsh-plugin-panel{padding:14px;box-sizing:border-box;height:100%;overflow:auto;background:var(--dsw-alias-background-primary,#fff);color:var(--dsw-alias-label-primary,#222)}.dsh-plugin-tabs,.dsh-plugin-breadcrumb{display:flex;align-items:center;gap:10px;margin:0 0 18px}.dsh-extension-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}.dsh-extension-grid .dsh-sp-card{padding:20px}.dsh-plugin-panel .dsh-tavern-btn{margin:5px}.dsh-plugin-tabs [aria-pressed=true]{box-shadow:inset 0 -2px currentColor}\n.dsh-sp-shell{height:100%;min-height:0;display:flex;color:#d8dee1;background:#22272b;font-family:system-ui,'Microsoft YaHei',sans-serif;font-size:13px;line-height:1.6}.dsh-sp-sidebar{width:208px;flex:0 0 208px;box-sizing:border-box;padding:20px 10px;overflow:auto;background:#1d2327;border-right:1px solid #333a3f}.dsh-sp-sidebar.is-collapsed{display:none}.dsh-sp-brand{display:flex;gap:10px;align-items:center;margin:0 4px 30px}.dsh-sp-brand>b{width:36px;height:36px;display:grid;place-items:center;background:#7ed4c8;color:#183e3b;border-radius:6px;font-size:11px}.dsh-sp-brand strong,.dsh-sp-brand small{display:block}.dsh-sp-brand strong{color:#f0f4f4;font-size:15px}.dsh-sp-brand small,.dsh-sp-nav-group>small{font-size:11px;color:#919ca2}.dsh-sp-mode{margin:0 0 16px;width:100%;padding:9px;border:1px solid #384248;border-radius:6px;background:transparent;color:#c5cdd0;cursor:pointer}.dsh-sp-nav-group>small{display:block;padding:9px 12px}.dsh-sp-nav-group>button{display:block;width:100%;text-align:left;padding:11px 12px;background:none;border:0;border-radius:5px;color:#cbd2d4;font-size:13px;cursor:pointer;margin:0 0 2px}.dsh-sp-nav-group>button[aria-current=page]{background:#7ed4c8;color:#173b37;font-weight:600}.dsh-sp-nav-group>button:hover{background:#39494a}.dsh-sp-nav-group>button[aria-current=page]:hover{background:#8adccd}.dsh-sp-main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}.dsh-sp-page-header{height:54px;display:flex;gap:14px;align-items:center;padding:0 20px;background:#1f2529;border-bottom:1px solid #343c41;flex:none}.dsh-sp-page-header h2{font-size:20px;line-height:1;margin:0;flex:1}.dsh-sp-page-header button{border:0;background:none;color:#cbd4d8;cursor:pointer}.dsh-sp-page-content{padding:20px;overflow:auto;flex:1;min-height:0}.dsh-sp-page-content h3{font-size:16px;margin:0 0 14px}.dsh-sp-page-content h4{font-size:14px;margin:12px 0}.dsh-sp-shell .dsh-sp-card,.dsh-sp-shell fieldset{background:#232a2f;border:1px solid #343d43;border-radius:6px;padding:18px;margin:0 0 16px}.dsh-sp-shell input:not([type=checkbox]):not([type=range]),.dsh-sp-shell select,.dsh-sp-shell textarea{background:#2c343a;color:#d9e0e3;border:1px solid #384249;border-radius:5px;padding:8px;box-sizing:border-box}.dsh-sp-shell .dsh-tavern-btn{background:#2e383e;color:#dce3e5;border:1px solid #39444b;border-radius:5px;padding:8px 12px;cursor:pointer}.dsh-sp-shell .dsh-tavern-btn:disabled{opacity:.5;cursor:default}.dsh-sp-shell .dsh-sp-savebar{background:#232a2f;border:0;padding:0 0 12px;position:static}.dsh-sp-shell .dsh-sp-grid{gap:16px}.dsh-sp-shell .dsh-sp-output{background:#1d2327}.dsh-sp-shell input[type=checkbox]{accent-color:#7ed4c8}.dsh-sp-subnav{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}.dsh-sp-notice{padding:10px;background:#394344;border-radius:4px}.dsh-floating-content:has(>.dsh-sp-shell){padding:0;overflow:hidden}.dsh-sp-shell table{width:100%;border-collapse:collapse}.dsh-sp-shell th,.dsh-sp-shell td{border-bottom:1px solid #384247;padding:8px;text-align:left}\n@media(max-width:740px){.dsh-sp-sidebar{width:160px;flex-basis:160px}.dsh-sp-page-content{padding:12px}.dsh-sp-brand{gap:6px}.dsh-sp-brand strong{font-size:12px}}\n\n.dsh-tavern-play-management{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.dsh-tavern-play-management button{max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n\n.dsh-sp-data-columns{display:grid;grid-template-columns:1fr 1fr;gap:18px}.dsh-sp-data-columns .dsh-sp-card{margin:0 0 16px;padding:20px;line-height:1.6}.dsh-sp-data-columns h3{margin:0 0 24px}.dsh-sp-data-columns h4{margin:20px 0 8px}.dsh-sp-data-columns hr{border:0;border-top:1px solid #343c41;margin:24px 0}.dsh-sp-button-row{display:flex;gap:8px;flex-wrap:wrap}.dsh-sp-button-row>*{flex:1}.dsh-sp-data-columns input[type=file]{max-width:200px}@media(max-width:900px){.dsh-sp-data-columns{grid-template-columns:1fr}}\n\n.dsh-floating-content:has(>.dsh-plugin-panel){padding:0;background:#24292e;color:#e3e8e7}.dsh-plugin-panel{box-sizing:border-box;min-height:100%;background:#24292e;color:#e3e8e7;padding:20px;color-scheme:dark}.dsh-plugin-panel .dsh-sp-card{background:#282f35;border:1px solid #3b434a;border-radius:8px;padding:16px;margin:12px 0}.dsh-plugin-panel input,.dsh-plugin-panel textarea,.dsh-plugin-panel select{color:#e3e8e7;background:#303840;border:1px solid #48525c;border-radius:5px;padding:7px}.dsh-plugin-panel button{font:inherit}.dsh-plugin-panel .dsh-tavern-preset-row,.dsh-plugin-panel .dsh-tavern-prompt-row,.dsh-plugin-panel .dsh-tavern-card-advanced{background:#24292e;color:#e3e8e7}.dsh-plugin-panel .dsh-sp-field textarea{width:100%;box-sizing:border-box}.dsh-plugin-tabs{margin:18px 0}.dsh-plugin-tabs button[aria-pressed=true]{background:#80d4ca;color:#152b29}\n\n.dsh-sp-button-row>*{flex:1 1 180px;min-width:150px;white-space:nowrap;text-align:center}.dsh-audio-settings li{display:flex;align-items:center;gap:8px;margin:8px 0}.dsh-audio-settings li>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dsh-plugin-breadcrumb{position:relative}.dsh-sp-data-columns .dsh-tavern-btn{display:inline-block;margin:3px 3px 3px 0}\n\n.dsh-plugin-panel{--dsw-alias-label-primary:#e3e8e7;--dsw-alias-label-secondary:#b2bcc5;--dsw-alias-label-tertiary:#98a4ae;--dsw-alias-text-l2:#b2bcc5;--dsw-alias-background-primary:#24292e;--dsw-alias-bg-base:#24292e;--dsw-alias-border-l2:#48525c;--dsw-alias-border-l3:#3b444c;--dsw-specific-input-major:#303840;--dsw-specific-input-minor:#303840;--dsw-specific-sidebar-fill:#24292e}\n\n/* Compact plugin shortcuts use the native usage-row typography and quiet buttons. */\n.dsh-floating-launchers[data-plugin-dock=\"anchored\"]{padding:2px 0;gap:4px;font:inherit;color:var(--dsw-fg-muted,#9299a8)}\n.dsh-floating-launchers[data-plugin-dock=\"anchored\"] .dsh-floating-launcher{font-family:inherit;font-size:12px;line-height:20px;font-weight:400;color:inherit;background:transparent;border:1px solid transparent;border-radius:6px;padding:1px 6px;box-shadow:none;min-height:0}\n.dsh-floating-launchers[data-plugin-dock=\"anchored\"] .dsh-floating-launcher:hover,.dsh-floating-launchers[data-plugin-dock=\"anchored\"] .dsh-floating-launcher[aria-expanded=\"true\"]{color:var(--dsw-fg,#d9dee8);background:var(--dsw-bg-hover,#ffffff0d);border-color:var(--dsw-border,#ffffff18)}\n\n.dsh-sp-four-panels{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}.dsh-sp-four-panels>.dsh-sp-card{min-width:0}.dsh-sp-four-panels select,.dsh-sp-four-panels textarea{width:100%;box-sizing:border-box}.dsh-sp-entry-list{max-height:340px;overflow:auto}.dsh-sp-table-checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}.dsh-sp-four-panels fieldset{min-width:0;margin:12px 0;border:1px solid var(--dsw-border,#ffffff22)}@media(max-width:900px){.dsh-sp-four-panels{grid-template-columns:1fr}}\n\n.dsh-floating-launchers[data-plugin-dock=\"anchored\"]{background:transparent;border:0;border-radius:0;box-shadow:none;justify-content:center;min-height:22px}\n\n.dsh-worldbook-global{border:1px solid var(--border-color,#454550);border-radius:10px;padding:14px;margin-bottom:18px;background:var(--bg-secondary,rgba(128,128,128,.05))}\n.dsh-worldbook-global h3{font-size:14px;margin:0 0 10px}.dsh-worldbook-chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.dsh-worldbook-global input[type=search],.dsh-tavern-resource-body>input[type=search]{box-sizing:border-box;width:100%;padding:9px 12px;border:1px solid var(--border-color,#454550);border-radius:7px;color:inherit;background:transparent;margin-bottom:10px}\n.dsh-worldbook-search-results{max-height:200px;overflow:auto;display:grid;gap:8px}.dsh-worldbook-search-results label{display:flex;align-items:center;gap:8px;padding:5px}\n\n.dsh-input-edit-dialog{width:min(640px,90vw);padding:20px;color:var(--dsh-fg,#e6e6ec);background:var(--dsh-bg,#24252b);border:1px solid #555;border-radius:12px}.dsh-input-edit-dialog textarea{width:100%;box-sizing:border-box;color:inherit;background:#17191e;padding:10px}.dsh-input-edit-dialog::backdrop{background:#0008}\n\n/* Original extensions keep their own menu nodes and click listeners. */\n#dsh-tavern-legacy-menus{font:13px/1.5 var(--dsw-font-sans,system-ui);color:var(--dsw-fg,#e3e6ed)}\n#dsh-tavern-legacy-menus .dsh-legacy-menu{position:fixed;width:min(310px,calc(100vw - 16px));max-height:min(70vh,540px);overflow:auto;padding:6px;background:var(--dsw-bg-raised,#252938);border:1px solid var(--dsw-border,#64708966);border-radius:10px;box-shadow:0 8px 28px #0005}\n#dsh-tavern-legacy-menus [hidden]{display:none!important}\n#dsh-tavern-legacy-menus :is(button,a,[role=menuitem],.list-group-item){box-sizing:border-box;display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;text-decoration:none}\n#dsh-tavern-legacy-menus :is(button,a,[role=menuitem],.list-group-item):is(:hover,:focus-visible){background:var(--dsw-bg-hover,#ffffff12);outline:1px solid var(--dsw-border,#ffffff30)}\n#dsh-tavern-legacy-menus .fa-fw{min-width:18px;text-align:center}\n\n.dsh-tavern-prompt-row.role-regex > .dsh-tavern-prompt-head{grid-template-columns:auto minmax(0,1fr) auto}\n\n/* Worldbook bindings: existing relationships lead; additions stay folded. */\n.dsh-tavern-worldbook-bindings { margin: 0 0 16px; padding: 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; color: var(--dsw-alias-label-primary); }\n.dsh-tavern-worldbook-bindings-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; font-weight: 600; }\n.dsh-tavern-worldbook-bindings-count { color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 400; }\n.dsh-tavern-worldbook-bound-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }\n.dsh-tavern-worldbook-bound-card { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 9px 10px; border-radius: 7px; background: var(--dsw-specific-input-major); }\n.dsh-tavern-worldbook-bound-name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; font-weight: 500; }\n.dsh-tavern-worldbook-binding-link { flex-shrink: 0; padding: 3px 0 3px 6px; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11px; cursor: pointer; }\n.dsh-tavern-worldbook-binding-link:hover:not(:disabled) { color: var(--dsw-alias-label-primary); text-decoration: underline; }\n.dsh-tavern-worldbook-binding-add { margin-top: 10px; }\n.dsh-tavern-worldbook-binding-add summary { width: fit-content; padding: 3px 0; color: var(--dsw-alias-label-secondary); font-size: 11px; cursor: pointer; }\n.dsh-tavern-worldbook-binding-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }\n.dsh-tavern-worldbook-binding-form select { flex: 1 1 170px; min-width: 0; max-width: 100%; height: 32px; padding: 0 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 12px; }\n.dsh-tavern-worldbook-binding-confirm { min-height: 32px; padding: 4px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }\n.dsh-tavern-worldbook-bindings button:disabled { opacity: .45; cursor: default; }\n.dsh-tavern-worldbook-bindings :is(button, summary, select):focus-visible { outline: 2px solid var(--dsw-alias-label-secondary); outline-offset: 3px; }\n.dsh-tavern-worldbook-binding-empty, .dsh-tavern-worldbook-binding-hint { margin: 6px 0 0; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.6; }\n\n.dsh-tavern-preset-drag { cursor: grab; flex: none; padding: 4px 8px; border: 0; background: transparent; color: inherit; font-size: 20px; }\n.dsh-tavern-preset-drag:active { cursor: grabbing; }\n.dsh-tavern-preset-drop { height: 20px; line-height: 18px; box-sizing: border-box; border: 1px solid transparent; border-radius: 6px; text-align: center; font-size: 12px; color: var(--dsw-alias-label-secondary); }\n\n.dsh-tavern-preset-entry-head.has-drag { grid-template-columns: auto minmax(0, 1fr) auto; }\n\n/* Profile scope: current game, future games, and library browsing are separate. */\n.dsh-tavern-profile-controls { display: grid; gap: 18px; padding: 16px 18px 0; }\n.dsh-tavern-profile-game { padding: 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-specific-input-major); }\n.dsh-tavern-profile-section-title { font-size: 12px; font-weight: 600; margin-bottom: 9px; }\n.dsh-tavern-profile-current, .dsh-tavern-profile-library-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }\n.dsh-tavern-profile-current { justify-content: space-between; }\n.dsh-tavern-profile-current strong { font-size: 16px; overflow-wrap: anywhere; }\n.dsh-tavern-profile-current .dsh-tavern-user-profile-actions { margin: 0; }\n.dsh-tavern-profile-controls select { min-width: 0; max-width: 100%; padding: 7px 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: var(--dsw-specific-input-major); color: inherit; font: inherit; }\n.dsh-tavern-profile-library-bar select { flex: 1; }\n.dsh-tavern-profile-default { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; align-items: center; }\n.dsh-tavern-profile-controls small { display: block; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 1.5; margin-top: 6px; }\n.dsh-tavern-profile-default small { grid-column: 1 / -1; margin: 0; }\n.dsh-tavern-profile-library { border-top: 1px solid var(--dsw-alias-border-l2); padding-top: 16px; }\n.dsh-tavern-profile-update { margin-top: 12px; display: grid; justify-items: start; gap: 8px; font-size: 12px; line-height: 1.5; }\n.dsh-tavern-profile-choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }\n.dsh-tavern-profile-choices p { flex-basis: 100%; margin: 0; font-size: 11px; color: var(--dsw-alias-label-tertiary); }\n.dsh-tavern-history-window { min-height: 0; display: flex; flex-direction: column; flex: 1; }\n.dsh-tavern-history-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; position: sticky; top: 0; z-index: 2; background: var(--dsw-specific-input-major); }\n.dsh-tavern-history-controls small { color: var(--dsw-alias-label-tertiary); }\n\n/* Shared in-app text prompt. Replaces window.prompt, which Electron never implements;\n   every previous caller failed silently on desktop. */\n.dsh-tavern-prompt {\n  box-sizing: border-box; position: fixed; inset: 0; margin: auto;\n  width: min(400px, calc(100vw - 32px)); height: fit-content; max-height: calc(100vh - 32px);\n  padding: 16px; border: 1px solid var(--dsw-alias-border-l2);\n  border-radius: 14px; background: var(--dsw-specific-sidebar-fill);\n  color: var(--dsw-alias-label-primary); box-shadow: 0 18px 54px rgba(0, 0, 0, .35);\n}\n.dsh-tavern-prompt::backdrop { background: rgba(0, 0, 0, .52); }\n.dsh-tavern-prompt-panel { display: flex; flex-direction: column; gap: 10px; }\n.dsh-tavern-prompt-title { font-size: 15px; font-weight: 700; }\n.dsh-tavern-prompt-input {\n  box-sizing: border-box; width: 100%; padding: 8px 10px;\n  border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px;\n  background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 13px;\n}\n.dsh-tavern-prompt-input:focus-visible { outline: 2px solid #a66b35; outline-offset: 1px; }\n.dsh-tavern-prompt-error { color: #c45f5f; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }\n.dsh-tavern-prompt-actions { display: flex; justify-content: flex-end; gap: 8px; }\n\n.dsh-tavern-settings-text {\n  box-sizing: border-box; width: min(220px, 100%); padding: 7px 9px;\n  border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px;\n  background: var(--dsw-specific-input-major); color: inherit; font: inherit; font-size: 13px;\n}\n.dsh-tavern-settings-text:focus-visible { outline: 2px solid #a66b35; outline-offset: 1px; }\n\n/* Selectively ported upstream interaction rules (2026-09-21). */\n.dsh-tavern-presets.is-dragging .dsh-tavern-preset-drop { border: 1px dashed #a66b35; }\n.dsh-tavern-presets.is-dragging .is-drop-target { outline: 2px solid #a66b35; outline-offset: -2px; }\n.dsh-tavern-presets.is-dragging .dsh-tavern-prompt-row.is-drop-target { outline: none; box-shadow: 0 -3px #a66b35; }\n.dsh-tavern-message-frame-slot > iframe.dsh-tavern-message-frame:fullscreen { width: 100vw !important; height: 100vh !important; max-height: none !important; background: var(--dsw-alias-bg-base, Canvas); }\n.dsh-tavern-immersive-header { display: none !important; }\n.dsh-tavern-restore-header { align-self: center; flex: none; border: 1px solid var(--dsw-alias-border-l2); border-top: 0; border-radius: 0 0 9px 9px; padding: 2px 14px; background: var(--dsw-specific-sidebar-fill); color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11px; cursor: pointer; }\n.dsh-tavern-restore-header[hidden] { display: none !important; }\n.dsh-tavern-restore-header:focus-visible { outline: 2px solid var(--dsw-alias-label-primary); outline-offset: 2px; }\n\n/* Card organization, adopted from pinned upstream. */\n.dsh-tavern-card-organization { display: flex; gap: 10px; align-items: center; margin: 12px 0; }\n.dsh-tavern-card-organization > .dsh-tavern-library-search { flex: 1; width: 0; min-width: 80px; margin: 0; }\n.dsh-tavern-group-picker { position: relative; flex: 0 1 160px; min-width: 105px; }\n.dsh-tavern-group-picker > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; padding: 0 12px; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); border-radius: 9px; background: var(--dsw-specific-input-major, #ffffff08); cursor: pointer; list-style: none; transition: border-color .15s, background .15s; }\n.dsh-tavern-group-picker > summary::-webkit-details-marker { display: none; }\n.dsh-tavern-group-picker > summary > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.dsh-tavern-group-picker[open] > summary { border-color: rgba(166,107,53,.55); background: rgba(166,107,53,.08); }\n.dsh-tavern-group-picker > summary > span:last-child { opacity: .6; transition: transform .15s; }\n.dsh-tavern-group-picker[open] > summary > span:last-child { transform: rotate(180deg); }\n.dsh-tavern-group-picker > summary:focus-visible { outline: 2px solid rgba(166,107,53,.6); outline-offset: 2px; }\n.dsh-tavern-group-menu { position: absolute; top: calc(100% + 6px); left: 0; width: min(220px, 75vw); z-index: 60; border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 12px; padding: 5px; background: var(--dsw-specific-sidebar-fill, #202124); box-shadow: 0 8px 24px #0003; animation: tavern-group-menu-in .12s ease-out; }\n.dsh-tavern-group-options { max-height: 280px; overflow-y: auto; }\n.dsh-tavern-group-menu button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 7px 11px; border: 0; background: transparent; color: inherit; text-align: left; font: inherit; font-size: 13px; line-height: 1.4; cursor: pointer; border-radius: 7px; overflow-wrap: anywhere; transition: background .12s, color .12s; }\n.dsh-tavern-group-menu button:hover, .dsh-tavern-group-menu button:focus-visible { background: var(--dsw-specific-input-major, #ffffff12); }\n.dsh-tavern-group-menu button[aria-pressed=\"true\"] { font-weight: 500; color: #c59463; background: rgba(166,107,53,.13); }\n.dsh-tavern-group-options button > span { width: 16px; flex-shrink: 0; order: 1; margin-left: auto; text-align: center; }\n.dsh-tavern-group-menu-footer { border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); margin: 5px 5px 0; padding-top: 5px; }\n.dsh-tavern-group-menu-footer button { font-size: 12px; color: var(--dsw-alias-label-secondary); min-height: 32px; padding-left: 6px; }\n.dsh-tavern-group-manager { width: min(440px, calc(100vw - 32px)); max-height: 80vh; border: 1px solid var(--dsw-alias-border-l2, #454750); border-radius: 12px; background: var(--dsw-specific-sidebar-fill, #202124); color: var(--dsw-alias-label-primary, #eee); padding: 0; }\n.dsh-tavern-group-manager::backdrop { background: #0008; }\n.dsh-tavern-group-manager-content { padding: 20px; }\n.dsh-tavern-group-manager-head, .dsh-tavern-group-manager-row, .dsh-tavern-group-manager-footer { display: flex; align-items: center; gap: 8px; }\n.dsh-tavern-group-manager-head { justify-content: space-between; margin-bottom: 12px; }\n.dsh-tavern-group-manager-head h3 { margin: 0; font-size: 16px; }\n.dsh-tavern-group-manager-row { padding: 10px 0; border-bottom: 1px solid var(--dsw-alias-border-l2, #454750); }\n.dsh-tavern-group-manager-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n.dsh-tavern-group-manager-footer { margin-top: 18px; flex-wrap: wrap; }\n.dsh-tavern-card-row-menu { flex: none; }\n.dsh-tavern-card-row-menu > summary { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 5px; list-style: none; cursor: pointer; color: var(--dsw-alias-label-secondary); font-size: 18px; }\n.dsh-tavern-card-row-menu > summary::-webkit-details-marker { display: none; }\n.dsh-tavern-card-row-menu > summary:hover, .dsh-tavern-card-row-menu[open] > summary { background: var(--dsw-specific-input-major, #ffffff12); color: var(--dsw-alias-label-primary); }\n.dsh-tavern-card-row-popup { position: fixed; inset: auto; margin: 0; z-index: 1000; width: 168px; max-width: calc(100vw - 24px); box-sizing: border-box; overflow-y: auto; padding: 4px; border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 7px; background: var(--dsw-specific-sidebar-fill, #202124); box-shadow: 0 4px 14px #0003; }\n.dsh-tavern-card-row-menu-title { padding: 5px 8px; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-card-row-popup button { display: flex; gap: 8px; align-items: center; width: 100%; min-height: 30px; border: 0; border-radius: 4px; padding: 5px 8px; background: transparent; color: inherit; text-align: left; font: inherit; font-size: 12px; line-height: 20px; overflow-wrap: anywhere; cursor: pointer; }\n.dsh-tavern-card-row-popup button > span { width: 12px; flex-shrink: 0; order: 1; margin-left: auto; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-card-row-popup button:hover, .dsh-tavern-card-row-popup button:focus-visible { background: var(--dsw-specific-input-major, #ffffff12); }\n.dsh-tavern-group-add { display: block; margin: 12px auto; padding: 7px 14px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; }\n.dsh-tavern-group-add:hover { background: var(--dsw-specific-input-major, #ffffff12); color: var(--dsw-alias-label-primary); }\n.dsh-tavern-group-add-list { max-height: min(48vh, 360px); overflow-y: auto; margin-top: 12px; }\n.dsh-tavern-group-add-list label { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 6px; cursor: pointer; }\n.dsh-tavern-group-add-list label:hover { background: var(--dsw-specific-input-major, #ffffff12); }\n.dsh-tavern-group-add-list span { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }\n.dsh-tavern-group-add-list small { display: block; margin-top: 3px; color: var(--dsw-alias-label-secondary); font-size: 11px; }\n.dsh-tavern-group-menu[popover] { position: fixed; inset: auto; margin: 0; overflow-y: auto; color: var(--dsw-alias-label-primary); }\n\n/* On-demand, bounded model request context. */\n.dsh-tavern-full-context { box-sizing: border-box; width: 100%; min-width: 0; padding: 24px clamp(16px, 3vw, 40px) 32px; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }\n.dsh-context-header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 14px; }\n.dsh-context-header h3 { margin: 0; font-size: 18px; line-height: 1.5; font-weight: 600; }\n.dsh-context-header p { margin: 4px 0 0; font-size: 12px; color: var(--dsw-alias-label-tertiary); }\n.dsh-tavern-full-context button { flex: none; padding: 6px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; transition: background .15s; }\n.dsh-tavern-full-context button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }\n.dsh-tavern-full-context button:disabled { opacity: .5; cursor: default; }\n.dsh-context-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 18px; color: var(--dsw-alias-label-secondary); font-size: 12px; }\n.dsh-context-meta time { color: var(--dsw-alias-label-tertiary); }\n.dsh-context-badge { padding: 2px 8px; border-radius: 6px; background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-context-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }\n.dsh-context-archive { min-width: 0; max-width: 100%; margin-top: 12px; }\n.dsh-context-archive-toolbar { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin: 8px 0; }\n.dsh-context-archive-toolbar label { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 6px; max-width: 100%; }\n.dsh-context-archive-toolbar input { box-sizing: border-box; width: 6em; max-width: 100%; color: inherit; background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; padding: 6px; }\n.dsh-context-archive article { min-width: 0; max-width: 100%; padding: 12px 0; border-bottom: 1px solid var(--dsw-alias-border-l2); }\n.dsh-context-toolbar input { flex: 1 1 220px; min-width: 0; box-sizing: border-box; padding: 8px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-base); color: inherit; font: inherit; }\n.dsh-context-toolbar input::placeholder { color: var(--dsw-alias-label-tertiary); }\n.dsh-tavern-full-context :is(button,input,summary):focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }\n.dsh-context-list { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; }\n.dsh-context-list details + details { border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-context-list summary { display: flex; align-items: center; gap: 10px; padding: 12px 14px; cursor: pointer; list-style: none; border-radius: 8px; }\n.dsh-context-list summary::-webkit-details-marker { display: none; }\n.dsh-context-list summary:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-context-chevron { flex: none; width: 12px; color: var(--dsw-alias-label-tertiary); font-size: 20px; line-height: 20px; transition: transform .15s; }\n.dsh-context-list details[open] > summary .dsh-context-chevron { transform: rotate(90deg); }\n.dsh-context-section-title { min-width: 0; flex: 1; font-weight: 500; }\n.dsh-context-count { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-tertiary); }\n.dsh-context-list pre { margin: 0; padding: 16px 20px; border-top: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); font: 12px/1.8 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }\n.dsh-context-footnote { margin: 14px 2px 0; font-size: 11px; color: var(--dsw-alias-label-tertiary); }\n.dsh-context-empty { margin: 0; padding: 28px 16px; text-align: center; color: var(--dsw-alias-label-tertiary); }\n.dsh-tavern-full-context [role=alert] { color: var(--dsw-alias-state-error-primary); }\n@media (max-width: 600px) { .dsh-context-toolbar input { flex-basis: 100%; } .dsh-context-list summary { padding: 10px; gap: 6px; } .dsh-context-list pre { padding: 12px; } }\n.dsh-context-list .dsh-context-source { margin: 8px 14px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; }\n.dsh-context-list .dsh-context-source > summary { font-size: 12px; color: var(--dsw-alias-label-tertiary); padding: 8px 10px; }\n.dsh-context-part-label { padding: 8px 20px; font-size: 12px; color: var(--dsw-alias-label-tertiary); }\n\n/* Compact controls inside the existing floating settings workspace. */\n.dsh-play-settings .dsh-plugin-panel{min-height:0;padding:16px;border-radius:8px}.dsh-play-settings .dsh-tavern-settings-select{flex:0 0 auto;height:36px;min-height:36px;max-width:100%;width:100%}.dsh-play-settings fieldset{border:1px solid #48525c;border-radius:8px;padding:12px}.dsh-play-settings label:has(>input[type=checkbox]){flex-direction:row;align-items:center;gap:10px;padding:6px 0}.dsh-play-settings input[type=checkbox]{width:16px;height:16px;flex:0 0 16px}.dsh-play-settings>details{margin:12px 0;border:1px solid #48525c;border-radius:8px}.dsh-play-settings>details>summary{padding:12px;cursor:pointer}.dsh-play-settings>button{margin:6px}\n\n/* The native row uses flex:none groups; wrap against the conversation pane, not the viewport. */\n[class*=\"_titleRow\"]:has(.dsh-tavern-play-management){flex-wrap:wrap;gap:8px;min-width:0;height:auto}\n[class*=\"_titleCluster\"]:has(.dsh-tavern-play-management){flex:1 1 320px;flex-wrap:wrap;gap:8px;min-width:0;max-width:100%}\n[class*=\"_headerActions\"]:has(.dsh-tavern-play-management){flex:1 1 260px;flex-wrap:wrap;min-width:0;max-width:100%}\n[class*=\"_headerUtilities\"]:has(.dsh-tavern-export-action){flex:0 1 auto;flex-wrap:wrap;min-width:0;max-width:100%;margin-left:auto}\n[data-slot=\"conversation.session.header.actions\"]:has(.dsh-tavern-play-management),[data-slot=\"conversation.session.header.utilities\"]:has(.dsh-tavern-export-action){flex-wrap:wrap;min-width:0;max-width:100%}\n.dsh-tavern-play-management{flex:1 1 auto;min-width:0;max-width:100%}\n.tavern-mvu-version{min-width:0;max-width:100%;overflow-wrap:anywhere;white-space:normal;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-secondary)}\n.dsh-tavern-play-management .dsh-tavern-player-action{box-sizing:border-box;min-width:0;max-width:min(360px,100%)}\n\n/* Worldbook entries put the editable text ahead of occasional configuration. */\n.dsh-tavern-worldbook-entry > .dsh-tavern-worldbook-entry-head { font-size: 14px; font-weight: 700; line-height: 1.6; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }\n.dsh-tavern-worldbook-entry-actions { gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }\n.dsh-tavern-worldbook-entry-actions > label { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-worldbook-entry-actions input { margin: 0; }\n.dsh-tavern-worldbook-content > label { font-size: 12px; color: var(--dsw-alias-label-primary); margin-bottom: 7px; }\n.dsh-tavern-worldbook-content textarea.large { min-height: 280px; max-height: 70vh; padding: 12px; font-size: 13px; line-height: 1.75; background: var(--dsw-specific-input-major); }\n.dsh-tavern-worldbook-entry-settings { border-top: 1px solid var(--dsw-alias-border-l2); padding-top: 10px; }\n.dsh-tavern-worldbook-entry-settings > summary { font-size: 11px; padding: 2px 0; }\n.dsh-tavern-worldbook-entry-settings[open] > summary { margin-bottom: 10px; }\n.dsh-tavern-worldbook-entry-settings .dsh-tavern-card-field input,\n.dsh-tavern-worldbook-entry-settings .dsh-tavern-worldbook-grid input,\n.dsh-tavern-worldbook-entry-settings .dsh-tavern-worldbook-grid select { font-size: 11px; padding: 5px 7px; }\n.dsh-tavern-worldbook-entry-settings .dsh-tavern-worldbook-checks { font-size: 11px; }\n\n/* U05: adapted from upstream dad334fe; labels wrap within the sidebar. */\n.dsh-script-nav { min-width: 0; font-size: 13px; line-height: 1.5; }\n.dsh-script-nav .dsh-tavern-status-label { font-size: 12px; letter-spacing: .03em; }\n.dsh-script-nav p { margin: 8px 0; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }\n.dsh-script-nav-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }\n.dsh-script-nav-count { font-size: 12px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }\n.dsh-script-nav-progress { height: 4px; margin: 8px 0 12px; border-radius: 2px; background: var(--dsw-alias-border-l2); overflow: hidden; }\n.dsh-script-nav-progress > span { display: block; height: 100%; border-radius: inherit; background: var(--dsh-tavern-accent); transition: width .2s; }\n.dsh-script-nav input { box-sizing: border-box; width: 64px; height: 30px; padding: 4px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: var(--dsw-specific-input-fill, transparent); color: var(--dsw-alias-label-primary); font: inherit; font-variant-numeric: tabular-nums; }\n.dsh-script-nav button { box-sizing: border-box; appearance: none; min-height: 30px; padding: 4px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; line-height: 1.4; white-space: nowrap; cursor: pointer; transition: background .15s, border-color .15s; }\n.dsh-script-nav button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); border-color: var(--dsh-tavern-accent); }\n.dsh-script-nav button:disabled { opacity: .4; cursor: default; }\n.dsh-script-nav button:focus-visible, .dsh-script-nav input:focus-visible, .dsh-script-nav summary:focus-visible { outline: 2px solid var(--dsh-tavern-accent); outline-offset: 2px; }\n.dsh-script-nav-list { border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-script-nav-item { border-bottom: 1px solid var(--dsw-alias-border-l2); }\n.dsh-script-nav-item > summary { display: flex; align-items: center; gap: 8px; padding: 8px 6px; cursor: pointer; list-style: none; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-primary); }\n.dsh-script-nav-item > summary::-webkit-details-marker { display: none; }\n.dsh-script-nav-item > summary:hover { background: var(--dsw-alias-interactive-bg-hover); }\n.dsh-script-nav-item[aria-current=\"step\"] > summary { box-shadow: inset 3px 0 var(--dsh-tavern-accent); background: color-mix(in srgb, var(--dsh-tavern-accent) 7%, transparent); }\n.dsh-script-nav-number { flex: none; min-width: 2em; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }\n.dsh-script-nav-badge { flex: none; padding: 0 6px; border-radius: 4px; background: var(--dsh-tavern-accent); color: #fff; font-size: 11px; }\n.dsh-script-nav-preview { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-secondary); }\n.dsh-script-nav-item[open] .dsh-script-nav-preview { visibility: hidden; }\n.dsh-script-nav .dsh-tavern-script-chunk-text { margin: 0; padding: 4px 10px 8px 2.6em; max-height: 280px; overflow-y: auto; white-space: pre-wrap; font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }\n.dsh-script-nav .dsh-script-nav-choose { display: block; margin: 0 10px 10px auto; color: var(--dsh-tavern-accent); border-color: color-mix(in srgb, var(--dsh-tavern-accent) 40%, transparent); background: color-mix(in srgb, var(--dsh-tavern-accent) 8%, transparent); }\n.dsh-script-nav .dsh-script-nav-here { margin: 0 10px 10px; text-align: right; color: var(--dsh-tavern-accent); }\n.dsh-script-nav-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }\n.dsh-script-nav-jump { display: flex; align-items: center; gap: 6px; }\n.dsh-script-nav-jump label { display: flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; color: var(--dsw-alias-label-secondary); }\n.dsh-script-nav-settings { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l2); }\n.dsh-script-nav-settings > summary { cursor: pointer; font-size: 12px; color: var(--dsw-alias-label-secondary); }\n.dsh-script-nav-toolbar { display: flex; gap: 6px; align-items: center; margin-top: 8px; }\n.dsh-script-nav-toolbar input { width: 96px; }\n.dsh-script-nav-toolbar button[type=\"submit\"] { color: var(--dsh-tavern-accent); border-color: color-mix(in srgb, var(--dsh-tavern-accent) 40%, transparent); background: color-mix(in srgb, var(--dsh-tavern-accent) 8%, transparent); }\n.dsh-script-nav .dsh-script-nav-hint { margin: 6px 0 0; font-size: 11px; color: var(--dsw-alias-label-tertiary); }\n.dsh-script-nav [role=\"alert\"] { color: var(--dsw-alias-state-error-primary, #c45f5f); }\n.dsh-script-nav .dsh-script-nav-notice { padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--dsh-tavern-accent) 40%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--dsh-tavern-accent) 12%, transparent); color: inherit; font-weight: 600; }\n\n/* U08: secondary actions stay in document flow, without clipping in a narrow pane. */\n.dsh-tavern-resource-more { min-width: 0; max-width: 100%; font-size: 12px; }\n.dsh-tavern-resource-more > summary { cursor: pointer; width: fit-content; padding: 5px 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; color: var(--dsw-alias-label-primary); }\n.dsh-tavern-resource-more > summary:focus-visible { outline: 2px solid var(--dsh-tavern-accent); outline-offset: 2px; }\n.dsh-tavern-resource-more[open] { flex: 1 1 100%; }\n.dsh-tavern-resource-more-items { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0 2px; min-width: 0; }\n.dsh-tavern-resource-more-items button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }\n.dsh-tavern-resource-row > .dsh-tavern-resource-name { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }\n.dsh-tavern-resource-row .dsh-tavern-resource-actions { flex-wrap: wrap; min-width: 0; max-width: 100%; }\n.dsh-tavern-library-card-row { flex-wrap: wrap; gap: 5px; margin-block: 6px; }\n.dsh-tavern-library-card-row .dsh-tavern-library-card { flex: 1 1 160px; }\n.dsh-tavern-library-card-row .dsh-tavern-library-card b,\n.dsh-tavern-preset-row-main b { white-space: normal; overflow-wrap: anywhere; }\n.dsh-tavern-preset-row-actions, .dsh-tavern-library-head-actions { flex-wrap: wrap; min-width: 0; }\n.dsh-tavern-tool-workbench { min-width: 0; overflow-wrap: anywhere; margin-block: .7em; }\n.dsh-tavern-tool-workbench fieldset { min-width: 0; border: 0; padding: 0; }\n.dsh-tavern-tool-workbench .dsh-tavern-settings-row { flex-wrap: wrap; gap: .5em; }\n.dsh-tavern-tool-workbench select, .dsh-tavern-tool-workbench input { max-width: 100%; }\n.dsh-tavern-tool-workbench small { display: block; }\n.dsh-tavern-tool-members { display: flex; flex-direction: column; max-height: 20em; overflow: auto; }\n\n.dsh-tavern-side-row:has(> .dsh-storage-health) { flex-wrap: wrap; }\n.dsh-storage-health { box-sizing: border-box; flex: 0 0 100%; order: 5; min-width: 0; padding: 0 9px 8px; font-size: 12px; overflow-wrap: anywhere; }\n.dsh-storage-health > summary { color: #b44735; cursor: pointer; }\n.dsh-storage-health input { box-sizing: border-box; width: 100%; min-width: 0; }\n.dsh-storage-health button { margin: 3px 4px 0 0; white-space: normal; }\n.dsh-private-worldbook-changes{margin-block:12px;padding:12px;border:1px solid var(--border-color,#bbb);border-radius:10px;min-width:0;overflow-wrap:anywhere}\n.dsh-private-worldbook-changes input,.dsh-private-worldbook-changes select{max-width:100%}\n.dsh-private-worldbook-rows{max-height:55vh;overflow:auto;margin-block:8px}\n.dsh-private-worldbook-rows>div{padding-block:6px;border-bottom:1px solid var(--border-color,#bbb)}\n.dsh-private-worldbook-diff{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:8px}\n.dsh-private-worldbook-diff pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;font-size:12px}\n\n/* Presentation only: keep request/history data and actionable tool rows intact (upstream 33c399df). */\nhtml.dsh-tavern-hide-process [data-chat-flow-kind=\"context\"],\nhtml.dsh-tavern-hide-process [data-chat-flow-kind=\"system-prompt\"],\nhtml.dsh-tavern-hide-process .dsh-tavern-assistant-reasoning,\nhtml.dsh-tavern-hide-process [data-chat-flow-kind=\"turn-process\"]:has([data-turn-process-tool-calls=\"0\"][data-turn-process-subagents=\"0\"]) { display: none !important; }\n/* Story memory remains inspectable even when ordinary process injections are hidden. */\nhtml.dsh-tavern-hide-process [data-chat-flow-kind=\"context\"]:has(.dsh-tavern-story-summary) { display: block !important; }\n\n/* Guide library (upstream 2a5aea0d and follow-ups). */\n.dsh-tavern-guide-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }\n.dsh-tavern-guide-actions > button { flex: none; }\n.dsh-tavern-guide-library { margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-base); }\n.dsh-tavern-guide-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }\n.dsh-tavern-guide-heading h3 { margin: 0; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }\n.dsh-tavern-guide-heading > button { flex: none; margin-left: auto; }\n.dsh-tavern-guide-library > details { padding: 6px 0; color: var(--dsw-alias-label-secondary); }\n.dsh-tavern-guide-library > details > summary { cursor: pointer; font-size: 12px; }\n.dsh-tavern-guide-library > details .dsh-tavern-guide-text { margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }\n.dsh-tavern-guide-editor { display: grid; gap: 12px; margin-top: 10px; }\n.dsh-tavern-guide-editor label { display: grid; gap: 6px; }\n.dsh-tavern-guide-editor textarea { box-sizing: border-box; width: 100%; margin-bottom: 6px; }\n.dsh-tavern-guide-editor > div:not(.dsh-tavern-guide-actions) { padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; }\n\n/* R34: owned landing and native modal surface. */\n.dsh-tavern-home-mount { width:100%; min-width:0; }\n.dsh-tavern-home-mount[hidden] { display:none!important; }\n.dsh-tavern-home { box-sizing:border-box; max-width:680px; margin:auto; padding:32px; color:var(--dsw-alias-label-primary); }\n.dsh-tavern-home-brand { color:#9a622f; font-weight:700; letter-spacing:.03em; }\n.dsh-tavern-home h1 { font-size:clamp(24px,3vw,34px); line-height:1.4; margin:16px 0; }\n.dsh-tavern-home p { line-height:1.7; }\n.dsh-tavern-home > button { display:block; margin:16px 0; max-width:100%; white-space:normal; }\n.dsh-tavern-home-secondary { display:flex; flex-wrap:wrap; gap:8px; margin-top:24px; }\n.dsh-tavern-home-secondary > button { margin:0!important; }\n.dsh-tavern-home-resources { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:20px; padding-top:16px; border-top:1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-home-resources > span { flex-basis:100%; font-size:13px; color:var(--dsw-alias-label-secondary); }\n.dsh-tavern-sidebar > .dsh-tavern-resource-entry { display:block; box-sizing:border-box; width:100%; margin:6px 0; }\n.dsh-tavern-sidebar > .dsh-tavern-game-package-import { display:block; box-sizing:border-box; width:100%; margin:0 0 8px; }\n.dsh-tavern-card-filename { display:block; margin-top:4px; font-size:12px; line-height:1.4; font-weight:400; color:var(--dsw-alias-label-secondary); overflow-wrap:anywhere; }\n.dsh-tavern-creation-hint { margin:4px 0 8px; font-size:13px; line-height:1.6; color:var(--dsw-alias-label-secondary); }\n.dsh-tavern-picker-dialog { padding:0; border:0; background:transparent; color:var(--dsw-alias-label-primary); max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); overflow:visible; }\n.dsh-tavern-visibility-list { overflow:auto; min-height:5em; overflow-wrap:anywhere; }\n.dsh-tavern-visibility-list article { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 4px; border-top:1px solid color-mix(in srgb,currentColor 16%,transparent); }\n.dsh-tavern-visibility-list p { margin:4px 0 0; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }\n.dsh-tavern-visibility-list button { flex-shrink:0; }\n.dsh-tavern-visibility-list [data-hidden=true] b { color:var(--dsw-alias-text-secondary,currentColor); }\n.dsh-tavern-visibility-list [data-hidden=true] button { background:color-mix(in srgb,currentColor 9%,transparent); }\n.dsh-tavern-attachment-reader {\n  width:min(680px,calc(100vw - 44px)); max-height:calc(100dvh - 68px);\n  display:flex; flex-direction:column; gap:14px; padding:20px; overflow:auto;\n  background:var(--dsw-alias-bg-base,Canvas); color:var(--dsw-alias-text-primary,CanvasText);\n  border-radius:16px; font-size:14px; line-height:1.6; box-sizing:border-box;\n}\n.dsh-tavern-attachment-reader :is(header,footer,form) { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:8px; }\n.dsh-tavern-attachment-reader header strong { font-size:18px; }\n.dsh-tavern-attachment-reader :is(button,input,select) { color:inherit; font:inherit; background:transparent; border:1px solid color-mix(in srgb,currentColor 24%,transparent); border-radius:8px; padding:6px 10px; }\n.dsh-tavern-attachment-reader button:not(:disabled) { cursor:pointer; }\n.dsh-tavern-attachment-reader button:disabled { opacity:.5; }\n.dsh-tavern-attachment-reader button[type=\"submit\"] { background:var(--dsh-tavern-accent,#915a2b); color:white; }\n.dsh-tavern-attachment-reader :focus-visible { outline:2px solid var(--dsh-tavern-accent,#915a2b); outline-offset:2px; }\n.dsh-tavern-attachment-reader select { width:100%; }\n.dsh-tavern-attachment-reader input { flex:1; min-width:100px; }\n.dsh-tavern-attachment-reader [role=alert] { color:var(--dsw-alias-text-danger,#c55b43); }\n.dsh-tavern-attachment-page { min-height:3em; overflow:auto; overflow-wrap:anywhere; }\n.dsh-tavern-attachment-page :is(pre,p) { white-space:pre-wrap; font:inherit; }\n.dsh-tavern-picker-dialog::backdrop { background:rgba(20,18,24,.42); backdrop-filter:blur(2px); }\n.dsh-tavern-picker-dialog .dsh-tavern-card-picker { max-height:calc(100dvh - 48px); }\n\n/* R34: card selection keeps management separate from the primary action. */\n.dsh-tavern-card-pick-wrap { flex-wrap:wrap; align-items:center; padding:6px 0; }\n.dsh-tavern-card-pick-wrap .dsh-tavern-card-pick { width:auto; flex:1 1 220px; }\n.dsh-tavern-library-card:has(> .dsh-tavern-card-thumb) { display:flex; align-items:center; gap:12px; }\n.dsh-tavern-card-pick .dsh-tavern-card-thumb,.dsh-tavern-library-card .dsh-tavern-card-thumb { display:grid; place-items:center; flex:0 0 48px; width:48px; height:64px; margin:0; position:relative; overflow:hidden; border-radius:7px; background:var(--dsw-alias-interactive-bg-hover,rgba(154,98,47,.12)); color:var(--dsw-alias-label-secondary); font-size:22px; }\n.dsh-tavern-card-pick .dsh-tavern-card-thumb > span,.dsh-tavern-library-card .dsh-tavern-card-thumb > span { font-size:22px; margin:0; }\n.dsh-tavern-card-thumb img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }\n.dsh-tavern-card-thumb img[hidden] { display:none; }\n.dsh-tavern-card-pick { display:flex; align-items:center; gap:12px; min-width:0; }\n.dsh-tavern-card-details { font-size:13px; margin-left:auto; max-width:100%; }\n.dsh-tavern-card-details[open] { flex-basis:100%; }\n.dsh-tavern-card-details summary { cursor:pointer; padding:6px 10px; }\n.dsh-tavern-card-detail-body { padding:10px; margin-inline-start:12px; border-inline-start:3px solid var(--dsw-alias-border-l2); overflow-wrap:anywhere; background:var(--dsw-alias-interactive-bg-hover); border-radius:8px; }\n.dsh-tavern-card-detail-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }\n.dsh-tavern-card-group-control { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:8px; }\n.dsh-tavern-card-group-control select { max-width:100%; color:var(--dsw-alias-label-primary); background:var(--dsw-specific-input-major); border:1px solid var(--dsw-alias-border-l2); border-radius:6px; padding:6px; }\n\n.dsh-floating-tools-menu { min-width:0; }\n.dsh-floating-tools-menu > summary { cursor:pointer; font:inherit; font-size:13px; padding:7px 11px; border:1px solid var(--dsw-alias-border-l2); border-radius:10px; background:var(--dsw-specific-input-major); color:var(--dsw-alias-label-primary); }\n.dsh-floating-tools-menu[open] { flex-basis:100%; }\n.dsh-floating-tools-menu[open] > summary { width:max-content; }\n.dsh-floating-tools-body { display:flex; flex-wrap:wrap; gap:6px; padding:8px 0 2px; }\n.dsh-tavern-action-menu { position:relative; display:inline-block; min-width:0; max-width:100%; }\n.dsh-tavern-action-menu > summary { cursor:pointer; font:inherit; font-size:12px; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; padding:5px 9px; background:var(--dsw-specific-input-major); color:var(--dsw-alias-label-primary); }\n.dsh-tavern-action-menu-body { position:absolute; inset-block-start:calc(100% + 6px); inset-inline-end:0; z-index:4; display:flex; flex-direction:column; align-items:stretch; gap:6px; box-sizing:border-box; width:max-content; min-width:200px; max-width:min(320px,calc(100vw - 32px)); max-height:min(60vh,420px); overflow:auto; padding:10px; border:1px solid var(--dsw-alias-border-l2); border-radius:10px; background:var(--dsw-specific-sidebar-fill); color:var(--dsw-alias-label-primary); box-shadow:0 8px 24px #0003; }\n@media(max-width:700px) { .dsh-tavern-action-menu-body { position:fixed; inset-inline:12px; inset-block-start:auto; width:auto; min-width:0; max-width:none; margin-top:6px; } }\n.dsh-tavern-error-portal[data-in-modal] { position:sticky; top:0; z-index:3; flex-shrink:0; }\n.dsh-tavern-error-portal[data-in-modal] .dsh-tavern-error-center { position:relative; inset:auto; width:auto; max-width:100%; max-height:min(35vh,320px); margin:8px; }\n\n/* R34: settings panels stay mounted when their navigation changes. */\n.dsh-tavern-settings-nav { position:sticky; top:0; z-index:2; display:flex; flex-wrap:wrap; gap:6px; margin:16px 0 24px; padding-block:8px; background:var(--dsw-specific-sidebar-fill); }\n.dsh-tavern-settings-nav button { font:inherit; font-size:13px; padding:8px 12px; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; color:var(--dsw-alias-label-primary); background:transparent; cursor:pointer; }\n.dsh-tavern-settings-nav button[aria-current=true] { background:#9a622f; color:#fff; border-color:#9a622f; }\n.dsh-tavern-settings-panel[hidden] { display:none!important; }\n.dsh-tavern-settings-panel h3 { margin:0 0 12px; font-size:17px; }\n.dsh-tavern-settings-scope { color:var(--dsw-alias-label-secondary); font-size:13px; line-height:1.65; }\n.dsh-tavern-settings-fields { margin:20px 0; padding:0; border:0; min-width:0; }\n.dsh-tavern-settings-fields legend { font-size:16px; font-weight:600; }\n.dsh-tavern-settings-panel .dsh-tavern-settings-row { gap:14px; }\n.dsh-tavern-settings-panel .dsh-tavern-settings-row:has(>select,>input:not([type=checkbox]),>textarea) { flex-direction:column; align-items:stretch; }\n.dsh-tavern-settings-panel .dsh-tavern-settings-select { width:100%; max-width:none; flex:none; box-sizing:border-box; }\n.dsh-tavern-settings-panel .dsh-tavern-settings-copy { min-width:0; }\n.dsh-tavern-settings-panel .dsh-tavern-settings-text { width:100%; max-width:none; box-sizing:border-box; }\n.dsh-tavern-settings-panel [role=alert] { line-height:1.6; }\n.dsh-tavern-settings-panel [role=alert] button { margin-left:8px; }\n.dsh-tavern-settings-panel [role=status] { font-size:13px; line-height:1.6; }\n\n/* R34: tokens apply only to Tavern-owned controls, not original plugin bodies. */\n.dsh-tavern-btn { background:var(--dsw-specific-input-major,#f7f7f8); color:var(--dsw-alias-label-primary,#282624); border-color:var(--dsw-alias-border-l2,#d6d3cf); font:inherit; font-size:13px; line-height:1.4; padding:7px 12px; min-height:32px; }\n.dsh-tavern-btn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(154,98,47,.1)); }\n.dsh-tavern-btn.primary,.dsh-tavern-question-primary { background:#9a622f; color:#fff; border-color:#9a622f; }\n.dsh-tavern-btn.danger { color:var(--dsw-alias-status-error,#b43838); }\n.dsh-tavern-btn:disabled { opacity:.55; cursor:default; }\n:is(.dsh-tavern-home,.dsh-tavern-picker-dialog,.dsh-tavern-settings-section,[data-tavern-owned-ui]) :is(button,input,textarea,select,summary):focus-visible { outline:2px solid var(--dsw-alias-label-primary,#75451e); outline-offset:3px; }\n.dsh-tavern-picker-dialog .dsh-tavern-card-picker { font-size:14px; }\n.dsh-tavern-card-picker-head { flex-wrap:wrap; line-height:1.5; }\n.dsh-tavern-card-picker-head > span:not(.dsh-tavern-spacer) { min-width:0; overflow-wrap:anywhere; }\n.dsh-tavern-card-list-copy { min-width:0; overflow-wrap:anywhere; }\n.dsh-tavern-card-list-copy > span { font-size:13px; line-height:1.55; }\n.dsh-tavern-card-list-copy > b { font-size:15px; }\n.dsh-tavern-settings-section { font-size:14px; }\n.dsh-tavern-settings-desc { font-size:13px; line-height:1.65; }\n:is(.dsh-plugin-panel,.dsh-play-settings)[data-tavern-owned-ui] { color-scheme:inherit; --dsw-alias-label-primary:inherit; --dsw-alias-label-secondary:inherit; --dsw-alias-label-tertiary:inherit; --dsw-alias-text-l2:inherit; --dsw-alias-background-primary:inherit; --dsw-alias-bg-base:inherit; --dsw-alias-border-l2:inherit; --dsw-alias-border-l3:inherit; --dsw-specific-input-major:inherit; --dsw-specific-input-minor:inherit; --dsw-specific-sidebar-fill:inherit; background:var(--dsw-specific-sidebar-fill,#fff); color:var(--dsw-alias-label-primary,#282624); font-size:14px; }\n.dsh-floating-content:has(>[data-tavern-owned-ui]) { background:var(--dsw-specific-sidebar-fill,#fff); color:var(--dsw-alias-label-primary,#282624); }\n.dsh-floating-window:has(>.dsh-floating-content>[data-tavern-owned-ui]) { background:var(--dsw-specific-sidebar-fill,#fff); color:var(--dsw-alias-label-primary,#282624); border-color:var(--dsw-alias-border-l2); }\n.dsh-floating-window:has(>.dsh-floating-content>[data-tavern-owned-ui]) > .dsh-floating-titlebar { background:var(--dsw-specific-input-major); border-color:var(--dsw-alias-border-l2); }\n.dsh-floating-window:has(>.dsh-floating-content>[data-tavern-owned-ui]) > .dsh-floating-titlebar .dsh-floating-control { background:var(--dsw-specific-input-major); color:var(--dsw-alias-label-primary); border-color:var(--dsw-alias-border-l2); }\n.dsh-floating-window[data-tavern-embedded-title] > .dsh-floating-content > [data-tavern-owned-ui] > h2:first-child { display:none; }\n.dsh-play-settings[data-tavern-owned-ui] fieldset,.dsh-play-settings[data-tavern-owned-ui] > details { border-color:var(--dsw-alias-border-l2); }\n.dsh-plugin-panel[data-tavern-owned-ui] :is(input,textarea,select,.dsh-tavern-preset-row,.dsh-tavern-prompt-row,.dsh-tavern-card-advanced) { color:var(--dsw-alias-label-primary); background:var(--dsw-specific-input-major); border-color:var(--dsw-alias-border-l2); }\n.dsh-plugin-panel[data-tavern-owned-ui] .dsh-sp-card { background:var(--dsw-specific-input-major); border-color:var(--dsw-alias-border-l2); }\n.dsh-plugin-panel[data-tavern-owned-ui] .dsh-plugin-tabs button[aria-pressed=true] { color:#fff; background:#9a622f; }\n.dsh-plugin-panel[data-tavern-owned-ui] .dsh-tavern-card-field :is(label,input,textarea) { font-size:14px; line-height:1.6; }\n.dsh-plugin-panel[data-tavern-owned-ui] .dsh-tavern-card-advanced summary { font-size:13px; line-height:1.6; }\n@media(max-width:760px) {\n .dsh-tavern-home { padding:20px; }\n .dsh-tavern-picker-dialog .dsh-tavern-card-picker { width:calc(100vw - 24px); padding:14px; max-height:calc(100dvh - 24px); }\n .dsh-tavern-settings-panel .dsh-tavern-settings-row { padding:14px; }\n .dsh-tavern-settings-nav { gap:6px; }\n}\n.dsh-tavern-story-speech summary { cursor: pointer; font-weight: 600; }\n.dsh-tavern-story-speech > label { display: grid; grid-template-columns: 5em minmax(0, 1fr); align-items: center; gap: .5em; margin: .6em 0; }\n.dsh-tavern-story-speech select, .dsh-tavern-story-speech input { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; }\n.dsh-tavern-story-speech > div { display: flex; flex-wrap: wrap; gap: .4em; }\n.dsh-tavern-speech-passage { max-height: 6em; overflow: auto; overflow-wrap: anywhere; }\n\n.dsh-creative-play > details { padding: .5rem 0; border-bottom: 1px solid color-mix(in srgb, currentColor 13%, transparent); }\n.dsh-creative-play > details > summary { cursor: pointer; font-weight: 600; }\n.dsh-creative-play details[open] > summary { margin-bottom: .5rem; }\n.dsh-creative-play .dsh-creative-check { display: flex; align-items: center; gap: .45rem; margin: .45rem 0; }\n.dsh-creative-play .dsh-creative-check input { width: auto; flex: none; margin: 0; }\n.dsh-creative-play button { margin: .15rem .3rem .15rem 0; }\n.dsh-creative-result { margin-top: .65rem; }\n.dsh-creative-routes article { padding: .6rem 0; border-top: 1px solid color-mix(in srgb, currentColor 13%, transparent); }\n.dsh-creative-routes article p { margin: .25rem 0; }\n\n/* Scope the extension preference to native play Markdown code blocks. */\n.dsh-tavern-colored-markdown pre.dsh-cocktail-code {cursor:pointer}\n.dsh-tavern-colored-markdown pre.dsh-cocktail-code::before {content:attr(aria-label);display:block;font:inherit;color:inherit;opacity:.75}\n.dsh-tavern-colored-markdown pre.dsh-cocktail-code[aria-expanded=\"false\"] > * {display:none}\n\n/* Shared gallery and compact history */\n.dsh-gallery-tools,.dsh-tag-options,.dsh-history-filters {display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:13px;padding-block:6px}\n.dsh-gallery-tools > span {margin-inline-start:auto;color:var(--dsw-alias-label-secondary)}\n.dsh-tag-picker {min-width:0;max-width:100%;overflow-wrap:anywhere}\n.dsh-tag-picker[open] {flex-basis:100%}\n.dsh-tag-picker summary {cursor:pointer;padding:6px}\n.dsh-tag-options {max-height:min(30vh,220px);overflow:auto}\n.dsh-tag-options :is(button,select),.dsh-history-filters button,.dsh-session-star {cursor:pointer;color:inherit;background:transparent;border:1px solid var(--dsw-alias-border-l2);padding:5px 9px;font:inherit;border-radius:9px;overflow-wrap:anywhere;max-width:100%}\n.dsh-tag-options select {background:var(--dsw-specific-input-major)}\n:is(.dsh-tag-options,.dsh-history-filters) button[aria-pressed=true],.dsh-session-star[aria-pressed=true],.dsh-gallery-grid > div > button[aria-pressed=true] {background:color-mix(in srgb,#ad713b 16%,transparent);color:color-mix(in srgb,#b97635 60%,currentColor)}\n.dsh-gallery-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(166px,100%),1fr));gap:12px;align-items:start;padding:5px 2px}\n.dsh-gallery-grid > div {width:100%;box-sizing:border-box;margin:0;padding:0 8px 8px;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px;border:1px solid var(--dsw-alias-border-l2);border-radius:13px;background:color-mix(in srgb,#b37440 5%,transparent)}\n.dsh-gallery-grid > div:hover {border-color:#b47a47}\n.dsh-gallery-grid > div > :is(.dsh-tavern-card-pick,.dsh-tavern-library-card) {display:flex;flex-direction:column;align-items:stretch;gap:9px;order:-1;flex:1 1 100%;margin:0;padding:8px 0 2px;max-width:100%;line-height:1.5}\n.dsh-gallery-grid :is(.dsh-tavern-card-pick,.dsh-tavern-library-card) .dsh-tavern-card-thumb {width:100%;height:auto;aspect-ratio:4/5;max-height:300px;flex:none;background:linear-gradient(145deg,#b579493d,#92654714)}\n.dsh-gallery-grid .dsh-tavern-card-thumb img {object-position:center 25%}\n.dsh-gallery-grid :is(.dsh-tavern-card-pick,.dsh-tavern-library-card) .dsh-tavern-card-thumb > span {font:500 34px/1 serif}\n@media(max-width:480px){.dsh-gallery-grid {grid-template-columns:repeat(auto-fill,minmax(min(126px,100%),1fr));gap:8px}}\n.dsh-gallery-grid .dsh-tavern-card-list-copy > b {display:block;white-space:normal;overflow-wrap:anywhere}\n.dsh-gallery-grid .dsh-tavern-card-list-copy > span {display:block;overflow-wrap:anywhere;white-space:normal}\n.dsh-gallery-grid .dsh-tavern-card-list-copy > .dsh-gallery-tags {font-size:12px;color:color-mix(in srgb,#b97635 55%,currentColor)}\n.dsh-gallery-grid .dsh-tavern-card-detail-body {padding:6px;margin:0}\n.dsh-gallery-grid :is(.dsh-tavern-btn,.dsh-tavern-resource-at) {white-space:normal;overflow-wrap:anywhere;max-width:100%}\n.dsh-history-filters {padding:4px 12px;font-size:12px;justify-content:space-between}\n.dsh-session-star {border:0;font-size:16px;padding:4px;min-width:28px}\n.dsh-tavern-side-row .dsh-tavern-side-row-more {opacity:.85}\n.dsh-tavern-side-list.compact .dsh-tavern-side-row-meta {display:none}\n.dsh-tavern-side-list.compact .dsh-tavern-side-row-main {padding-block:5px}\n\n:is(.dsh-tavern-action-menu-body,.dsh-tavern-side-row-menu,.dsh-tavern-more-menu,.dsh-tavern-card-row-popup,.dsh-tavern-group-menu)[popover] {width:max-content;color:var(--dsw-alias-label-primary);overscroll-behavior:contain}\n.dsh-tavern-action-menu-body[popover] {width:min(280px,calc(100vw - 16px))}\n:is(.dsh-tavern-action-menu-body,.dsh-tavern-side-row-menu,.dsh-tavern-more-menu,.dsh-tavern-card-row-popup,.dsh-tavern-group-menu)[popover] button {white-space:normal;overflow-wrap:anywhere}\n\n.dsh-director-queue,.dsh-design-editor {min-width:0;overflow-wrap:anywhere;font-size:13px;line-height:1.65}\n.dsh-director-queue {padding:10px 0;margin:10px 0;border-block:1px solid var(--dsw-alias-border-l2)}\n.dsh-director-queue h4 {margin:2px 0;font-size:14px}\n.dsh-queue-entry {padding:8px 10px;margin:9px 0;border-radius:10px;background:color-mix(in srgb,#ae7945 9%,transparent)}\n:is(.dsh-director-queue,.dsh-design-editor) :is(input,textarea,select) {box-sizing:border-box;width:100%;max-width:100%;background:var(--dsw-specific-input-major);color:inherit;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;font:inherit;padding:8px}\n:is(.dsh-director-queue,.dsh-design-editor) button {margin:4px 5px 0 0}\n\n.dsh-reading-reference .dsh-tavern-status-section {padding:8px 0}\n.dsh-reading-reference .dsh-game-lore summary {cursor:pointer;padding:10px 0}\n.dsh-script-reader :is(nav,.dsh-tavern-status-head) {display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px}\n.dsh-script-reader :is(pre,.dsh-tavern-status-title),[aria-label=\"随卡文风\"] pre {white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8}\n.dsh-script-reader :is(input,textarea),[aria-label=\"随卡文风\"] textarea {box-sizing:border-box;display:block;width:100%;max-width:100%;padding:10px 12px;line-height:1.8;border-radius:9px;color:inherit;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-specific-input-major);font-family:inherit}\n[aria-label=\"随卡文风\"] fieldset {min-width:0;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;padding:9px}\n[aria-label=\"随卡文风\"] :is(small,legend) {display:block;overflow-wrap:anywhere;max-width:100%;margin-block:5px}\n.dsh-tavern-resource-more-items[popover] {padding:8px;gap:6px;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-specific-sidebar-fill);border-radius:10px;box-shadow:0 8px 24px #0003;flex-direction:column}\n\n.dsh-personas {overflow-wrap:anywhere;line-height:1.65}\n.dsh-personas :is(fieldset,article,.dsh-persona-current) {min-width:0;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;margin:12px 0}\n.dsh-personas .dsh-persona-current {background:color-mix(in srgb,#b17740 10%,transparent)}\n.dsh-personas :is(article,.dsh-persona-current) p {white-space:pre-wrap;max-height:200px;overflow:auto}\n.dsh-personas summary {cursor:pointer}\n.dsh-personas small {padding-inline-start:9px;color:var(--dsw-alias-label-secondary)}\n.dsh-personas button {margin:5px 6px 0 0;white-space:normal;overflow-wrap:anywhere}\n.dsh-personas :is(textarea,input) {background:var(--dsw-specific-input-major);color:inherit;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;box-sizing:border-box;width:100%;max-width:100%;padding:9px;font:inherit}\n.dsh-personas .dsh-tavern-library-search {margin-top:14px}\n\n.dsh-tavern-task-status { max-width:100%; min-width:0; }\n.dsh-tavern-task-status > button.dsh-tavern-choice-trigger { color:var(--dsw-alias-label-primary); }\n.dsh-tavern-task-status > button { display:inline-flex; gap:6px; align-items:center; max-width:100%; cursor:pointer; white-space:normal; overflow-wrap:anywhere; }\n.dsh-tavern-task-status > button.dsh-tavern-status-settle { border:none; background:none; padding:4px 0; font-size:12px; }\n.dsh-tavern-task-list { width:350px; padding:14px; border-radius:14px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-specific-sidebar-fill); color:var(--dsw-alias-label-primary); box-shadow:0 10px 30px #24160730; font-size:13px; line-height:1.55; text-align:start; overflow-wrap:anywhere; overscroll-behavior:contain; z-index:12; }\n.dsh-tavern-task-list header { display:flex; align-items:center; justify-content:space-between; gap:8px; }\n.dsh-tavern-task-list header > strong { min-width:0; flex:1; }\n.dsh-tavern-task-list header > button.dsh-tavern-btn { flex:none; width:auto; white-space:nowrap; }\n.dsh-tavern-task-list ul { padding:0; margin:8px 0; }\n.dsh-tavern-task-list li { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:4px 10px; padding:9px 0; border-top:1px solid var(--dsw-alias-border-l2); }\n.dsh-tavern-task-list li > small { grid-column:2/-1; font-size:12px; color:var(--dsw-alias-label-secondary); }\n.dsh-tavern-task-list li > button { grid-column:2/-1; justify-self:end; }\n.dsh-tavern-task-status .dsh-tavern-status-dot { flex-shrink:0; }\n@media(prefers-reduced-motion:reduce) { .dsh-tavern-status-dot.running { animation:none; } }\n");
 
 
 		function TavernPlainText(props) {
@@ -1082,10 +1270,20 @@ window.__ModuleLoader__.load({
           const assertCurrent = expected => {
             if (disposed || identity() !== expected) throw new win.DOMException('聊天已切换，生成已取消', 'AbortError');
           };
-          // Called only by the fixed original forwarder, after its durable beforeDispatch
-          // gate. The receipt stays in this closure, including for direct API routes.
-          win.__dshSpQuietRequest=async function(messages,dispatch,signal){
-            const captured=preparation;
+          // The concurrent forwarder may release the capture lock before dispatch.
+          // Bind the receipt to that exact original object; never borrow another turn.
+          const captures=new WeakMap();
+          win.__dshBindSpQuietRequest=function(key){
+            if(!preparation||preparation.claimed||preparation.bound)throw new Error('零层请求缺少当前准备，不能重复捕获');
+            assertCurrent(preparation.scope);
+            captures.set(key,preparation);preparation.bound=true;
+          };
+          win.__dshSpQuietRequest=async function(messages,dispatch,signal,key){
+            const captured=key===undefined?preparation:captures.get(key);
+            if(key!==undefined){
+              if(!captured)throw new Error('零层请求缺少捕获回执，不能发送');
+              captures.delete(key);
+            }else if(captured?.bound)throw new Error('零层请求已经绑定，不能重复发送');
             if(!captured)return dispatch(messages);
             if(captured.claimed)throw new Error('零层请求缺少当前准备，不能重发');
             assertCurrent(captured.scope);signal?.throwIfAborted();captured.claimed=true;
@@ -1277,18 +1475,58 @@ function installTavernFileBridge(win, call) {
   };
   win.deleteTavernFile = async name => (await request({ kind:'delete', path:filePath(name), ifExists:true })).success;
   win.__dshApplyMainConnection=async(settings,secretId)=>{const prior=(await call('tavernHelperIzumiConnection',{command:{kind:'read'}})).config;return call('tavernHelperIzumiConnection',{command:{kind:'save',config:{...prior,apiUrl:settings.custom_url,model:settings.custom_model,postProcessing:settings.custom_prompt_post_processing||'',includeBody:settings.custom_include_body||'',excludeBody:settings.custom_exclude_body||'',includeHeaders:settings.custom_include_headers||'',secretId}}})};
+  // Fetch is a protocol adapter within this authenticated frame. Keep native
+  // world-info read identities across JSON serialization, scoped to this owner.
+  const reads = new Map();
+  let receiptField;
+  async function worldInfo(path,body) {
+    const st=win.SillyTavern.getContext(), name=body?.name, bound=win.getCharWorldbookNames('current');
+    if (!name || ![bound.primary,...bound.additional,...win.getGlobalWorldbookNames(),win.getChatWorldbookName('current')].includes(name)) throw Error('世界书不在当前角色和聊天的授权范围内');
+    const owner=win.getScriptId();
+    if(path==='/api/worldinfo/get'){
+      const data=await st.loadWorldInfo(name), receipt=win.crypto.randomUUID();
+      receiptField ||= '_dshRead_'+win.crypto.randomUUID();
+      if(reads.size>=16)reads.delete(reads.keys().next().value);
+      reads.set(receipt,{owner,name,data});
+      return {...data,[receiptField]:receipt};
+    }
+    const document=body.data, receipt=document?.[receiptField], prior=reads.get(receipt);
+    if(!prior||prior.owner!==owner||prior.name!==name)throw Error('保存前请重新读取当前世界书');
+    reads.delete(receipt);
+    delete document[receiptField];
+    for (const key of Object.keys(prior.data)) if (!Object.hasOwn(document,key)) delete prior.data[key];
+    Object.defineProperties(prior.data,Object.getOwnPropertyDescriptors(document));
+    await st.saveWorldInfo(name,prior.data);
+    return {ok:true};
+  }
+  const failure = (error,status=400) => new win.Response(JSON.stringify({error:String(error.message)}),{status,headers:{'content-type':'application/json'}});
   win.fetch = async function (input, init = {}) {
     const url = new URL(typeof input === 'string' ? input : input.url || String(input), win.document.baseURI);
     const local = url.origin === new URL(win.document.baseURI).origin;
-    if(local && ['/api/worldinfo/get','/api/worldinfo/edit'].includes(url.pathname) && win.__dshRubyWorldInfo) {
-      try {
-        if (init.method !== 'POST' || typeof init.body !== 'string') throw Error('世界书请求需要 JSON POST');
-        init.signal?.throwIfAborted();
-        return response(await win.__dshRubyWorldInfo(url.pathname,JSON.parse(init.body)));
-      } catch(error) {
-        if (error.name==='AbortError') throw error;
-        return new win.Response(String(error.message),{status:409});
+    if(local && /^\/api\/(?:worldinfo|characters|chats|groups|settings|presets|files|images|secrets|backends\/chat-completions)\//.test(url.pathname)){
+      if(win.Request && input instanceof win.Request){
+        const req=new win.Request(input.clone(),init);
+        req.signal.throwIfAborted();
+        init={...init,method:req.method,signal:req.signal,body:req.headers.get('content-type')?.includes('multipart/form-data')?await req.formData():await req.text()};
       }
+      init.signal?.throwIfAborted();
+      if(url.pathname==='/api/characters/edit'&&win.FormData&&init.body instanceof win.FormData&&win.__dshStSaveCharacter){
+        if(String(init.method).toUpperCase()!=='POST')return failure(Error('角色保存必须使用 POST'),405);
+        try {return response(await win.__dshStSaveCharacter(JSON.parse(init.body.get('json_data')).data,init.body.get('avatar_url')));}
+        catch(error){return failure(error,409);}
+      }
+      if(url.pathname==='/api/characters/get'){
+        const body=JSON.parse(init.body||'{}'), current=win.SillyTavern.getContext().characters[0];
+        if(!current||body.avatar_url&&body.avatar_url!==current.avatar)return failure(Error('只能读取当前角色'),403);
+        return response(current);
+      }
+      if(['/api/worldinfo/get','/api/worldinfo/edit'].includes(url.pathname)){
+        if(String(init.method).toUpperCase()!=='POST'||typeof init.body!=='string')return failure(Error('世界书请求需要 JSON POST'),405);
+        try {return response(await worldInfo(url.pathname,JSON.parse(init.body)));}
+        catch(error){if(error.name==='AbortError')throw error;return failure(error,409);}
+      }
+      if(url.pathname.startsWith('/api/worldinfo/'))return failure(Error('此世界书操作暂不支持'),501);
+      if(['/api/secrets/view','/api/secrets/find'].includes(url.pathname))return failure(Error('脚本不可读取明文凭据'),403);
     }
     if(local&&['/api/search/searxng','/api/search/visit'].includes(url.pathname)&&typeof win.__dshSpWebFetch==='function')return win.__dshSpWebFetch(url.pathname,init);
     if(local&&url.pathname==='/api/backends/chat-completions/generate') {
@@ -1332,6 +1570,475 @@ function installTavernFileBridge(win, call) {
   };
   return () => { win.fetch = originalFetch; };
 }
+// One catalog feeds the server import validator and the frame's import map.
+// The optional extension-only bindings require packaged assets and a manifest.
+function tavernStModuleCatalog(extension = false) {
+ const catalog = {
+  'script.js':['characters','chat_metadata','this_chid','name1','name2','saveSettingsDebounced','substituteParams','chat','saveChatDebounced','saveChatConditional','sendTextareaMessage','eventSource','event_types','getRequestHeaders','getCurrentChatId','getCharacterCardFields','setExtensionPrompt','extension_prompt_types','extension_prompt_roles'],
+  'scripts/world-info.js':['world_names','selected_world_info','METADATA_KEY','loadWorldInfo','saveWorldInfo'],
+  'scripts/utils.js':['uuidv4','isTrueBoolean'],
+  'scripts/power-user.js':['power_user'],
+  'scripts/extensions.js':['saveMetadataDebounced','extension_settings','getContext','writeExtensionField'],
+  'scripts/slash-commands/SlashCommand.js':['SlashCommand'],
+  'scripts/slash-commands/SlashCommandArgument.js':['ARGUMENT_TYPE','SlashCommandNamedArgument','SlashCommandArgument'],
+  'scripts/slash-commands/SlashCommandParser.js':['SlashCommandParser'],
+  'scripts/slash-commands.js':['executeSlashCommands','executeSlashCommandsWithOptions'],
+  'scripts/events.js':['eventSource','event_types'],
+  'scripts/macros.js':['registerMacro','unregisterMacro'],
+  'scripts/util/AccountStorage.js':['accountStorage'],
+  'scripts/i18n.js':['t'],
+  'scripts/preset-manager.js':['getPresetManager']
+ };
+ if(extension){
+  catalog['lib.js']=['DOMPurify','Handlebars'];
+  catalog['script.js'].push('saveCharacterDebounced');
+  catalog['scripts/world-info.js'].push('worldInfoCache','getWorldInfoPrompt');
+  catalog['scripts/extensions.js'].push('renderExtensionTemplateAsync');
+  catalog['scripts/extensions/regex/engine.js']=['regex_placement','getRegexedString'];
+  catalog['scripts/openai.js']=['promptManager'];
+ }
+ return catalog;
+}
+function tavernStFeatures(text) {
+ // A long import list and computed module specifiers must not lose the ST map.
+ const modules=/\b(?:import|export)\b/.test(text)&&(/\bscript\.js\b|\bscripts\/[^"'\x60\s]*\.js\b/.test(text)||/\bimport\s*\(\s*(?!["'])/.test(text));
+ const composer=/\b(?:send_textarea|send_but|mes_stop|rightSendForm|send_form|sendTextareaMessage)\b/.test(text);
+ const dom=composer||/(?:#chat\b|['"]chat['"]|\.mes_text\b|\.last_mes\b)/.test(text);
+ const whitebox=/\b(?:__dshInstallXbTasks|XBTasks|STscript|xiaobaixStreamingGeneration|xb(?:get|set|add|del|push)var(?:_yaml(?:_idx)?)?|xbgen(?:raw)?)\b/i.test(text);
+ return {modules,composer,dom,whitebox};
+}
+if(typeof module!=='undefined' && typeof module.filename==='string')module.exports={tavernStModuleCatalog,tavernStFeatures};
+function installTavernStModules(win, catalog) {
+ const getContext=()=>win.SillyTavern.getContext();
+ const shared={
+   getContext,
+   get characters(){return getContext().characters},
+   get chat_metadata(){return getContext().chatMetadata},
+   get this_chid(){return getContext().characterId},
+   get name1(){return getContext().name1},
+   get name2(){return getContext().name2},
+   get chat(){return getContext().chat},
+   get eventSource(){return getContext().eventSource},
+   get event_types(){return getContext().eventTypes},
+   get power_user(){return getContext().powerUserSettings},
+   get extension_settings(){return getContext().extensionSettings},
+   get world_names(){return win.getWorldbookNames()},
+   get selected_world_info(){return win.getGlobalWorldbookNames()},
+   get accountStorage(){return getContext().accountStorage},
+   get extension_prompt_types(){return getContext().extensionPromptTypes},
+   get extension_prompt_roles(){return getContext().extensionPromptRoles},
+   METADATA_KEY:'world_info',
+   saveChatConditional:(...args)=>getContext().saveChat(...args),
+   sendTextareaMessage:async()=>{
+     await win.__dshTavernComposerReady;
+     if(!win.__dshSubmitTavernComposer)throw Error('当前脚本没有可用的聊天输入框');
+     return win.__dshSubmitTavernComposer();
+   },
+   uuidv4:()=>win.crypto.randomUUID(),
+   isTrueBoolean:value=>['on','true','1'].includes(String(value).trim().toLowerCase()),
+   t:(strings,...values)=>Array.isArray(strings)?strings.reduce((text,part,i)=>text+part+(i<values.length?values[i]:''),''):String(strings)
+ };
+ for(const name of ['saveSettingsDebounced','saveChatDebounced','saveMetadataDebounced','getRequestHeaders','getCurrentChatId','getCharacterCardFields','setExtensionPrompt','loadWorldInfo','saveWorldInfo','writeExtensionField','getPresetManager','executeSlashCommands','executeSlashCommandsWithOptions','registerMacro','unregisterMacro','substituteParams']){
+   shared[name]=(...args)=>getContext()[name](...args);
+ }
+ for(const name of ['SlashCommandParser','SlashCommand','SlashCommandArgument','SlashCommandNamedArgument','ARGUMENT_TYPE']){
+   Object.defineProperty(shared,name,{enumerable:true,get:()=>win[name]});
+ }
+ // Native modules provide live bindings and lexical scope. Never evaluate
+ // extension-provided source text while constructing the host exports.
+ const moduleUrl=(registry,names)=>{
+   if(!names.every(name=>/^[a-zA-Z_$][\w$]*$/.test(name)&&Object.hasOwn(win[registry].shared,name)))throw Error('未知扩展模块接口');
+   const source='const bridge=window['+JSON.stringify(registry)+'];\n'+names.map(name=>'export let '+name+'=bridge.shared.'+name+';').join('\n')+'\nbridge.updaters.push(()=>{'+names.map(name=>name+'=bridge.shared.'+name+';').join('')+'});';
+   return win.URL.createObjectURL(new win.Blob([source],{type:'text/javascript'}));
+ };
+ win.__dshStModules={shared,moduleUrl};
+ if(!catalog||!win.document?.head)return;
+ const registry='__dshStImports_'+win.crypto.randomUUID().replaceAll('-',''),updaters=[],imports={};
+ win[registry]={shared,updaters};
+ for(const [path,names] of Object.entries(catalog)){
+   const url=moduleUrl(registry,names);
+   imports[path]=imports['/'+path]=url;
+ }
+ const map=win.document.createElement('script');
+ map.type='importmap';
+ map.textContent=JSON.stringify({imports});
+ win.document.head.appendChild(map);
+ win.__dshSyncStModules=()=>{for(const update of updaters)update()};
+ win.addEventListener('pagehide',()=>{
+   for(const url of new Set(Object.values(imports)))win.URL.revokeObjectURL(url);
+   delete win[registry];
+   map.remove();
+ },{once:true});
+}
+// A bounded ST message surface for scripts in their own frame. The message
+// document and the real composer retain ownership of rendering and submission.
+function installTavernStDom(win, state) {
+ const doc=win.document;
+ if(!doc?.createElement)return;
+ let root;
+ const rows=new Map();
+ function sync(){
+   if(!root)return;
+   const messages=state().messages||[],first=Math.max(0,messages.length-30);
+   for(const [id,node] of rows)if(id<first||id>=messages.length){node.remove();rows.delete(id)}
+   for(let id=first;id<messages.length;id++){
+     const message=messages[id];
+     let node=rows.get(id);
+     if(!node){
+       node=doc.createElement('div');
+       node.className='mes';
+       node.setAttribute('mesid',String(id));
+       const label=doc.createElement('span'),text=doc.createElement('div');
+       label.className='name_text';text.className='mes_text';
+       node.append(label,text);
+       node.stParts={label,text};
+       rows.set(id,node);root.append(node);
+     }
+     const {label,text}=node.stParts;
+     const raw=String(message.message??'');
+     if(node.stSource!==raw){node.stSource=raw;text.textContent=raw}
+     label.textContent=message.name||'';
+     node.classList.toggle('last_mes',id===messages.length-1);
+     node.setAttribute('is_user',String(message.role==='user'));
+     node.setAttribute('is_system',String(message.role==='system'));
+     node.setAttribute('swipeid',String(message.swipe_id??0));
+     node.hidden=!!message.is_hidden;
+   }
+ }
+ function mount(){
+   if(doc.getElementById('chat'))return;
+   root=doc.createElement('div');root.id='chat';root.hidden=true;
+   doc.body.append(root);sync();
+ }
+ if(doc.body)mount();else doc.addEventListener('DOMContentLoaded',mount,{once:true});
+ win.__dshSyncStDom=sync;
+ win.addEventListener('pagehide',()=>{
+   doc.removeEventListener('DOMContentLoaded',mount);
+   root?.remove();root=null;rows.clear();
+ },{once:true});
+}
+// Protocol adapted to the installed LittleWhiteBox task and streaming contracts.
+// Unlike the optional UI, all execution is owned by an admitted Helper script.
+function installTavernWhitebox(win,{currentScript,runAs,context,listenHost,stringHash,assertSlash,trusted}) {
+ const st=win.SillyTavern.getContext();
+ const active=new Map(),completed=new Map(),lastByOwner=new Map(),delivering=new Set();
+ let disposed=false;
+ const owner=()=>currentScript().id;
+ const visible=record=>record?.owner===owner();
+ const guard=(value,reason)=>{if(!value)throw Error(reason)};
+ const asText=value=>value==null?'':typeof value==='string'?value:JSON.stringify(value);
+ const parse=value=>{try{return JSON.parse(value)}catch{return value}};
+ function path(key){
+   const parts=win._.toPath(String(key||''));
+   guard(parts.length&&parts.every(k=>k&&!['__proto__','prototype','constructor'].includes(k)),'小白X 变量路径无效');
+   return parts;
+ }
+ function read(key){
+   const [root,...rest]=path(key),values=st.chatMetadata.variables;
+   if(!values||!Object.hasOwn(values,root))return;
+   let value=parse(values[root]);
+   for(const key of rest){
+     if(value==null||!Object.hasOwn(value,key))return;
+     value=value[key];
+   }
+   return value;
+ }
+ async function change(name,key,value){
+   const [root,...rest]=path(key);
+   guard(!st.chatMetadata['lwb-state3']?.roots?.includes(root),'此变量由小白X 3.0 管理，请通过原装变量模块修改');
+   const values=st.chatMetadata.variables||={};
+   const previous=read(key);
+   let next=parse(value);
+   if(name==='xbaddvar'){
+     const left=asText(previous),right=asText(value);
+     next=left&&right&&Number.isFinite(Number(left))&&Number.isFinite(Number(right))?Number(left)+Number(right):left+right;
+   }
+   if(name==='xbpushvar'){
+     guard(previous===undefined||Array.isArray(previous),'目标变量不是数组');
+     next=[...(previous||[]),next];
+   }
+   const remove=name==='xbdelvar';
+   if(remove&&previous===undefined)return '';
+   if(rest.length){
+     const data=Object.hasOwn(values,root)?structuredClone(parse(values[root])):/^\d+$/.test(rest[0])?[]:{};
+     guard(data&&typeof data==='object','小白X 根变量不是对象');
+     if(remove){
+       const parent=rest.length>1?win._.get(data,rest.slice(0,-1)):data;
+       if(Array.isArray(parent)&&/^\d+$/.test(rest.at(-1)))parent.splice(Number(rest.at(-1)),1);
+       else win._.unset(data,rest);
+     }else win._.set(data,rest,next);
+     values[root]=JSON.stringify(data);
+   }else if(remove)values[root]='';
+   else values[root]=asText(next);
+   await st.saveMetadata();
+   return remove?'':asText(next);
+ }
+ function status(id){
+   const record=active.get(id)||completed.get(id);
+   if(!visible(record))return null;
+   return {sessionId:id,status:record.status,text:record.text,error:record.error};
+ }
+ function cancel(id=lastByOwner.get(owner())){
+   const record=active.get(id);
+   if(!visible(record))return false;
+   const stopped=win.stopGenerationById(record.generationId);
+   if(stopped)record.cancelled=true;
+   return stopped;
+ }
+ function finish(record,state,text,error){
+   record.status=state;record.text=text;record.error=error;
+   active.delete(record.id);
+   record.subscription?.stop();
+   if(disposed)return;
+   if(completed.size>=32)completed.delete(completed.keys().next().value);
+   completed.set(record.id,record);
+   const payload={sessionId:record.id,status:state,finalText:text,...(error?{error}:{})};
+   delivering.add(record.id);
+   win.setTimeout(()=>{
+     delivering.delete(record.id);
+     if(!disposed)win.postMessage({type:'xiaobaix_streaming_completed',payload},'*');
+   },0);
+ }
+ async function generate(raw,named={},prompt=''){
+   assertSlash('/gen',trusted);
+   guard(!disposed,'小白X 任务窗口已退出');
+   const nonstream=/^(1|true|on)$/i.test(named.nonstream);
+   const id=String(named.id||win.crypto.randomUUID());
+   guard(!active.has(id)&&!delivering.has(id),'小白X 生成任务 ID 已在运行');
+   const generationId='xb-'+win.crypto.randomUUID();
+   const config={generation_id:generationId,should_stream:!nonstream};
+   if(raw){
+     const messages=parse(prompt);
+     config.ordered_prompts=Array.isArray(messages)?messages:[{role:'user',content:String(prompt)}];
+     if(named.top)config.ordered_prompts.unshift({role:'system',content:named.top});
+     if(named.bottom)config.ordered_prompts.push({role:'system',content:named.bottom});
+   }else config.user_input=String(prompt);
+   for(const key of Object.keys(named))guard(['id','nonstream',...(raw?['top','bottom']:[])].includes(key),'未支持的小白X 生成参数 '+key);
+   const invoke=()=>raw?win.generateRaw(config):win.generate(config);
+   if(nonstream)return await invoke();
+   const record={id,owner:owner(),generationId,status:'running',text:''};
+   lastByOwner.set(record.owner,id);active.set(id,record);completed.delete(id);
+   record.subscription=win.eventOn(win.iframe_events.STREAM_TOKEN_RECEIVED_FULLY,(text,current)=>{
+     if(current===generationId)record.text=text;
+   });
+   // The native generation service owns the request, cancellation and write
+   // barrier. Do not start another fetch pipeline for LittleWhiteBox.
+   const failed=error=>finish(record,record.cancelled?'cancelled':'error','',String(error?.message||error));
+   try{Promise.resolve(invoke()).then(text=>finish(record,'completed',text),failed)}
+   catch(error){failed(error)}
+   return id;
+ }
+ const stream=win.xiaobaixStreamingGeneration||Object.freeze({
+   getStatus:status,getLastSessionId:()=>status(lastByOwner.get(owner()))?.sessionId||'',
+   getLastGeneration:()=>status(lastByOwner.get(owner()))?.text||'',cancel,
+   xbgenCommand:(named,prompt)=>generate(false,named,prompt),
+   xbgenrawCommand:(named,prompt)=>generate(true,named,prompt)
+ });
+ win.xiaobaixStreamingGeneration ||= stream;
+ win.STscript ||= async(source,...args)=>parse(await win.triggerSlash(Array.isArray(source)?String.raw(source,...args):source));
+ win.stscript ||= win.STscript;
+ win.__dshXbSlash=async(name,named,value,pipe)=>{
+   if(name==='xbgen'||name==='xbgenraw')return stream[name+'Command'](named,value);
+   const split=/^(\S+)(?:\s+([\s\S]*))?$/.exec(value);
+   const key=named.key||named.name||split?.[1];
+   if(name==='xbgetvar')return asText(read(key));
+   return await change(name,key,named.value??(named.key||named.name?value:split?.[2]??pipe));
+ };
+ win.__dshInstallXbTasks=installTasks;
+ if(!win.LittleWhiteBox){
+   function yaml(key,indexed){
+     const value=read(key);
+     if(!value||typeof value!=='object')return asText(value);
+     const doc=new win.YAML.Document(value);
+     if(indexed)win.YAML.visit(doc,{Seq(_key,node){
+       node.items.forEach((item,i)=>{item.comment=' ['+i+']'});
+     }});
+     return String(doc).trimEnd();
+   }
+   st.registerMacro('xbgetvar',key=>asText(read(key)));
+   st.registerMacro('xbgetvar_yaml',key=>yaml(key,false));
+   st.registerMacro('xbgetvar_yaml_idx',key=>yaml(key,true));
+ }
+ win.addEventListener('pagehide',()=>{
+   disposed=true;
+   for(const record of active.values())win.stopGenerationById(record.generationId);
+   completed.clear();
+ },{once:true});
+ function installTasks(source) {
+   if(win.XBTasks)return;
+   const state=context(),settings=state.extensionSettings?.LittleWhiteBox;
+   if(state.whiteboxTasksDisabled===true||settings?.enabled===false||settings?.tasks?.enabled===false)return;
+   const script=owner(),tasks=structuredClone(source),running=new Set(),instances=new Map();
+   const started=new Set(),subscriptions=[],lastFloors=new Map();
+   let visit='',initialized=false;
+   const timing=value=>({init:'chat_created',initialization:'chat_created',character_init:'chat_created',chat_id_changed:'chat_changed',plugin_init:'plugin_initialized'})[value]||value||'after_ai';
+   const identity=()=>JSON.stringify([context().chatId,context().lifecycleRevision]);
+   function release(instance){
+     if(!instance||instance.controller.signal.aborted)return;
+     instance.controller.abort();
+     for(const clear of instance.cleanup.reverse()){
+       try{Promise.resolve(clear({STscript:win.STscript})).catch(error=>win.console.error(error))}
+       catch(error){win.console.error(error)}
+     }
+   }
+   function reset(){
+     for(const instance of instances.values())release(instance);
+     instances.clear();running.clear();started.clear();lastFloors.clear();
+   }
+   function scope(task,index){
+     const controller=new win.AbortController(),cleanup=[],listeners=new Set();
+     const instance={controller,cleanup,listeners};
+     const signal=controller.signal;
+     const check=()=>{signal.throwIfAborted();guard(!disposed&&visit===identity(),'聊天已切换')};
+     const command=async(...args)=>{
+       if(signal.aborted)return;
+       check();
+       const result=await runAs(script,()=>win.STscript(...args));
+       if(!signal.aborted){check();return result}
+     };
+     const onCleanup=fn=>{check();cleanup.push(fn);return ()=>{const i=cleanup.indexOf(fn);if(i>=0)cleanup.splice(i,1)}};
+     function addFloorListener(fn,opts={}){
+       check();guard(typeof fn==='function','楼层监听器必须是函数');
+       const row={fn,triggerTiming:opts.timing||'after_ai',interval:opts.interval??0,floorType:opts.floorType};
+       listeners.add(row);return ()=>listeners.delete(row);
+     }
+     function addListener(target,type,fn,options){
+       check();target.addEventListener(type,fn,options);
+       const stop=()=>target.removeEventListener(type,fn,options);
+       onCleanup(stop);return stop;
+     }
+     function timers(schedule,cancel,once){
+       const ids=new Set();
+       const clear=id=>{if(ids.delete(id))win[cancel](id)};
+       onCleanup(()=>ids.forEach(clear));
+       const add=(fn,delay,...args)=>{
+         if(signal.aborted)return null;
+         check();guard(typeof fn==='function','计时器回调必须是函数');
+         const id=win[schedule](()=>{
+           if(once)ids.delete(id);
+           if(signal.aborted||visit!==identity())return;
+           try{Promise.resolve(runAs(script,()=>fn(...args))).catch(error=>win.console.error(error))}
+           catch(error){win.console.error(error)}
+         },delay);
+         ids.add(id);return id;
+       };
+       return {add,clear};
+     }
+     const timeouts=timers('setTimeout','clearTimeout',true),intervals=timers('setInterval','clearInterval',false);
+     const info={taskName:task.name,stableKey:String(task.id||index),codeSig:String(stringHash(task.commands)),
+       log:win.console.log,warn:win.console.warn,error:win.console.error};
+     instance.args={taskContext:info,ctx:info,STscript:command,addFloorListener,addListener,
+       removeListener:(target,...args)=>target.removeEventListener(...args),
+       setTimeoutSafe:timeouts.add,clearTimeoutSafe:timeouts.clear,
+       setIntervalSafe:intervals.add,clearIntervalSafe:intervals.clear,
+       abortSignal:signal,onCleanup};
+     instance.check=check;
+     return instance;
+   }
+   async function execute(index){
+     const task=tasks[index];
+     guard(task&&!task.disabled,'小白X 任务不存在或已停用');
+     if(running.has(index))return;
+     running.add(index);
+     release(instances.get(index));
+     const instance=scope(task,index);
+     instances.set(index,instance);
+     try{
+       const parts=String(task.commands).split(/<<taskjs>>([\s\S]*?)<<\/taskjs>>/gi);
+       let result;
+       for(const [i,part]of parts.entries()){
+         instance.check();
+         if(i%2){
+           // Only the immutable task code admitted as a card script is executed,
+           // in its own sandbox and with the same resource policy as that script.
+           const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+           const run=new AsyncFunction(...Object.keys(instance.args),part);
+           result=await run(...Object.values(instance.args));
+         }else for(const line of part.split(/\r?\n/)){
+           if(line.trim())result=await instance.args.STscript(line.trim());
+         }
+       }
+       return result;
+     }catch(error){release(instance);throw error}
+     finally{if(instances.get(index)===instance)running.delete(index)}
+   }
+   function listenerSnapshot(){
+     return [...instances.values()].flatMap(instance=>[...instance.listeners].map(row=>({instance,row})));
+   }
+   function countFloors(messages,index=messages.length-1){
+     const floors={user:0,llm:0,all:0};
+     for(let i=0;i<=index;i++)if(messages[i]&&!messages[i].is_system){
+       floors.all++;floors[messages[i].is_user?'user':'llm']++;
+     }
+     return floors;
+   }
+   function details(task,event,floors){
+     const type=task.floorType, floorType=type==='user'||type==='llm'?type:'all';
+     const interval=Number(task.interval)||0,currentFloor=Math.max(0,floors[floorType]-1);
+     const t=timing(task.triggerTiming);
+     if(event==='after_ai'||event==='before_user'){
+       if(![event,'only_this_floor','any_message'].includes(t)||interval<=0||currentFloor<=0)return;
+       if(t==='only_this_floor'?currentFloor!==interval:currentFloor%interval!==0)return;
+     }else if(t!==event)return;
+     return {timing:event,floors,currentFloor,floorType,interval};
+   }
+   async function notify(listeners,event,floors,signature){
+     for(const {instance,row} of listeners){
+       const args=details(row,event,floors);
+       if(!args||row.last===signature||instance.controller.signal.aborted||!instance.listeners.has(row))continue;
+       instance.check();row.last=signature;await row.fn(args);
+     }
+   }
+   async function lifecycle(event){
+     if(disposed)return;
+     const token=identity();
+     if(visit!==token){reset();visit=token}
+     if(!initialized){
+       initialized=true;
+       await lifecycle('plugin_initialized');
+     }
+     if(started.has(event))return;
+     started.add(event);
+     const listeners=listenerSnapshot();
+     for(const [i,task]of tasks.entries()){
+       if(visit!==token||disposed)return;
+       if(task.disabled||timing(task.triggerTiming)!==event||started.has(i))continue;
+       started.add(i);
+       await execute(i);
+     }
+     if(listeners.length)await notify(listeners,event,countFloors(st.chat),event);
+   }
+   async function floor(event,id){
+     if(disposed||visit!==identity())return;
+     const messages=st.chat;
+     const index=Number.isInteger(id)?id:messages.length-1;
+     if(!messages[index]||messages[index].is_system||!!messages[index].is_user!==(event==='before_user'))return;
+     const floors=countFloors(messages,index);
+     const signature=event+':'+index+':'+(messages[index].id||'');
+     const listeners=listenerSnapshot();
+     for(const [i,task]of tasks.entries())if(!task.disabled&&details(task,event,floors)&&lastFloors.get(i)!==signature){
+       lastFloors.set(i,signature);await execute(i);
+     }
+     await notify(listeners,event,floors,signature);
+   }
+   win.XBTasks=Object.freeze({
+     list:()=>structuredClone(tasks),
+     get:name=>structuredClone(tasks.find(t=>t.name===name||t.id===name)),
+     exec:name=>{
+       guard(owner()===script,'任务只能由所属脚本执行');
+       return execute(tasks.findIndex(t=>t.name===name||t.id===name));
+     }
+   });
+   const on=(name,handler)=>subscriptions.push(win.eventOn(name,handler));
+   // Script-local events cannot impersonate a committed new conversation.
+   subscriptions.push(listenHost('CHAT_CHANGED',()=>lifecycle('chat_changed'),()=>true));
+   subscriptions.push(listenHost('CHAT_CREATED',()=>lifecycle('chat_created'),id=>String(id).startsWith('chat-created:'+context().chatId+':')));
+   for(const name of ['MESSAGE_RECEIVED','CHARACTER_MESSAGE_RENDERED'])on(name,id=>floor('after_ai',id));
+   for(const name of ['MESSAGE_SENT','USER_MESSAGE_RENDERED'])on(name,id=>floor('before_user',id));
+   tasks.forEach((task,i)=>{if(task.buttonActivated&&!task.disabled)on(win.getButtonEvent(task.name),()=>execute(i))});
+   win.addEventListener('pagehide',()=>{reset();for(const sub of subscriptions)sub.stop()},{once:true});
+ }
+}
 // Shared verbatim Slash syntax for the host compiler and serialized iframe runtime.
 function createTavernSlashSyntax(){
  function segments(source){const result=[];let start=0,quote='',escaped=false;for(let i=0;i<source.length;i++){const c=source[i];if(escaped){escaped=false;continue}if(c==='\\'){escaped=true;continue}if(quote){if(c===quote)quote='';continue}if(c==='"'||c==="'"){quote=c;continue}if(c==='|'&&/^\s*\//.test(source.slice(i+1))){result.push(source.slice(start,i).trim());start=i+1}}if(quote)throw Error('Slash 参数引号未闭合');result.push(source.slice(start).trim());return result}
@@ -1343,7 +2050,7 @@ function createTavernSlashSyntax(){
 }
 // Client includes run inside the bundle module; only a real Node CJS module exports.
 if(typeof module!=="undefined" && typeof module.filename==="string")module.exports=createTavernSlashSyntax;
-function installTavernSlash({window:w,call,assertSlash=()=>{},trusted=false,currentScript=()=>({id:''}),publish=()=>{},syntax=createTavernSlashSyntax()}){
+function installTavernSlash({window:w,call,assertSlash=()=>{},trusted=false,currentScript=()=>({id:''}),publish=()=>{},syntax=createTavernSlashSyntax(),withScript=(_id,run)=>run()}){
  const commands=new Map();
  const owners=new Map(),listeners=new Set();
  const fromProps=value=>({...value});
@@ -1375,8 +2082,35 @@ function installTavernSlash({window:w,call,assertSlash=()=>{},trusted=false,curr
  const {segments,tokens,parse}=syntax;
  const yes=value=>value===true||/^(?:true|1)$/i.test(String(value));
  async function run(line,pipe=''){
-  const {name,named,text,hasText}=parse(line),value=hasText?text:pipe,ctx=w.SillyTavern?.getContext();
-  if(commands.has(name)){const command=commands.get(name);for(const arg of command.namedArgumentList||[]){if(!Object.hasOwn(named,arg.name)&&arg.defaultValue!==undefined)named[arg.name]=arg.defaultValue;if(!Object.hasOwn(named,arg.name)||arg.typeList?.includes('string'))continue;if(arg.typeList?.includes('boolean'))named[arg.name]=yes(named[arg.name]);else if(arg.typeList?.includes('number'))named[arg.name]=Number(named[arg.name])}return String(await command.callback(named,value)??'')}
+  const {name,named,text:raw,hasText}=parse(line),ctx=w.SillyTavern?.getContext();
+  let argument=raw;
+  // The JSON part of a variable value or an ordered prompt is not shell
+  // quoting. Retain its internal quotes before macro substitution.
+  if(hasText&&w.__dshXbSlash&&['xbgenraw','xbsetvar','xbpushvar'].includes(name)){
+    const rows=tokens(line);
+    const start=rows.find((row,i)=>i>0&&!/^[\w-]+=/.test(row.value));
+    const source=start&&line.slice(start.start);
+    if(source&&/^(?:\S+\s+)?[\[{]/.test(source))argument=source;
+  }
+  if(name==='setinput'&&hasText){
+    const source=line.replace(/^\/setinput\s*/i,'');
+    if(!/^["']/.test(source))argument=source;
+  }
+  // Expand only argument values. Untrusted text cannot introduce a command
+  // or another named argument after validation and tokenization.
+  function expand(value){
+   const text=w.substitudeMacros?w.substitudeMacros(value):value;
+   return text.replace(/{{\s*(pipe|(?:get)?var(?:::[^{}]+)?)\s*}}/gi,(token,expression)=>{
+    if(expression.toLowerCase()==='pipe')return pipe;
+    const key=expression.split('::').slice(1).join('::').trim(),variables=w.getVariables?.({type:'chat'});
+    if(!key||!variables||!Object.hasOwn(variables,key))return '';
+    const result=variables[key];return typeof result==='string'?result:JSON.stringify(result??'');
+   });
+  }
+  for(const key of Object.keys(named))named[key]=expand(named[key]);
+  const text=expand(argument),value=hasText?text:pipe;
+  if(commands.has(name)){const command=commands.get(name);for(const arg of command.namedArgumentList||[]){if(!Object.hasOwn(named,arg.name)&&arg.defaultValue!==undefined)named[arg.name]=arg.defaultValue;if(!Object.hasOwn(named,arg.name)||arg.typeList?.includes('string'))continue;if(arg.typeList?.includes('boolean'))named[arg.name]=yes(named[arg.name]);else if(arg.typeList?.includes('number'))named[arg.name]=Number(named[arg.name])}return String(await withScript(owners.get(name),()=>command.callback(named,value))??'')}
+  if(w.__dshXbSlash && ['xbgetvar','xbsetvar','xbaddvar','xbdelvar','xbpushvar','xbgen','xbgenraw'].includes(name))return w.__dshXbSlash(name,named,value,pipe);
   if(['setvar','getvar','flushvar'].includes(name)){
    const positional=tokens(text),key=named.key||(name==='setvar'?positional[0]?.value:text),option={type:'chat'};if(!key)throw Error('变量名称不能为空');
    if(name==='getvar'){const values=w.getVariables(option);return Object.hasOwn(values,key)?typeof values[key]==='string'?values[key]:JSON.stringify(values[key]):''}
@@ -1386,14 +2120,24 @@ function installTavernSlash({window:w,call,assertSlash=()=>{},trusted=false,curr
   if(name==='getcharbook')return String(w.getCharWorldbookNames('current').primary||'');
   if(name==='getchatbook')return String(yes(named.create)?await w.getOrCreateChatWorldbook('current',named.name):w.getChatWorldbookName('current')||'');
   if(['createentry','setentryfield','getentryfield','deleteentry'].includes(name)){
-   const book=named.file||w.getChatWorldbookName('current')||w.getCharWorldbookNames('current').primary;if(!book)throw Error('没有可用世界书');const data=await ctx.loadWorldInfo(book);data.entries||={};
-   let uid=String(named.uid??'');if(name==='createentry'){uid=String(Math.max(-1,...Object.keys(data.entries).map(Number).filter(Number.isFinite))+1);data.entries[uid]={uid:Number(uid),key:String(named.key||'').split(',').map(s=>s.trim()).filter(Boolean),keysecondary:[],content:value,comment:'',constant:false,disable:false,selective:true,position:0,order:100,depth:4};}
-   else{if(!Object.hasOwn(data.entries,uid))throw Error('世界书条目不存在：'+uid);const field=named.field;if(name==='getentryfield'){const result=data.entries[uid][field];return typeof result==='string'?result:JSON.stringify(result??'')}
-    if(name==='deleteentry')delete data.entries[uid];else{if(!field||['__proto__','constructor','prototype','uid'].includes(field))throw Error('世界书字段无效');const booleans=['constant','disable','selective','excludeRecursion','preventRecursion','ignoreBudget','addMemo'],numbers=['position','order','depth','probability','selectiveLogic','sticky','cooldown','delay','scanDepth'];let next=['key','keysecondary'].includes(field)?String(value).split(',').map(s=>s.trim()).filter(Boolean):booleans.includes(field)?yes(value):numbers.includes(field)?Number(value):value;if(typeof next==='number'&&!Number.isFinite(next))throw Error('世界书数值字段无效：'+field);data.entries[uid][field]=next;}}
-   await ctx.saveWorldInfo(book,data);return name==='createentry'?uid:value;
+   const book=named.file||w.getChatWorldbookName('current')||w.getCharWorldbookNames('current').primary;
+   if(!book)throw Error('没有可用世界书');
+   if(name==='createentry'){
+    // Only the native write receipt knows which UID this concurrent insert owns.
+    const keys=String(named.key||'').split(',').map(s=>s.trim()).filter(Boolean);
+    const {new_uids}=await w.createLorebookEntries(book,[{keys,filters:[],content:value,comment:'',type:'selective',enabled:true,position:'before_character_definition',order:100,depth:4}]);
+    if(new_uids?.length!==1||!Number.isSafeInteger(new_uids[0]))throw Error('新增世界书条目缺少编号回执，请重新读取确认');
+    return String(new_uids[0]);
+   }
+   const data=await ctx.loadWorldInfo(book),uid=String(named.uid??'');
+   if(!Object.hasOwn(data.entries||{},uid))throw Error('世界书条目不存在：'+uid);
+   const field=named.field;
+   if(name==='getentryfield'){const result=data.entries[uid][field];return typeof result==='string'?result:JSON.stringify(result??'')}
+    if(name==='deleteentry')delete data.entries[uid];else{if(!field||['__proto__','constructor','prototype','uid'].includes(field))throw Error('世界书字段无效');const booleans=['constant','disable','selective','excludeRecursion','preventRecursion','ignoreBudget','addMemo'],numbers=['position','order','depth','probability','selectiveLogic','sticky','cooldown','delay','scanDepth'];let next=['key','keysecondary'].includes(field)?String(value).split(',').map(s=>s.trim()).filter(Boolean):booleans.includes(field)?yes(value):numbers.includes(field)?Number(value):value;if(typeof next==='number'&&!Number.isFinite(next))throw Error('世界书数值字段无效：'+field);data.entries[uid][field]=next;}
+   await ctx.saveWorldInfo(book,data);return value;
   }
   if(name==='trigger')return (await call('triggerTavernSlash',{line})).pipe||'';
-  if(['setinput','getinput'].includes(name)){const before=await call('tavernHelperComposer',{operation:{kind:'read'}});if(name==='getinput')return before.draft;const raw=line.replace(/^\/setinput\s*/,'');const draft=segments(line).length===1&&!/^["']/.test(raw)?raw:value;await call('tavernHelperComposer',{operation:{kind:'write',text:draft,expectedDraft:before.draft}});return draft}
+  if(['setinput','getinput'].includes(name)){const before=await call('tavernHelperComposer',{operation:{kind:'read'}});if(name==='getinput')return before.draft;const draft=value;await call('tavernHelperComposer',{operation:{kind:'write',text:draft,expectedDraft:before.draft}});return draft}
   if(name==='send'){await w.createChatMessages([{role:'user',message:value}]);return value}
   if(name==='echo'){w.toastr?.info?.(value);return value}
   // ST's /pass returns its argument with identity macros resolved; resident scripts
@@ -1404,6 +2148,7 @@ function installTavernSlash({window:w,call,assertSlash=()=>{},trusted=false,curr
  }
  w.triggerSlash=async function(source){const line=String(source||'').trim();assertSlash(line,trusted);if(/^\/send\s+[\s\S]+\|\s*\/trigger(?:\s+await=(?:true|false))?\s*$/.test(line))return (await call('triggerTavernSlash',{line})).pipe||'';let pipe='';for(const part of segments(line))pipe=await run(part,pipe);return pipe};
  w.executeSlashCommandsWithOptions=async source=>({pipe:await w.triggerSlash(source),isError:false});
+ w.executeSlashCommands=w.executeSlashCommandsWithOptions;
 }
 
 // Intercept only registered plugin commands at the real host composer. Keep
@@ -1854,7 +2599,12 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
           // about: URL is not that endpoint; expose the actual authenticated document
           // base as a read-only URL, without granting parent DOM or navigation access.
           const baseUrl=new URL(doc.baseURI),hostLocation=Object.freeze({href:baseUrl.href,origin:baseUrl.origin,protocol:baseUrl.protocol,host:baseUrl.host,hostname:baseUrl.hostname,port:baseUrl.port,pathname:baseUrl.pathname,search:baseUrl.search,hash:baseUrl.hash,toString:()=>baseUrl.href});
-          const nativeRequestLocation=input.id==='sp-database'&&['1.2.9','1.4.2'].includes(input.version);
+          const nativeRequestLocation=input.id==='sp-database'&&['1.2.9','1.4.2','2.1.9'].includes(input.version);
+          if(nativeRequestLocation&&input.version==='2.1.9')win.__dshSpReadSettings=async()=>{
+           const settings=await options.call('tavernHelperDatabaseTemplates',{operation:{kind:'read-settings-namespace'}});
+           if(!settings?.extension_settings?.__userscripts)throw Error('SP 首写核对缺少服务器回执');
+           return new win.Response(JSON.stringify({settings}),{headers:{'content-type':'application/json'}});
+          };
           if(nativeRequestLocation&&options.persistentOwner===true){
            const owner=()=>({scriptId:'extension-sp-database',lifecycleRevision:Number(options.context().lifecycleRevision)||0});
            const canonical=await options.call('getTavernSpOwnedTaskIdentity',{},owner());
@@ -2024,7 +2774,7 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
         }
         // Runs in the existing script-owned frame. Original imports are real ESM live
         // bindings; host authority still comes from the frame transport, never manifest data.
-        function installTavernGithubExtensionHost(win, {call, context, createCocktailChatView}) {
+        function installTavernGithubExtensionHost(win, {call, context, writeExtensionFields, createCocktailChatView}) {
           let sync = () => {};
           // ST connection profiles expose a selection, never the host connection or its credentials.
           const hostProfile = Object.freeze({id:'dsh-current-chat',name:'DSH 当前会话连接',api:'openai',mode:'cc'});
@@ -2160,73 +2910,83 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
             }
             Object.defineProperties(extensionContext,{
               getContext:{value:()=>extensionContext,enumerable:true},
+              loadWorldInfo:{value:loadWorldInfo,enumerable:true},
+              saveWorldInfo:{value:saveWorldInfo,enumerable:true},
               getWorldInfoPrompt:{value:getWorldInfoPrompt,enumerable:true},ConnectionManagerRequestService:{value:connectionManager,enumerable:true},extensionSettings:{value:extension_settings,enumerable:true},
               characters:{get:()=>characters,enumerable:true},chat:{get:chatView,enumerable:true},
               ...(input.rubyAgent?{addOneMessage:{value:addAgentMessage},saveChat:{value:saveAgentChat}}:{}),
               getCharacterCardFields:{value:()=>copy(ch?.data||{}),enumerable:true},
-              writeExtensionField:{value:async(id,field,value)=>{await st.writeExtensionField(id,field,value);if(ch){if(value===null)delete ch.data.extensions[field];else Object.defineProperty(ch.data.extensions,field,{value:copy(value),enumerable:true,writable:true,configurable:true})}return true},enumerable:true}
+              writeExtensionField:{value:async(id,field,value)=>{await st.writeExtensionField(id,field,value);reflectField(field,value);return true},enumerable:true}
             });
             win.SillyTavern=Object.freeze(extensionContext);win.getContext=()=>extensionContext;
             // Expose the current character and its per-chat extension overlay. Automatic
             // bindings never rewrite the shared source card.
             const characters = st.characters;
-            const ch = characters[0];
+            const ch = characters[0],savedFields=copy(ch?.data?.extensions||{});
             if (ch) {
               ch.data ||= copy(ch);
               ch.data.extensions ||= {};
               ch.data.extensions.regex_scripts = regexes('character');
               if (!ch.data.extensions.choice && context().characterVariables?.[owner]?.choice) ch.data.extensions.choice = copy(context().characterVariables[owner].choice);
-              ch.json_data = JSON.stringify({spec:'chara_card_v2',spec_version:'2.0',data:ch.data});
+
             }
-            async function saveCharacter(data = ch?.data, avatar = ch?.avatar) {
+            function reflectField(field,value){
+              for(const target of [savedFields,ch.data.extensions]){
+                if(value===null)delete target[field];
+                else Object.defineProperty(target,field,{value:copy(value),enumerable:true,writable:true,configurable:true});
+              }
+            }
+            async function saveCharacter(data, avatar) {
               if (!ch || avatar !== ch.avatar || !data) throw Error('只能保存当前角色的扩展绑定');
               const strip=value=>{const result=copy(value);delete result.extensions;return result};
               const base=context().character?.data||context().character||{};
               if(JSON.stringify(strip(data))!==JSON.stringify(strip(base)))throw Error('自动角色保存仅修改本局扩展字段；正文等卡片字段请在角色编辑器修改');
-              const before=st.characters[0]?.data?.extensions||{},next=data.extensions||{};
-              for(const field of new Set([...Object.keys(before),...Object.keys(next)]))if(field!=='regex_scripts'&&JSON.stringify(before[field])!==JSON.stringify(next[field]))await extensionContext.writeExtensionField(0,field,Object.hasOwn(next,field)?next[field]:null);
+              const current=st.characters[0]?.data?.extensions||{},next=data.extensions;
+              if(!next||typeof next!=='object'||Array.isArray(next))throw Error('角色扩展字段必须是对象');
+              const changes=[];
+              for(const field of new Set([...Object.keys(savedFields),...Object.keys(next)])){
+                const before=JSON.stringify(savedFields[field]),after=JSON.stringify(next[field]);
+                if(field==='regex_scripts'||before===after)continue;
+                if(JSON.stringify(current[field])!==before)throw Error('角色扩展字段已变化，请重新读取');
+                changes.push([field,Object.hasOwn(next,field)?next[field]:null]);
+              }
+              if(changes.length){
+                await writeExtensionFields(0,changes);
+                for(const [field,value] of changes)reflectField(field,value);
+              }
               return {ok:true};
             }
             const worldInfoCache = new Map(), selected_world_info = win.getGlobalWorldbookNames();
             const charBooks = win.getCharWorldbookNames();
             for (const name of charBooks.additional || []) if (!selected_world_info.includes(name)) selected_world_info.push(name);
             if (ch && charBooks.primary) ch.data.extensions.world = charBooks.primary;
-            async function loadWorldInfo(name) {
-              if (!worldInfoCache.has(name)) worldInfoCache.set(name, await st.loadWorldInfo(name));
-              return copy(worldInfoCache.get(name));
+            // ESM and Fetch both use this context. Keep the native read identity for
+            // saving, and expose a separate copy for Choice's temporary prompt edits.
+            let saveRevision = 0;
+            async function loadWorldInfo(name, ...args) {
+              const revision = saveRevision;
+              const document = await st.loadWorldInfo(name, ...args);
+              if (revision === saveRevision) worldInfoCache.set(name, copy(document));
+              return document;
+            }
+            async function saveWorldInfo(name, ...args) {
+              try { return await st.saveWorldInfo(name, ...args); }
+              finally {
+                // Refresh from the host after a merge, a conflict or an unknown outcome.
+                saveRevision++;
+                worldInfoCache.delete(name);
+                if (!name || name === 'current') worldInfoCache.delete(charBooks.primary);
+                if (name === charBooks.primary) worldInfoCache.delete('current');
+              }
             }
             async function getWorldInfoPrompt(messages, maxContext) {
               const names = [...new Set([...selected_world_info,ch?.data.extensions.world,st.chatMetadata.world_info || win.getChatWorldbookName()].filter(Boolean))];
               const documents = [];
-              for (const name of names) { await loadWorldInfo(name); documents.push(copy(worldInfoCache.get(name))); }
+              for (const name of names) documents.push(worldInfoCache.has(name) ? copy(worldInfoCache.get(name)) : await loadWorldInfo(name));
               return call('selectTavernFrontendWorldInfo',{input:{documents,messages,maxContext}});
             }
-            if (input.rubyAgent) {
-              const reads = new Map(), receiptField = '_dshRead_' + win.crypto.randomUUID();
-              win.__dshRubyWorldInfo = async function(path, body) {
-                const name = body?.name, bound = win.getCharWorldbookNames('current');
-                if (!name || ![bound.primary,...bound.additional,...win.getGlobalWorldbookNames(),win.getChatWorldbookName('current')].includes(name)) throw Error('世界书不在当前角色和聊天的授权范围内');
-                if (path === '/api/worldinfo/get') {
-                  const data = await st.loadWorldInfo(name), receipt = win.crypto.randomUUID();
-                  if (reads.size >= 16) reads.delete(reads.keys().next().value);
-                  reads.set(receipt,{name,data});
-                  return {...data,[receiptField]:receipt};
-                }
-                const document = body.data, receipt = document?.[receiptField], prior = reads.get(receipt);
-                if (!prior || prior.name !== name) throw Error('保存前请重新读取当前世界书');
-                delete document[receiptField];
-                // Keep the object identity of the original read so the existing sparse
-                // transport performs its per-entry CAS against that read.
-                for (const key of Object.keys(prior.data)) if (!Object.hasOwn(document,key)) delete prior.data[key];
-                for (const [key,value] of Object.entries(document)) Object.defineProperty(prior.data,key,{value,writable:true,enumerable:true,configurable:true});
-                await st.saveWorldInfo(name,prior.data);
-                reads.delete(receipt);
-                worldInfoCache.delete(name);
-                return {ok:true};
-              };
-            }
             const regex_placement = Object.freeze({MD_DISPLAY:0,USER_INPUT:1,AI_OUTPUT:2,SLASH_COMMAND:3,WORLD_INFO:5,REASONING:6});
-            const t = (strings,...values) => Array.isArray(strings) ? strings.reduce((text,part,i)=>text+part+(i<values.length?values[i]:''),'') : String(strings);
+            const {shared:bindings,moduleUrl}=win.__dshStModules;
             const moduleImports=Object.values(graph?.files||{}).flatMap(file=>file.imports||[]);
             const readsCompletionPresets=moduleImports.some(ref=>ref.kind==='builtin'&&ref.path==='scripts/openai.js')&&moduleImports.some(ref=>ref.kind==='builtin'&&ref.path==='scripts/preset-manager.js');
             let presetDocuments=new Map(),selectedPreset='';
@@ -2237,13 +2997,6 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
             if(readsCompletionPresets){
               await refreshCompletionPresets();
               if(st.eventTypes.OAI_PRESET_CHANGED_AFTER)st.eventSource.makeFirst(st.eventTypes.OAI_PRESET_CHANGED_AFTER,refreshCompletionPresets);
-            }
-            function setExtensionPrompt(key,value,position,depth,scan=false,role=0,filter=null){
-              const id=owner+':'+key;
-              if(!value){win.uninjectPrompts([id]);return}
-              const placement=({'-1':'none',0:'after_prompt',1:'in_chat',2:'before_prompt'})[position],speaker=['system','user','assistant'][role];
-              if(!placement||!speaker||filter!=null)throw Error('扩展提示词位置、角色或过滤器暂不支持');
-              win.injectPrompts([{id,content:String(value),position:placement,depth,role:speaker,should_scan:scan}]);
             }
             const readyLibraries=new Map(), compiledTemplates=new Map();
             function library(name, file){
@@ -2272,33 +3025,25 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
               const html=compiledTemplates.get(name)(data);
               return sanitize?(await purifier()).sanitize(html):html;
             }
-            const shared = {
+            const shared=Object.defineProperties(Object.create(null),Object.getOwnPropertyDescriptors(bindings));
+            Object.defineProperties(shared,Object.getOwnPropertyDescriptors({
               get DOMPurify(){return win.DOMPurify},get Handlebars(){return win.Handlebars},
-              characters, get chat_metadata(){return st.chatMetadata;}, get chat(){return chatView();}, this_chid:st.characterId,
-              saveSettingsDebounced:() => st.saveSettingsDebounced().catch(report),
-              saveCharacterDebounced:() => saveCharacter().catch(report),
-              saveMetadataDebounced:() => st.saveMetadataDebounced().catch(report),
-              saveChatDebounced:() => st.saveChat().catch(report),
-              substituteParams:value=>win.substitudeMacros(String(value)),
-              sendTextareaMessage:async()=>{await win.__dshTavernComposerReady;doc.getElementById('send_but').click();},
-              eventSource:st.eventSource,event_types:st.eventTypes,extension_settings,getContext:()=>extensionContext,renderExtensionTemplateAsync,
-              SlashCommand:win.SlashCommand,SlashCommandArgument:win.SlashCommandArgument,SlashCommandNamedArgument:win.SlashCommandNamedArgument,SlashCommandParser:win.SlashCommandParser,ARGUMENT_TYPE:win.ARGUMENT_TYPE,
-              isTrueBoolean:value=>['on','true','1'].includes(String(value).trim().toLowerCase()),
-              setExtensionPrompt,extension_prompt_roles:Object.freeze({SYSTEM:0,USER:1,ASSISTANT:2}),extension_prompt_types:Object.freeze({NONE:-1,IN_PROMPT:0,IN_CHAT:1,BEFORE_PROMPT:2}),
+              saveCharacterDebounced:()=>saveCharacter(ch?.data,ch?.avatar).catch(report),renderExtensionTemplateAsync,
               promptManager:{configuration:{promptOrder:{strategy:'global'}}},
-              world_names:win.getWorldbookNames(),selected_world_info,METADATA_KEY:'world_info',worldInfoCache,loadWorldInfo,getWorldInfoPrompt,
+              selected_world_info,worldInfoCache,getWorldInfoPrompt,
               regex_placement,getRegexedString:(text,placement,options={})=>win.formatAsTavernRegexedString(text,({1:'user_input',2:'ai_output',3:'slash_command',5:'world_info',6:'reasoning'})[placement] || 'ai_output',options.isMarkdown?'display':'prompt',options),
-              uuidv4:()=>win.crypto.randomUUID(),power_user:{...st.powerUserSettings,persona_description:context().personaDescription || ''},t,
+              power_user:{...st.powerUserSettings,persona_description:context().personaDescription || ''},
               getPresetManager:()=>({getAllPresets:()=>[...presetDocuments.keys()],getSelectedPresetName:()=>selectedPreset,
                 getCompletionPresetByName:name=>presetDocuments.has(name)?copy(presetDocuments.get(name)):undefined,
                 readPresetExtensionField:({path})=>{if(path!=='regex_scripts')throw Error('此扩展接口仅支持当前预设正则');return regexes('preset');}})
-            };
+            }));
             // A visible copy of the authenticated composer uses the same controls and CAS.
             const chatRoot = doc.createElement('div');chatRoot.id='chat';doc.body.appendChild(chatRoot);
             const controls = doc.querySelector('[data-dsh-script-composer]');
-            if (controls) { controls.id='send_form';controls.hidden=false;const area=doc.getElementById('send_textarea');area.placeholder='当前会话输入框';area.setAttribute('aria-label','当前会话输入框');const right=doc.createElement('div');right.id='rightSendForm';right.appendChild(doc.getElementById('send_but'));controls.appendChild(right);right.firstChild.textContent='发送到当前会话'; }
+            if (controls) { controls.id='send_form';controls.hidden=false;const area=doc.getElementById('send_textarea');area.placeholder='当前会话输入框';area.setAttribute('aria-label','当前会话输入框');doc.getElementById('send_but').textContent='发送到当前会话'; }
             const style=doc.createElement('style');style.textContent='#chat{padding:12px}#send_form{padding:12px;display:flex;gap:8px}#send_textarea{flex:1;min-height:70px;background:#171d21;color:inherit}#chat>.dsh-choice-context{white-space:pre-wrap;opacity:.75;margin-bottom:10px}';doc.head.appendChild(style);
             const last = doc.createElement('div');last.className='mes last_mes dsh-choice-context';chatRoot.appendChild(last);
+            const lastText=doc.createElement('div');lastText.className='mes_text';last.appendChild(lastText);
             const agentRows = new Map();
             function renderAgentMessages(){
               if (!input.rubyAgent) return;
@@ -2319,7 +3064,14 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
               for (const [i,row] of agentRows) if (!visible.has(i)) {row.remove();agentRows.delete(i)}
             }
             const updaters=[];
-            sync = () => { renderAgentMessages();for (const update of updaters) update();const message=st.chat.findLast(m=>!m.is_user&&!m.is_system);last.textContent=String(message?.mes || '').slice(-2000); };
+            sync = () => {
+              renderAgentMessages();
+              for (const update of updaters) update();
+              const messages=st.chat,index=messages.findLastIndex(m=>!m.is_user&&!m.is_system);
+              last.hidden=index<0;
+              last.setAttribute('mesid',String(index));
+              lastText.textContent=String(messages[index]?.mes||'').slice(-2000);
+            };
             if(graph?.cocktail){
               style.textContent+='\n#send_form,#world_info_sort_order{display:none}';
               if(graph.cocktail==='cocktail-plus')chatRoot.hidden=true;
@@ -2361,9 +3113,7 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
             win.addEventListener('pagehide',dispose,{once:true});
             try {
               for (const [path,names] of Object.entries(input.modules)) {
-                if (names.some(name=>!/^\w+$/.test(name) || !(name in shared))) throw Error('未知扩展模块接口');
-                const source='const bridge=window['+JSON.stringify(registry)+'];\n'+names.map(name=>'export let '+name+'=bridge.shared.'+name+';').join('\n')+'\nbridge.updaters.push(()=>{'+names.map(name=>name+'=bridge.shared.'+name+';').join('')+'});';
-                urls.set(path,URL.createObjectURL(new Blob([source],{type:'text/javascript'})));
+                urls.set(path,moduleUrl(registry,names));
               }
               let url;
               if(graph){
@@ -2388,17 +3138,9 @@ function installTavernRegisteredSlashComposer({window:w,document:doc,getRoot,get
                 let source=input.source;for(const item of input.imports.slice().reverse()){if(!urls.has(item.path))throw Error('扩展模块未登记');source=source.slice(0,item.start)+JSON.stringify(urls.get(item.path))+source.slice(item.end)}
                 url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));urls.set('entry',url);
               }
-              const oldFetch=win.fetch.bind(win);
-              win.fetch=async function(resource,init={}) {
-                const url=new URL(typeof resource==='string'?resource:resource.url,doc.baseURI);
-                if(url.origin===new URL(doc.baseURI).origin&&url.pathname==='/api/characters/edit'&&init.body instanceof win.FormData) {
-                  try { const result=await saveCharacter(JSON.parse(init.body.get('json_data')).data,init.body.get('avatar_url'));return new win.Response(JSON.stringify(result),{headers:{'content-type':'application/json'}}); }
-                  catch(error){return new win.Response(JSON.stringify({error:error.message}),{status:409});}
-                }
-                return oldFetch(resource,init);
-              };
+              win.__dshStSaveCharacter = saveCharacter;
               // Upstream auto-imports the tagged translator as a global in Vue templates.
-              win.t=t;
+              win.t=bindings.t;
               sync();await import(url);
               await new Promise(resolve=>win.$(resolve));
               if(cocktailChat)cocktailChat.render(true);
@@ -2913,6 +3655,9 @@ function installTavernScriptLibraryBridge(options) {
     if (!['global', 'preset', 'character', 'chat'].includes(scope)) throw new TypeError('脚本作用域无效');
     return scope;
   }
+  // All admitted scopes are non-worldbook scripts. A bound book or an
+  // imported script's metadata cannot establish its execution origin.
+  win.getScriptWorldbookName = () => null;
   win.getScriptTrees = option => copy(context().scriptTrees?.[scopeOf(option)] || []);
   win.replaceScriptTrees = (trees, option) => {
     if (!Array.isArray(trees)) throw new TypeError('脚本集合必须是数组');
@@ -3347,21 +4092,6 @@ function R47SettingsBundle() {
       conflicts[index]?.action==='replace'?h(React.Fragment,null,h('label',{className:'dsh-tavern-usability-field'},'覆盖目标',h('select',{'aria-label':item.name+'覆盖目标',value:conflicts[index].target||'',disabled:busy,onChange:e=>setConflicts({...conflicts,[index]:{...conflicts[index],target:e.target.value}})},h('option',{value:''},'请选择覆盖目标'),(payload.targets[item.kind]||[]).map(target=>h('option',{key:target.id,value:target.id},target.name)))),h('label',{className:'dsh-tavern-usability-check'},h('input',{type:'checkbox',checked:conflicts[index].confirmed===true,disabled:busy,onChange:e=>setConflicts({...conflicts,[index]:{...conflicts[index],confirmed:e.target.checked}})}),'确认覆盖此目标')):null)):null,
     payload?h('button',{className:'dsh-tavern-btn',disabled:busy||!selected.length,onClick:()=>void importFile()},'导入所选资源'):null);
 }
-function TavernPersonaManager(props){
-            const askConfirm = useTavernConfirm([props.sessionId,props.scope?.sessionId,props.cardPath,props.path,props.card?.path,props.view?.card?.path,props.record?.source?.path,props.record?.source?.cardPath].join("\n"));
- const h=React.createElement,[state,setState]=React.useState(null),[draft,setDraft]=React.useState(null),[original,setOriginal]=React.useState(''),[error,setError]=React.useState(''),[notice,setNotice]=React.useState(''),[busy,setBusy]=React.useState(false);
- const dirty=!!draft&&JSON.stringify(draft)!==original;React.useEffect(()=>{props.onDirty?.(dirty);return()=>props.onDirty?.(false)},[dirty]);
- function choose(p){if(dirty){setError('请先保存或放弃身份编辑');return}setDraft({...p});setOriginal(JSON.stringify(p));setError('')}
- async function reload(){const next=await props.api('getPlayManagement',{});setState(next);return next}
- React.useEffect(()=>{reload().catch(e=>setError(e.message))},[props.sessionId]);
- async function run(fn){setBusy(true);setError('');setNotice('');try{await fn();liveTavernView.invalidate(props.sessionId);notifyTavernDataChanged(['sessions'],'play-management')}catch(e){setError(e.message)}finally{setBusy(false)}}
- const button=(text,fn,disabled=false)=>h('button',{className:'dsh-tavern-btn',disabled:busy||disabled,onClick:()=>run(fn)},text);
- return h('section',{className:'dsh-plugin-panel','data-tavern-owned-ui':true,'data-plugin':'personas'},h('h2',null,'玩家身份'),error?h('p',{role:'alert'},error):null,notice?h('p',{role:'status'},notice):null,!state?h('p',null,'读取身份库…'):h(React.Fragment,null,
- h('p',null,'本局玩家：'+state.current.name+'。切换后，姓名和身份描述从下一轮生效；已有消息保留。'),
- h('div',{className:'dsh-migration-toolbar'},button('使用默认玩家',async()=>{setState(await props.api('applyPlayConfiguration',{operation:{kind:'persona-default'},expectedRevision:state.configRevision}));setNotice('已切换为默认玩家：你')},dirty),button('新建身份',()=>choose({id:'',name:'',title:'',description:''})),button('将当前玩家存为身份',()=>choose({id:'',name:state.current.name,title:'',description:state.current.description||''}))),
- h('div',{className:'dsh-extension-grid'},state.personas.map(p=>h('article',{key:p.id,className:'dsh-sp-card'},h('h3',null,p.name),h('p',null,p.title||''),h('p',null,p.id===state.current.id?'本局使用中':''),button('编辑 '+p.name,()=>choose(p)),button('切换为 '+p.name,async()=>{setState(await props.api('applyPlayConfiguration',{operation:{kind:'persona',id:p.id},expectedRevision:state.configRevision}));tavernPreferenceStorage('setItem','dsh-tavern-player-name',p.name);setNotice('本局身份已切换')},dirty),button('删除 '+p.name,async()=>{if(!(await askConfirm('从身份库删除 '+p.name+'？已经使用它的聊天会保留各自的身份。')))return;await props.api('editTavernPersona',{operation:{kind:'delete',id:p.id},expectedRevision:state.revision});await reload();if(draft?.id===p.id){setDraft(null);setOriginal('')}},dirty)))),
- draft?h('fieldset',{disabled:busy,className:'dsh-sp-card'},h('legend',null,draft.id?'编辑身份':'新建身份'),...['name','title','description'].map(key=>h('label',{key,className:'dsh-sp-field'},{name:'玩家姓名',title:'身份备注',description:'身份描述'}[key],h(key==='description'?'textarea':'input',{'aria-label':{name:'玩家姓名',title:'身份备注',description:'身份描述'}[key],rows:key==='description'?8:undefined,value:draft[key]||'',onChange:e=>setDraft({...draft,[key]:e.target.value})}))),button('保存身份',async()=>{const result=await props.api('editTavernPersona',{operation:{kind:'save',id:draft.id,persona:draft},expectedRevision:state.revision});setDraft(result.saved);setOriginal(JSON.stringify(result.saved));await reload();setNotice('身份已保存，可点击“切换为”应用到本局')},!draft.name?.trim()||!dirty),button('放弃身份编辑',()=>{setDraft(null);setOriginal('')})) : null));
-}
 async function confirmTavernPresetSwitch(api,askConfirm){
  const state=await api('getPlayManagement',{}),status=state.presetSwitch;
  if(status?.requiresConfirmation&&!(await askConfirm(status.reasons.join('；')+'。切换会重置这些本局设置，随后可撤销。继续切换？')))return null;
@@ -3403,6 +4133,101 @@ function TavernUserInputEditor(props){
 }
 
 function TavernLatestInputEditor(props){const live=useLiveTavernView(props.sessionId),turn=Math.max(0,...(live.view?.userProjections||[]).map(p=>Number(p.turn)||0));return turn?React.createElement(TavernUserInputEditor,{sessionId:props.sessionId,turn,inMenu:true,useSession:props.useSession}):null;}
+        function TavernPersonaManager({sessionId,api,onDirty}) {
+          const h=React.createElement,confirm=useTavernConfirm(sessionId)
+          const [data,setData]=React.useState(null)
+          const [draft,setDraft]=React.useState(null)
+          const [query,setQuery]=React.useState('')
+          const [error,setError]=React.useState('')
+          const [notice,setNotice]=React.useState('')
+          const [busy,setBusy]=React.useState(false)
+          const dirty=draft && JSON.stringify(draft.original)!==JSON.stringify(draft.value)
+          React.useEffect(()=>{onDirty?.(!!dirty);return ()=>onDirty?.(false)},[dirty])
+          async function run(action) {
+            if(busy)return
+            setBusy(true);setError('');setNotice('')
+            try { await action() } catch(e) {setError(e.message)} finally {setBusy(false)}
+          }
+          function reload() {
+            return run(async()=>{setData(await api('getPlayManagement',{}));setDraft(null)})
+          }
+          React.useEffect(()=>{reload()},[sessionId])
+          function edit(person={}) {
+            if(dirty)return
+            const value={name:person.name||'',title:person.title||'',description:person.description||''}
+            setDraft({original:value,value,id:person.id||''})
+            setNotice('');setError('')
+          }
+          async function apply(person,revision=data.revision) {
+            if(!data.chatId)throw new Error('无法确认本局，请刷新身份库后再切换')
+            const operation=person?{kind:'persona',id:person.id,libraryRevision:revision}:{kind:'persona-default'}
+            const next=await api('applyPlayConfiguration',{operation:{...operation,chatId:data.chatId},expectedRevision:data.configRevision})
+            setData(next);setDraft(null)
+            tavernPreferenceStorage('setItem','dsh-tavern-player-name',next.current.name)
+            liveTavernView.invalidate(sessionId)
+            notifyTavernDataChanged(['sessions'],'play-management')
+            setNotice('本局已切换为 '+next.current.name+'，下一轮生效。')
+          }
+          function save(switchNow) {
+            return run(async()=>{
+              const result=await api('editTavernPersona',{operation:{kind:'save',id:draft.id,persona:draft.value},expectedRevision:data.revision})
+              setData({...data,...result.library});setDraft(null);setQuery('')
+              setNotice('身份已保存。本局仍使用先前的身份。')
+              if(switchNow)await apply(result.saved,data.revision+1)
+            })
+          }
+          function remove(person) {
+            return run(async()=>{
+              if(!await confirm('从身份库删除「'+person.name+'」？已经使用它的聊天保留各自的身份。'))return
+              const result=await api('editTavernPersona',{operation:{kind:'delete',id:person.id},expectedRevision:data.revision})
+              setData({...data,...result.library})
+              if(draft?.id===person.id)setDraft(null)
+              setNotice('已从身份库删除，已有聊天保留原身份。')
+            })
+          }
+          function button(text,onClick,disabled=false,primary=false) {
+            return h('button',{type:'button',className:'dsh-tavern-btn'+(primary?' primary':''),disabled:!!disabled||busy,onClick},text)
+          }
+          function field(key,label,maxLength) {
+            return h('label',{className:'dsh-sp-field'},label,h(key==='description'?'textarea':'input',{
+              value:draft.value[key],rows:key==='description'?6:undefined,maxLength,
+              onChange:e=>setDraft({...draft,value:{...draft.value,[key]:e.target.value}})}))
+          }
+          const current=data?.current
+          const people=(data?.personas||[]).filter(person=>[person.name,person.title].join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+          const saved=current && data.personas.find(person=>person.id===current.id)
+          const changed=saved&&(saved.name!==current.name||saved.description!==current.description||saved.title!==current.title)
+          return h('section',{className:'dsh-plugin-panel dsh-personas','data-tavern-owned-ui':true,'data-plugin':'personas'},
+            h('h2',null,'玩家身份'),
+            error&&h('p',{role:'alert'},error),notice&&h('p',{role:'status'},notice),
+            !current?busy?h('p',{role:'status'},'读取身份库…'):button('重新读取身份库',reload):h(React.Fragment,null,
+              h('section',{className:'dsh-persona-current','aria-label':'本局玩家'},
+                h('strong',null,'本局玩家 · '+current.name),
+                current.title&&h('small',null,current.title),
+                h('p',null,current.description||'未填写身份描述。'),
+                changed&&h('p',null,'身份库有新版本，本局仍保留旧版。'),
+                changed&&button('更新本局身份',()=>run(()=>apply(saved)),dirty,true),
+                button('使用默认玩家',()=>run(()=>apply(null)),dirty||(!current.id&&current.name==='你')),
+                button('将当前玩家存为身份',()=>edit({...current,id:''}),dirty)),
+              h('p',null,'切换只影响下一轮起的姓名和身份描述。长期偏好可在用户画像中另行设置。'),
+              h('div',{className:'dsh-migration-toolbar'},
+                button('新建身份',()=>edit(),dirty,true),button('刷新身份库',reload,dirty),
+                button('用户画像',()=>tavernFloatingWindows.open(sessionId,'user-profile','用户画像','user-profile'))),
+              draft&&h('fieldset',{disabled:busy},h('legend',null,draft.id?'编辑身份':'新建身份'),
+                field('name','玩家姓名',80),field('title','身份备注',200),field('description','身份描述',50000),
+                button('保存身份',()=>save(false),!dirty||!draft.value.name.trim()),
+                button('保存并切换到本局',()=>save(true),!dirty||!draft.value.name.trim(),true),
+                button('放弃身份编辑',()=>setDraft(null))),
+              h('input',{type:'search','aria-label':'搜索身份',className:'dsh-tavern-library-search',placeholder:'搜索姓名或身份备注',value:query,onChange:e=>setQuery(e.target.value)}),
+              !people.length&&h('p',null,query?'没有匹配的身份。':'还没有保存身份。'),
+              ...people.map(person=>h('article',{key:person.id},
+                h('strong',null,person.name),person.title&&h('small',null,person.title),
+                person.id===current.id&&h('small',null,changed?'本局使用旧版':'本局使用中'),
+                person.description&&h('details',null,h('summary',null,'身份描述'),h('p',null,person.description)),
+                button('编辑 '+person.name,()=>edit(person),dirty),
+                button('切换为 '+person.name,()=>run(()=>apply(person)),dirty||person.id===current.id&&!changed),
+                button('删除 '+person.name,()=>remove(person),dirty)))))
+        }
         function TavernSessionHealth(props){
          const h=React.createElement,[busy,setBusy]=React.useState(false),[error,setError]=React.useState(''),health=props.item?.storageHealth;
          if(!health)return null;
@@ -3480,7 +4305,7 @@ function TavernToolWorkbench(props={}) {
          const h=React.createElement,dirty=React.useRef(new Map());
          function report(key,value){dirty.current.set(key,value);props.onDirty?.([...dirty.current.values()].some(Boolean))}
          React.useEffect(()=>()=>props.onDirty?.(false),[]);
-         return h('section',{className:'dsh-play-settings','data-tavern-owned-ui':true,'aria-label':'本局设置'},h('h2',null,'本局设置'),h(TavernPlayRuntimeSettings,props),h(TavernWritingSkills,props),h(GameLoreDetails,{title:'随卡文风',component:GameCardStyle,sessionId:props.sessionId}),h(GameLoreDetails,{title:'检索本局历史正文',component:GameHistorySearch,sessionId:props.sessionId}),h(TavernToolWorkbench,props),h('details',null,h('summary',null,'玩家身份'),h(TavernPersonaManager,{...props,onDirty:v=>report('persona',v)})),h('details',null,h('summary',null,'本局预设与正则'),h(TavernPresetManager,{...props,onDirty:v=>report('preset',v)})),h('button',{className:'dsh-tavern-btn',onClick:()=>tavernFloatingWindows.open(props.sessionId,'user-profile','用户画像','user-profile')},'用户画像'),h('button',{className:'dsh-tavern-btn',onClick:()=>tavernFloatingWindows.open(props.sessionId,'prompt-template','提示词模板','prompt-template')},'提示词模板'));
+         return h('section',{className:'dsh-play-settings','data-tavern-owned-ui':true,'aria-label':'本局设置'},h('h2',null,'本局设置'),h(TavernPlayRuntimeSettings,props),h(TavernWritingSkills,props),h(GameLoreDetails,{title:'随卡文风',component:GameCardStyle,sessionId:props.sessionId}),h(GameLoreDetails,{title:'检索本局历史正文',component:GameHistorySearch,sessionId:props.sessionId}),h(TavernToolWorkbench,props),h('button',{className:'dsh-tavern-btn',onClick:()=>tavernFloatingWindows.open(props.sessionId,'personas','玩家身份','personas')},'玩家身份'),h('details',null,h('summary',null,'本局预设与正则'),h(TavernPresetManager,{...props,onDirty:v=>report('preset',v)})),h('button',{className:'dsh-tavern-btn',onClick:()=>tavernFloatingWindows.open(props.sessionId,'user-profile','用户画像','user-profile')},'用户画像'),h('button',{className:'dsh-tavern-btn',onClick:()=>tavernFloatingWindows.open(props.sessionId,'prompt-template','提示词模板','prompt-template')},'提示词模板'));
         }
 
         function TavernWritingSkills(props={}) {
@@ -3496,20 +4321,29 @@ function TavernToolWorkbench(props={}) {
         function GameCardStyle({sessionId}) {
           const h = React.createElement, {run,busy,error} = useGameLore(sessionId), sourceText = React.useRef(null)
           const [state,setState] = React.useState(null), [excerpt,setExcerpt] = React.useState(''), [notice,setNotice] = React.useState('')
-          function load(page=0) {
-            run(async api => {const value=await api('getGameStyle',{page});setState(value);setExcerpt(value.reference?.text.slice(0,1200)||'');setNotice('')})
+          const confirm=useTavernConfirm(sessionId)
+          const [original,setOriginal]=React.useState('')
+          async function load(page=0) {
+            if(excerpt!==original&&!await confirm('放弃未应用的文风片段，重新读取原文？'))return
+            run(async api => {
+              const value=await api('getGameStyle',{page})
+              const source=value.reference, selected=value.selection
+              const next=source&&selected&&selected.hash===source.hash&&source.page===selected.page?selected.text:source?.text.slice(0,1200)||''
+              setState(value);setOriginal(next);setExcerpt(next);setNotice('')
+            })
           }
           React.useEffect(()=>{load()},[sessionId])
           const ref=state?.reference, chosen=state?.selection
           function save(enabled) {
             run(async api => {
               const result=await api('setGameStyle',{enabled,excerpt,stamp:state.stamp,hash:ref?.hash,page:ref?.page})
-              setState({...state,...result});setNotice(enabled?'已选择片段，下一次正文请求使用。':'本局文风已关闭。')
+              setState({...state,...result});if(enabled)setOriginal(excerpt);setNotice(enabled?'已选择片段，下一次正文请求使用。':'本局文风已关闭。')
             })
           }
           return h('section',{className:'dsh-tavern-settings-group','aria-label':'随卡文风'},
             h('p',null,chosen?'当前使用「'+chosen.name+'」第 '+(chosen.page+1)+' 页的片段。':'本局随卡文风已关闭。'),
-            chosen && h('details',null,h('summary',null,'查看正在使用的片段'),h('pre',null,chosen.text)),
+            chosen && h('details',null,h('summary',null,'查看正在使用的片段'),h('pre',null,chosen.text),
+              h('button',{className:'dsh-tavern-btn',disabled:busy,onClick:()=>load(chosen.page)},'定位原文并调整片段')),
             chosen && h('button',{className:'dsh-tavern-btn',disabled:busy,onClick:()=>save(false)},'关闭本局文风'),
             h('button',{className:'dsh-tavern-btn',disabled:busy,onClick:()=>load()},'刷新随卡文风'),
             error && h('p',{role:'alert'},error), notice && h('p',{role:'status'},notice),
@@ -3519,12 +4353,16 @@ function TavernToolWorkbench(props={}) {
               h('label',null,'文风原文',h('textarea',{readOnly:true,ref:sourceText,value:ref.text,rows:6})),
               h('button',{className:'dsh-tavern-btn',onClick:()=>{
                 const field=sourceText.current
-                if(field.selectionEnd>field.selectionStart)setExcerpt(field.value.slice(field.selectionStart,field.selectionEnd))
+                const text=field.value.slice(field.selectionStart,field.selectionEnd)
+                if(!text.trim()||text.length>6000){setNotice('请选中 1–6000 字的连续原文。');return}
+                setExcerpt(text);setNotice('已选中 '+text.length+' 字，确认使用后生效。')
               }},'使用选中的原文'),
               ref.pages>1 && h(React.Fragment,null,h('button',{disabled:!ref.page,onClick:()=>load(ref.page-1)},'上一页'),
                 h('button',{disabled:ref.page+1>=ref.pages,onClick:()=>load(ref.page+1)},'下一页')),
               h('label',null,'送入正文的原文片段',h('textarea',{value:excerpt,rows:4,maxLength:6000,onChange:e=>setExcerpt(e.target.value)})),
-              h('button',{className:'dsh-tavern-btn',disabled:!excerpt.trim()||!ref.text.includes(excerpt.trim()),
+              h('small',null,excerpt.length+' / 6000 字 · '+(ref.text.includes(excerpt.trim())?'请保留连续原文。':'当前文字与原文不符，请重新选择。')),
+              h('button',{className:'dsh-tavern-btn',disabled:excerpt===original,onClick:()=>{setExcerpt(original);setNotice('')}},'还原片段'),
+              h('button',{className:'dsh-tavern-btn',disabled:!excerpt.trim()||excerpt.length>6000||!ref.text.includes(excerpt.trim()),
                 onClick:()=>save(true)},'本局使用此片段')))
         }
 
@@ -3675,21 +4513,43 @@ function createTavernWorldbookTransfer(options) {
   }, clear() { cache.clear(); } };
 }
 if (typeof module !== 'undefined' && typeof module.filename === 'string') module.exports = createTavernWorldbookTransfer;
-function installTavernHelperUtilities({window:w,context,post,currentScript}) {
+function installTavernHelperUtilities({window:w,context,post,currentScript,runAs=(_owner,run)=>run()}) {
   const clone=value=>structuredClone(value),macros=[];
   const get=(object,path)=>{if(w._?.get)return w._.get(object,path,null);return String(path).split('.').reduce((value,key)=>value?.[key],object)??null};
   function stripPrivate(value){if(Array.isArray(value))return value.map(stripPrivate);if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([key])=>!key.startsWith('$')).map(([key,value])=>[key,stripPrivate(value)]));return value;}
   function variable(type,path,id){return stripPrivate(get(w.getVariables(type==='message'?{type,message_id:id??'latest'}:{type}),path));}
-  function runMacros(value,scope={}) {
-    let text=String(value??'').replace(/{{get_(message|chat|character|preset|global)_variable::(.*?)}}/gi,(_m,type,path)=>{const value=variable(type,path,scope.message_id);return typeof value==='string'?value:JSON.stringify(value)});
+  const named=new Map();
+  function register(name,value){
+    const key=String(name||'').trim().toLowerCase();
+    if(!key||/[{}:]/.test(key)||value===undefined)throw Object.assign(new TypeError('宏需要名称以及值或回调'),{code:'TAVERN_CAPABILITY_UNSUPPORTED'});
+    const owner=currentScript().id;
+    if(named.has(key)&&named.get(key).owner!==owner)throw Error('另一个脚本已注册此宏');
+    named.set(key,{owner,value});
+  }
+  function unregister(name){
+    const key=String(name||'').trim().toLowerCase();
+    if(named.get(key)?.owner===currentScript().id)named.delete(key);
+  }
+  function expand(value){
+    return String(value??'').replace(/{{\s*([^{}:]+?)(?:::([^{}]*))?\s*}}/g,(token,key,args)=>{
+      const entry=named.get(key.trim().toLowerCase());
+      if(!entry)return token;
+      const result=typeof entry.value==='function'?runAs(entry.owner,()=>entry.value(...(args===undefined?[]:args.split('::')))):entry.value;
+      if(typeof result?.then==='function')throw Error('宏只能同步返回结果');
+      return String(result??'');
+    });
+  }
+  w.__dshStMacros=Object.freeze({register,unregister,substituteParams:expand});
+  function runMacros(value,scope={},namedAlreadyApplied=false) {
+    let text=(namedAlreadyApplied?String(value??''):expand(value)).replace(/{{get_(message|chat|character|preset|global)_variable::(.*?)}}/gi,(_m,type,path)=>{const value=variable(type,path,scope.message_id);return typeof value==='string'?value:JSON.stringify(value)});
     text=text.replace(/^(.*){{format_(message|chat|character|preset|global)_variable::(.*?)}}/gim,(_m,prefix,type,path)=>{const value=variable(type,path,scope.message_id),formatted=typeof value==='string'?value:w.YAML?.stringify? w.YAML.stringify(value).trimEnd():JSON.stringify(value,null,2);return prefix+formatted.replaceAll('\n','\n'+' '.repeat(prefix.length))});
     for(const macro of macros){macro.regex.lastIndex=0;text=text.replace(macro.regex,(...args)=>macro.replace(scope,...args));}return text;
   }
   w.registerMacroLike=(regex,replace)=>{if(!(regex instanceof RegExp)&&Object.prototype.toString.call(regex)!=='[object RegExp]'||typeof replace!=='function')throw new TypeError('助手宏需要正则和替换函数');if(!macros.some(m=>m.regex.source===regex.source))macros.push({regex,replace});return {unregister:()=>w.unregisterMacroLike(regex)}};
   w.unregisterMacroLike=regex=>{const index=macros.findIndex(m=>m.regex.source===regex.source);if(index>=0)macros.splice(index,1)};
-  w.eventOn(w.tavern_events.CHAT_COMPLETION_PROMPT_READY,(data,dryRun)=>{if(dryRun)return;for(const message of data.prompt||[]){if(typeof message.content==='string')message.content=runMacros(message.content,{role:message.role});else for(const part of message.content||[])if(part.type==='text')part.text=runMacros(part.text,{role:message.role});}});
+  w.eventOn(w.tavern_events.CHAT_COMPLETION_PROMPT_READY,(data,dryRun)=>{if(dryRun||data.dryRun)return;for(const message of data.prompt||[]){if(typeof message.content==='string')message.content=runMacros(message.content,{role:message.role});else for(const part of message.content||[])if(part.type==='text')part.text=runMacros(part.text,{role:message.role});}});
   const basic=w.substitudeMacros;
-  w.substitudeMacros=text=>basic(String(text??'')).replace(/{{\s*(lastMessageId|lastMessage|lastUserMessage|lastCharMessage)\s*}}/gi,(_m,key)=>{const rows=context().messages||[];if(key.toLowerCase()==='lastmessageid')return String(rows.length-1);return (key.toLowerCase()==='lastusermessage'?rows.findLast(m=>m.role==='user'):key.toLowerCase()==='lastcharmessage'?rows.findLast(m=>m.role==='assistant'):rows.at(-1))?.message||'';});
+  w.substitudeMacros=text=>basic(expand(text)).replace(/{{\s*(lastMessageId|lastMessage|lastUserMessage|lastCharMessage)\s*}}/gi,(_m,key)=>{const rows=context().messages||[];if(key.toLowerCase()==='lastmessageid')return String(rows.length-1);return (key.toLowerCase()==='lastusermessage'?rows.findLast(m=>m.role==='user'):key.toLowerCase()==='lastcharmessage'?rows.findLast(m=>m.role==='assistant'):rows.at(-1))?.message||'';});
   w.isCharacterTavernRegexesEnabled=()=>context().characterRegexesEnabled!==false;
   w.formatAsTavernRegexedString=(value,source,destination,options={})=>{
     if(!['user_input','ai_output','slash_command','world_info','reasoning'].includes(source)||!['display','prompt'].includes(destination))throw new Error('正则作用位置无效');
@@ -3701,7 +4561,7 @@ function installTavernHelperUtilities({window:w,context,post,currentScript}) {
       const match=String(rule.find_regex).match(/^\/([\s\S]*)\/([a-z]*)$/i),regex=match?new RegExp(match[1],match[2]):new RegExp(rule.find_regex);
       text=text.replace(regex,(...args)=>{const groups=typeof args.at(-1)==='object'?args.at(-1):null,count=args.length-(groups?3:2);return String(rule.replace_string||'').replace(/{{match}}/gi,'$0').replace(/\$(\d+)|\$<([^>]+)>/g,(_m,n,name)=>{let value=String(n!==undefined?(Number(n)<count?args[Number(n)]??'':''):groups?.[name]??'');for(const trim of rule.trim_strings||[])if(trim)value=value.split(trim).join('');return value;})});
     }
-    return runMacros(w.substitudeMacros(text),{role:source==='user_input'?'user':source==='ai_output'?'assistant':'system',message_id:options.depth===undefined?undefined:context().messages.length-options.depth-1});
+    return runMacros(w.substitudeMacros(text),{role:source==='user_input'?'user':source==='ai_output'?'assistant':'system',message_id:options.depth===undefined?undefined:context().messages.length-options.depth-1},true);
   };
   w.formatAsDisplayedMessage=(value,{message_id='last'}={})=>{const messages=context().messages||[];const id=message_id==='last'?messages.length-1:message_id==='last_user'?messages.findLastIndex(m=>m.role==='user'):message_id==='last_char'?messages.findLastIndex(m=>m.role==='assistant'):message_id;if(!Number.isInteger(id)||id<0||id>=messages.length)throw new Error('消息楼层不存在');if(!w.marked?.parse)throw new Error('Markdown 渲染器尚未就绪');return w.marked.parse(w.formatAsTavernRegexedString(value,messages[id].role==='user'?'user_input':'ai_output','display',{depth:messages.length-id-1}),{gfm:true,breaks:true});};
   w.getIframeName=()=>w.name||('TH-script--'+(context().chatId||'current')+'--'+currentScript().id);
@@ -3709,7 +4569,7 @@ function installTavernHelperUtilities({window:w,context,post,currentScript}) {
   w.reloadIframe=async()=>{await w.__dshTavernFlushScriptStorage?.();post({type:'dsh-tavern-helper-reload-request'});};
   const id=prompt=>String(prompt?.id||'').replaceAll('_','').toLowerCase();
   w.isPresetSystemPrompt=prompt=>['main','nsfw','jailbreak','enhancedefinitions'].includes(id(prompt));w.isPresetPlaceholderPrompt=prompt=>['worldinfobefore','personadescription','chardescription','charpersonality','scenario','worldinfoafter','dialogueexamples','chathistory'].includes(id(prompt));w.isPresetNormalPrompt=prompt=>!w.isPresetSystemPrompt(prompt)&&!w.isPresetPlaceholderPrompt(prompt);
-  w.addEventListener?.('pagehide',()=>{macros.length=0},{once:true});
+  w.addEventListener?.('pagehide',()=>{macros.length=0;named.clear()},{once:true});
   return {runMacros};
 }
 
@@ -4665,18 +5525,18 @@ function IzumiFloatingPanel(props){
 		    content[kind]=kind==='options'?menu.appendChild(doc.createElement('div')):menu;
 		    if(kind==='options')content[kind].className='options-content';
 		    menu.addEventListener('click',e=>{if(e.target.closest('button,a,[role="menuitem"],.list-group-item')&&!e.target.closest('input,textarea,select'))win.setTimeout(close,0)});
-		    menu.addEventListener('keydown',e=>{const items=[...menu.querySelectorAll('button,a,[role="menuitem"],.list-group-item')].filter(el=>el.getClientRects().length);if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();const i=items.indexOf(doc.activeElement),next=(i+(e.key==='ArrowUp'?-1:1)+items.length)%items.length;items[next]?.focus()}else if(['Enter',' '].includes(e.key)&&e.target.matches('.list-group-item:not(button):not(a)')){e.preventDefault();e.target.click()}});
+		    menu.addEventListener('keydown',e=>{if(['Enter',' '].includes(e.key)&&e.target.matches('.list-group-item:not(button):not(a)')){e.preventDefault();e.target.click()}});
+
 		  }
 		  (doc.body||doc.documentElement).appendChild(root);
 		  function publish(){for(const listener of listeners)listener()}
-		  function close(){active='';for(const menu of Object.values(menus)){menu.hidden=true;menu.style.display='none'}publish()}
-		  function open(kind,anchor){close();const menu=menus[kind];if(!menu)return;active=kind;menu.hidden=false;menu.style.display='block';menu.style.zIndex=String(nextTavernFloatingLayer());const box=anchor?.getBoundingClientRect()||{left:24,top:win.innerHeight-55};menu.style.left=Math.max(8,Math.min(box.left,win.innerWidth-330))+'px';menu.style.bottom=Math.max(8,win.innerHeight-box.top+8)+'px';for(const el of menu.querySelectorAll('.list-group-item:not(button):not(a)')){if(!el.hasAttribute('tabindex'))el.tabIndex=0;if(!el.hasAttribute('role'))el.setAttribute('role','menuitem')}menu.querySelector('button,a,[role=menuitem]')?.focus();publish()}
+		  let release;
+		  function close(){release?.();release=null;active='';for(const menu of Object.values(menus)){menu.hidden=true;menu.style.display='none'}publish()}
+		  function open(kind,anchor){close();const menu=menus[kind];if(!menu)return;active=kind;menu.hidden=false;menu.style.display='block';menu.style.zIndex=String(nextTavernFloatingLayer());for(const el of menu.querySelectorAll('.list-group-item:not(button):not(a)')){if(!el.hasAttribute('tabindex'))el.tabIndex=0;if(!el.hasAttribute('role'))el.setAttribute('role','menuitem')}release=attachTavernMenu(anchor||doc.body,menu,close);publish()}
 		  function configure(nextSession,nextActions){if(sessionId&&sessionId!==nextSession){close();for(const target of Object.values(content))for(const child of [...target.children])if(!child.hasAttribute('data-dsh-menu-builtin'))child.remove()}sessionId=nextSession;actions=nextActions;
 		    const groups={extensions:[['helper','酒馆助手 · 脚本管理'],['database','SP·数据库'],['regex','正则'],['template','提示词模板']],options:[['presets','预设管理'],['personas','玩家身份'],['characters','角色卡'],['worldbooks','世界书'],['extensions','扩展程序']]};
 		    for(const [kind,entries] of Object.entries(groups))for(const [id,label] of entries){if(content[kind].querySelector('[data-dsh-menu-builtin="'+id+'"]'))continue;const button=doc.createElement('button');button.type='button';button.setAttribute('role','menuitem');button.setAttribute('data-dsh-menu-builtin',id);button.textContent=label;button.onclick=()=>actions[id]?.();content[kind].appendChild(button)}
 		  }
-		  function outside(e){if(active&&!root.contains(e.target)&&!e.target.closest?.('#extensionsMenuButton,#options_button'))close()}
-		  doc.addEventListener('pointerdown',outside,true);doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&active){close();e.stopPropagation()}},true);win.addEventListener('resize',close);
 		  function registerScript(id,label,onOpen){const button=doc.createElement('button');button.type='button';button.setAttribute('role','menuitem');button.dataset.dshScriptMenu=id;button.textContent=label;button.onclick=onOpen;content.extensions.appendChild(button);return()=>button.remove()}
 		  const api={configure,open,close,registerScript,toggle(kind,anchor){if(active===kind)close();else open(kind,anchor)},hasScriptEntries(){return [...content.extensions.children].some(el=>!el.hasAttribute('data-dsh-menu-builtin'))},getSnapshot:()=>active,subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn)}};
 		  win.__dshTavernLegacyMenus=api;return api;
@@ -5473,10 +6333,27 @@ function IzumiFloatingPanel(props){
 		    }
 		    return cached;
 		}
+		// Only the private SP host passes rows from its pinned JSON history. Add ST
+		// fields on a new object. The frame document and update receiver keep their
+		// JSON copy boundary (including independent variables and swipes_data).
+		const ownedDecorations = new WeakMap();
+		function decorateOwnedHistory(messages, context, decorate) {
+		    const {playerName, characterName} = context;
+		    return messages.map(row => {
+		        const cached = ownedDecorations.get(row);
+		        if (cached && cached.playerName === playerName && cached.characterName === characterName) return cached.message;
+		        const message = {...row};
+		        decorate(message);
+		        Object.freeze(message);
+		        immutableContextMessageNodes.add(message);
+		        ownedDecorations.set(row, {playerName, characterName, message});
+		        return message;
+		    });
+		}
 		function createTavernScriptContextSender() {
 		    let sequence = 0, fields = new Map(), messages = [], identity = "";
 		    function encode(context, force) {
-		        const nextIdentity = JSON.stringify([context.chatId, context.lifecycleRevision]);
+		        const nextIdentity = JSON.stringify([context.chatId, context.branchId, context.lifecycleRevision]);
 		        const values = new Map(), nextMessages = (context.messages || []).map(serializeContextMessage);
 		        for (const key of Object.keys(context)) if (key !== "messages" && !["__proto__", "constructor", "prototype"].includes(key)) values.set(key, JSON.stringify(context[key]));
 		        const snapshot = force || sequence === 0 || nextIdentity !== identity;
@@ -5750,6 +6627,7 @@ function IzumiFloatingPanel(props){
             return {
                 subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
                 snapshot() { return snapshot; },
+                registered(key) { return entries.has(key); },
                 configure(sessionId,initial,batch) {
                     const previous=preferences.get(sessionId);
                     if(previous?.initial===initial&&previous?.batch===batch)return;
@@ -5813,11 +6691,21 @@ function IzumiFloatingPanel(props){
             const pinned = panels.some(panel => panel.pinned && panel.sessionId === props.sessionId && panel.turn === turn);
             React.useLayoutEffect(()=>{if(managed)tavernHistoryViewport.configure(props.sessionId,initial,batch)},[key,managed,initial,batch]);
             React.useLayoutEffect(() => managed ? tavernHistoryViewport.register(props.sessionId, turn, () => {},props.node.kind) : undefined, [key, managed,props.node.kind]);
+            // The first published story snapshot may map a live host step to a different
+            // turn. Keep the already mounted body until the new key's layout registration
+            // has refreshed the window. Hidden rows and other host steps never inherit it.
+            const previous = React.useRef(null);
+            const remapping = managed && props.node.kind === 'assistant-step' && previous.current?.selected &&
+                previous.current.key !== key && !tavernHistoryViewport.registered(key) && previous.current.sessionId === props.sessionId &&
+                previous.current.nodeKey === props.node.key && previous.current.rawTurn === rawTurn;
+            React.useLayoutEffect(() => {
+                previous.current = { key, sessionId: props.sessionId, nodeKey: props.node.key, rawTurn, selected: managed && selected };
+            }, [key, managed, selected, rawTurn, props.node.key]);
             // Wait for the shared view once; mounting every body before it resolves defeats the window.
             if (!state.view && state.phase === "connecting") return null;
             if (native.hidden) return null;
             if (!managed) return React.createElement(props.bodyComponent, props);
-            const active = selected || pinned;
+            const active = selected || pinned || remapping;
             const controls = props.node.kind !== "user" && tavernHistoryViewport.first(props.sessionId, turn);
             function more() {
                 const node = ref.current, top = node?.getBoundingClientRect().top;
@@ -5914,7 +6802,7 @@ function IzumiFloatingPanel(props){
 		        }
 		        if (!retained) return { sessionId: typeof target === 'string' ? target : target.childSessionId,
 		            binding: sessions.binding(typeof target === 'string' ? target : target.childSessionId), release() {} };
-		        const native = sessions.retain(target, { source: 'controllerOperation', signal });
+		        const native = sessions.retain(target, { source: 'controllerOperation', facets: { conversation: true }, signal });
 		        let released = false;
 		        const lease = { sessionId: native.sessionId,
 		            get binding() { return native.binding; },
@@ -7268,12 +8156,13 @@ function IzumiFloatingPanel(props){
 		function TavernDisplayedMessage(props) {
 		  const native = React.useRef(null), layer = React.useRef(null);
 		  React.useLayoutEffect(function () {
+		    if (!props.identity) return;
 		    const target = tavernDisplayedMessages.register(native.current,layer.current,props.identity);
 		    return () => target?.dispose();
-		  }, [props.identity.key]);
+		  }, [props.identity?.key]);
 		  return React.createElement('div',{className:'dsh-tavern-displayed-message'},
-		    React.createElement('div',{ref:native,'data-dsh-native-message-text':true},props.children),
-		    React.createElement('div',{ref:layer,hidden:true,className:'mes_text','data-mesid':props.identity.messageId,
+		    React.createElement('div',{ref:native,'data-dsh-native-message-text':props.identity ? true : undefined},props.children),
+		    props.identity && React.createElement('div',{ref:layer,hidden:true,className:'mes_text','data-mesid':props.identity.messageId,
 		      'data-dsh-session-id':props.identity.sessionId,'data-dsh-display-body-id':props.identity.bodyId,
 		      'data-dsh-display-swipe-id':props.identity.swipeId}));
 		}
@@ -8036,7 +8925,11 @@ function IzumiFloatingPanel(props){
 		  if(doc.getElementById('send_textarea'))return;
 		  const controls=doc.createElement('div'),area=doc.createElement('textarea'),button=doc.createElement('button');
 		  controls.hidden=true;controls.dataset.dshScriptComposer='true';area.id='send_textarea';button.id='send_but';button.type='button';
-		  controls.append(area,button);doc.body.append(controls);
+		  controls.id='send_form';
+		  const right=doc.createElement('div'),stop=doc.createElement('button');
+		  right.id='rightSendForm';stop.id='mes_stop';stop.type='button';stop.textContent='停止';
+		  stop.addEventListener('click',()=>win.__dshStopTavernComposer().catch(report));
+		  right.append(button,stop);controls.append(area,right);doc.body.append(controls);
 		  let latest={draft:'',revision:-1,composerEpoch:0},optimistic='',pending=0,tail=Promise.resolve(),sending=false,disposed=false,writeError=null,previewIntent=false,attached=options.owned!==true;
 		  let resolveReady;
 		  const ready=options.owned===true?new Promise(resolve=>{resolveReady=resolve}):Promise.resolve();
@@ -8694,6 +9587,9 @@ function projectTavernScriptContext(value, scriptIds, policy = {}, copy = true) 
   function own(values) { return Object.fromEntries(Object.entries(values || {}).filter(([key]) => ids.has(key))); }
   if (!grants.has('shared-settings')) {
     context.globalVariables = {};
+    // Pass only the host's effective task switch, outside writable settings.
+    const whitebox = value?.extensionSettings?.LittleWhiteBox;
+    if (whitebox?.enabled === false || whitebox?.tasks?.enabled === false) context.whiteboxTasksDisabled = true;
     const readable = new Set([...ids,'regex','tavern_helper','EjsTemplate','SPreset',...(policy.namespaces || []),...(ids.has('__dsh_official_mvu__')?['mvu_settings']:[])]);
     context.extensionSettings = Object.fromEntries(Object.entries(context.extensionSettings || {}).filter(([key])=>readable.has(key)));
     const storage = own(value?.extensionSettings?.__userscripts);
@@ -8940,6 +9836,154 @@ function TavernPickerDialog(props) {
             if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) props.onClose();
         }
     }, props.children);
+}
+// The reader only asks for the selected page. Closing never changes chat history.
+function TavernAttachmentReader({ sessionId, opener }) {
+    const h = React.createElement;
+    const [open, show] = React.useState(false);
+    const [files, list] = React.useState(null);
+    const [id, select] = React.useState("");
+    const [query, type] = React.useState("");
+    const [pages, setPages] = React.useState([]);
+    const [busy, waiting] = React.useState(false);
+    const [error, fail] = React.useState("");
+    const request = React.useRef();
+    React.useEffect(() => () => request.current?.abort(), []);
+    const row = pages.at(-1);
+    function cancel() {
+        request.current?.abort();
+        waiting(false);
+    }
+    async function load(action, offset = 0, previous = [], keyword = query.trim()) {
+        cancel();
+        const control = request.current = new AbortController();
+        waiting(true);
+        fail("");
+        try {
+            const response = await rpc("readPlayAttachment", {
+                action, attachmentId: action === "list" ? undefined : id, offset, query: keyword, limit: 4096
+            }, sessionId, { signal: control.signal });
+            if (control.signal.aborted) return;
+            const data = response.attachment;
+            if (action === "list") {
+                list(data.files);
+                select(data.files[0]?.attachmentId || "");
+            } else setPages([...previous,{ action, offset, keyword }].map((entry,index) =>
+                index === previous.length ? { ...entry, data } : { action:entry.action, offset:entry.offset, keyword:entry.keyword }));
+        } catch (cause) {
+            if (!control.signal.aborted) fail(cause.message);
+        } finally {
+            if (!control.signal.aborted) waiting(false);
+        }
+    }
+    const button = (label, onClick, disabled = false) => h("button", { type:"button",disabled,onClick },label);
+    function close() {
+        cancel();
+        show(false);
+        list(null);
+        setPages([]);
+        type("");
+    }
+    function previousPage() {
+        const step = pages.at(-2);
+        load(step.action,step.offset,pages.slice(0,-2),step.keyword);
+    }
+    return h(React.Fragment, null,
+        h("button", { type:"button", role:"menuitem", onClick: () => { show(true); load("list"); } }, "查找本局附件"),
+        open && ReactDom.createPortal(h(TavernPickerDialog, { label:"本局附件",onClose:close,opener:opener?.current?.firstElementChild },
+            h("section", { className:"dsh-tavern-attachment-reader" },
+                h("header",null,h("strong",null,"本局附件"),button("关闭",close)),
+                error && h("div",{role:"alert"},error, !files && button("重试",()=>load("list"),busy)),
+                busy && h("div",{role:"status"},"正在读取附件…"),
+                files?.length === 0 && h("p",null,"本局还没有可读取的文件。发送文本附件后，可在这里查找原文。"),
+                !!files?.length && h("form",{onSubmit:event=>{
+                    event.preventDefault();
+                    if (!busy) load(query.trim() ? "search" : "read");
+                }},
+                    h("select",{"aria-label":"本局文件",value:id,onChange:event=>{
+                        cancel(); select(event.target.value);setPages([]);fail("");
+                    }},files.map((file,i)=>h("option",{key:file.attachmentId,value:file.attachmentId},
+                        (i+1)+" · "+file.name+(Number.isFinite(file.bytes) ? "（"+file.bytes+" 字节）" : "")))),
+                    h("input",{type:"search","aria-label":"查找附件关键词",placeholder:"输入关键词或直接阅读",value:query,onChange:event=>type(event.target.value)}),
+                    h("button",{type:"submit",disabled:busy},query.trim()?"查找":"阅读")),
+                row && h("div",{className:"dsh-tavern-attachment-page",key:row.action+row.offset},
+                    row.action === "read" ? h("pre",null,row.data.content || "文件内容为空") :
+                    row.data.matches.length ? row.data.matches.map(hit=>h("article",{key:hit.offset},
+                        button("第 "+hit.line+" 行 · 读原文",()=>load("read",Math.max(0,hit.offset-100),pages),busy),
+                        h("p",null,hit.snippet))) : h("p",null,"没有找到“"+row.keyword+"”。")),
+                row && h("footer",null,
+                    button("上一页",previousPage,busy||pages.length<2),
+                    h("span",null,"共 "+row.data.totalChars+" 字符"),
+                    button("下一页",()=>load(row.action,row.data.nextOffset,pages,row.keyword),busy||row.data.nextOffset==null))
+            )), document.body));
+}
+function TavernMessageVisibility({ sessionId, opener }) {
+    const h = React.createElement;
+    const [open, show] = React.useState(false);
+    const [page, display] = React.useState(null);
+    const [bounds, navigate] = React.useState([]);
+    const [busy, wait] = React.useState(false);
+    const [error, fail] = React.useState("");
+    const [notice, announce] = React.useState("");
+    const active = React.useRef(false);
+    async function load(next, row) {
+        if (active.current) return;
+        active.current = true;
+        wait(true);
+        fail("");
+        announce("");
+        try {
+            const result = await rpc(row ? "setMessageHidden" : "listMessageVisibility", {
+                chatId: page?.chatId,
+                before: next.at(-1),
+                ...(row ? { index: row.index, role: row.role, hidden: !row.hidden, revision: page.revision } : {})
+            }, sessionId);
+            display(result.visibility);
+            navigate(next);
+            if (row) {
+                announce("第 #" + row.index + " 层已" + (row.hidden ? "恢复发送" : "隐藏"));
+                liveTavernView.invalidate(sessionId);
+                tavernCoordination.invalidate(sessionId);
+            }
+        } catch (cause) {
+            fail(cause.message || "操作未确认，请刷新核对楼层状态。");
+        } finally {
+            active.current = false;
+            wait(false);
+        }
+    }
+    function close() {
+        if (active.current) return;
+        show(false);
+        display(null);
+        navigate([]);
+    }
+    const button = (label, action, disabled) => h("button", { type: "button", disabled: busy || disabled, onClick: action }, label);
+    return h(React.Fragment, null,
+        h("button", { type: "button", role: "menuitem", onClick: () => { show(true); load([]); } }, "隐藏或恢复楼层"),
+        open && ReactDom.createPortal(h(TavernPickerDialog, {
+            label: "楼层上下文", onClose: close, busy, opener: opener.current?.firstElementChild
+        }, h("section", { className: "dsh-tavern-attachment-reader" },
+            h("header", null, h("strong", null, "楼层上下文"), button("关闭", close)),
+            h("div", null, "隐藏后，模型不再收到该层对话。原文仍可查看，已结算的变量与记忆保留，授权脚本仍可读取。"),
+            error && h("div", { role: "alert" }, error),
+            h("div", { role: "status" }, busy ? "正在更新…" : notice),
+            page && !page.rows.length && h("div", null, "本局暂无可操作的楼层。"),
+            page && h("div", { className: "dsh-tavern-visibility-list", key: bounds.length },
+                page.rows.map(row => {
+                    const title = "#" + row.index + " · " + (row.role === "user" ? "玩家" : "正文");
+                    const action = row.hidden ? "恢复发送" : "隐藏";
+                    return h("article", { key: row.index, "data-hidden": row.hidden },
+                        h("div", null, h("b", null, title, row.hidden ? " · 已隐藏" : ""),
+                            h("p", null, row.preview || "（无文字内容）")),
+                        h("button", { type: "button", "aria-label": action + " " + title,
+                            disabled: !!error, "aria-disabled": busy, onClick: () => load(bounds, row) }, action));
+                })),
+            h("footer", null,
+                button("较新楼层", () => load(bounds.slice(0, -1)), !bounds.length),
+                button("刷新", () => load([])),
+                button("较早楼层", () => load([...bounds, page.next]), page?.next == null))
+        )), document.body));
 }
         async function confirmTavernAction(args, services) {
           const call = services.rpc, confirm = services.confirm;
@@ -9671,42 +10715,43 @@ function tavernFrameAssetBootstrap(access) {
 		function createTavernHelperEventBus(options) {
 			const { currentScript, withScript, reportSubscriptions, post } = options;
 			const listeners = Object.create(null);
-            // Event names follow Tavern Helper 4.9.5; uppercase aliases remain accepted by the native host.
-            const types = Object.freeze({"APP_READY":"app_ready","EXTRAS_CONNECTED":"extras_connected","MESSAGE_SWIPED":"message_swiped","MESSAGE_SENT":"message_sent","MESSAGE_RECEIVED":"message_received","MESSAGE_EDITED":"message_edited","MESSAGE_DELETED":"message_deleted","MESSAGE_UPDATED":"message_updated","MESSAGE_FILE_EMBEDDED":"message_file_embedded","MESSAGE_REASONING_EDITED":"message_reasoning_edited","MESSAGE_REASONING_DELETED":"message_reasoning_deleted","MESSAGE_SWIPE_DELETED":"message_swipe_deleted","MORE_MESSAGES_LOADED":"more_messages_loaded","IMPERSONATE_READY":"impersonate_ready","CHAT_CHANGED":"chat_id_changed","GENERATION_AFTER_COMMANDS":"GENERATION_AFTER_COMMANDS","GENERATION_STARTED":"generation_started","GENERATION_STOPPED":"generation_stopped","GENERATION_ENDED":"generation_ended","SD_PROMPT_PROCESSING":"sd_prompt_processing","EXTENSIONS_FIRST_LOAD":"extensions_first_load","EXTENSION_SETTINGS_LOADED":"extension_settings_loaded","SETTINGS_LOADED":"settings_loaded","SETTINGS_UPDATED":"settings_updated","MOVABLE_PANELS_RESET":"movable_panels_reset","SETTINGS_LOADED_BEFORE":"settings_loaded_before","SETTINGS_LOADED_AFTER":"settings_loaded_after","CHATCOMPLETION_SOURCE_CHANGED":"chatcompletion_source_changed","CHATCOMPLETION_MODEL_CHANGED":"chatcompletion_model_changed","OAI_PRESET_CHANGED_BEFORE":"oai_preset_changed_before","OAI_PRESET_CHANGED_AFTER":"oai_preset_changed_after","OAI_PRESET_EXPORT_READY":"oai_preset_export_ready","OAI_PRESET_IMPORT_READY":"oai_preset_import_ready","WORLDINFO_SETTINGS_UPDATED":"worldinfo_settings_updated","WORLDINFO_UPDATED":"worldinfo_updated","CHARACTER_EDITOR_OPENED":"character_editor_opened","CHARACTER_EDITED":"character_edited","CHARACTER_PAGE_LOADED":"character_page_loaded","USER_MESSAGE_RENDERED":"user_message_rendered","CHARACTER_MESSAGE_RENDERED":"character_message_rendered","FORCE_SET_BACKGROUND":"force_set_background","CHAT_DELETED":"chat_deleted","CHAT_CREATED":"chat_created","GENERATE_BEFORE_COMBINE_PROMPTS":"generate_before_combine_prompts","GENERATE_AFTER_COMBINE_PROMPTS":"generate_after_combine_prompts","GENERATE_AFTER_DATA":"generate_after_data","WORLD_INFO_ACTIVATED":"world_info_activated","TEXT_COMPLETION_SETTINGS_READY":"text_completion_settings_ready","CHAT_COMPLETION_SETTINGS_READY":"chat_completion_settings_ready","CHAT_COMPLETION_PROMPT_READY":"chat_completion_prompt_ready","CHARACTER_FIRST_MESSAGE_SELECTED":"character_first_message_selected","CHARACTER_DELETED":"characterDeleted","CHARACTER_DUPLICATED":"character_duplicated","CHARACTER_RENAMED":"character_renamed","CHARACTER_RENAMED_IN_PAST_CHAT":"character_renamed_in_past_chat","SMOOTH_STREAM_TOKEN_RECEIVED":"stream_token_received","STREAM_TOKEN_RECEIVED":"stream_token_received","STREAM_REASONING_DONE":"stream_reasoning_done","FILE_ATTACHMENT_DELETED":"file_attachment_deleted","WORLDINFO_FORCE_ACTIVATE":"worldinfo_force_activate","OPEN_CHARACTER_LIBRARY":"open_character_library","ONLINE_STATUS_CHANGED":"online_status_changed","IMAGE_SWIPED":"image_swiped","CONNECTION_PROFILE_LOADED":"connection_profile_loaded","CONNECTION_PROFILE_CREATED":"connection_profile_created","CONNECTION_PROFILE_DELETED":"connection_profile_deleted","CONNECTION_PROFILE_UPDATED":"connection_profile_updated","TOOL_CALLS_PERFORMED":"tool_calls_performed","TOOL_CALLS_RENDERED":"tool_calls_rendered","CHARACTER_MANAGEMENT_DROPDOWN":"charManagementDropdown","SECRET_WRITTEN":"secret_written","SECRET_DELETED":"secret_deleted","SECRET_ROTATED":"secret_rotated","SECRET_EDITED":"secret_edited","PRESET_CHANGED":"preset_changed","PRESET_DELETED":"preset_deleted","PRESET_RENAMED":"preset_renamed","PRESET_RENAMED_BEFORE":"preset_renamed_before","MAIN_API_CHANGED":"main_api_changed","WORLDINFO_ENTRIES_LOADED":"worldinfo_entries_loaded","WORLDINFO_SCAN_DONE":"worldinfo_scan_done","MEDIA_ATTACHMENT_DELETED":"media_attachment_deleted"});
-            const aliases = Object.fromEntries(Object.entries(types).map(([key,value]) => [value,key]));
-            function eventName(name) { return aliases[String(name)] || String(name); }
+		            // Event names follow Tavern Helper 4.9.5; uppercase aliases remain accepted by the native host.
+		            const types = Object.freeze({"APP_READY":"app_ready","EXTRAS_CONNECTED":"extras_connected","MESSAGE_SWIPED":"message_swiped","MESSAGE_SENT":"message_sent","MESSAGE_RECEIVED":"message_received","MESSAGE_EDITED":"message_edited","MESSAGE_DELETED":"message_deleted","MESSAGE_UPDATED":"message_updated","MESSAGE_FILE_EMBEDDED":"message_file_embedded","MESSAGE_REASONING_EDITED":"message_reasoning_edited","MESSAGE_REASONING_DELETED":"message_reasoning_deleted","MESSAGE_SWIPE_DELETED":"message_swipe_deleted","MORE_MESSAGES_LOADED":"more_messages_loaded","IMPERSONATE_READY":"impersonate_ready","CHAT_CHANGED":"chat_id_changed","GENERATION_AFTER_COMMANDS":"GENERATION_AFTER_COMMANDS","GENERATION_STARTED":"generation_started","GENERATION_STOPPED":"generation_stopped","GENERATION_ENDED":"generation_ended","SD_PROMPT_PROCESSING":"sd_prompt_processing","EXTENSIONS_FIRST_LOAD":"extensions_first_load","EXTENSION_SETTINGS_LOADED":"extension_settings_loaded","SETTINGS_LOADED":"settings_loaded","SETTINGS_UPDATED":"settings_updated","MOVABLE_PANELS_RESET":"movable_panels_reset","SETTINGS_LOADED_BEFORE":"settings_loaded_before","SETTINGS_LOADED_AFTER":"settings_loaded_after","CHATCOMPLETION_SOURCE_CHANGED":"chatcompletion_source_changed","CHATCOMPLETION_MODEL_CHANGED":"chatcompletion_model_changed","OAI_PRESET_CHANGED_BEFORE":"oai_preset_changed_before","OAI_PRESET_CHANGED_AFTER":"oai_preset_changed_after","OAI_PRESET_EXPORT_READY":"oai_preset_export_ready","OAI_PRESET_IMPORT_READY":"oai_preset_import_ready","WORLDINFO_SETTINGS_UPDATED":"worldinfo_settings_updated","WORLDINFO_UPDATED":"worldinfo_updated","CHARACTER_EDITOR_OPENED":"character_editor_opened","CHARACTER_EDITED":"character_edited","CHARACTER_PAGE_LOADED":"character_page_loaded","USER_MESSAGE_RENDERED":"user_message_rendered","CHARACTER_MESSAGE_RENDERED":"character_message_rendered","FORCE_SET_BACKGROUND":"force_set_background","CHAT_DELETED":"chat_deleted","CHAT_CREATED":"chat_created","GENERATE_BEFORE_COMBINE_PROMPTS":"generate_before_combine_prompts","GENERATE_AFTER_COMBINE_PROMPTS":"generate_after_combine_prompts","GENERATE_AFTER_DATA":"generate_after_data","WORLD_INFO_ACTIVATED":"world_info_activated","TEXT_COMPLETION_SETTINGS_READY":"text_completion_settings_ready","CHAT_COMPLETION_SETTINGS_READY":"chat_completion_settings_ready","CHAT_COMPLETION_PROMPT_READY":"chat_completion_prompt_ready","CHARACTER_FIRST_MESSAGE_SELECTED":"character_first_message_selected","CHARACTER_DELETED":"characterDeleted","CHARACTER_DUPLICATED":"character_duplicated","CHARACTER_RENAMED":"character_renamed","CHARACTER_RENAMED_IN_PAST_CHAT":"character_renamed_in_past_chat","SMOOTH_STREAM_TOKEN_RECEIVED":"stream_token_received","STREAM_TOKEN_RECEIVED":"stream_token_received","STREAM_REASONING_DONE":"stream_reasoning_done","FILE_ATTACHMENT_DELETED":"file_attachment_deleted","WORLDINFO_FORCE_ACTIVATE":"worldinfo_force_activate","OPEN_CHARACTER_LIBRARY":"open_character_library","ONLINE_STATUS_CHANGED":"online_status_changed","IMAGE_SWIPED":"image_swiped","CONNECTION_PROFILE_LOADED":"connection_profile_loaded","CONNECTION_PROFILE_CREATED":"connection_profile_created","CONNECTION_PROFILE_DELETED":"connection_profile_deleted","CONNECTION_PROFILE_UPDATED":"connection_profile_updated","TOOL_CALLS_PERFORMED":"tool_calls_performed","TOOL_CALLS_RENDERED":"tool_calls_rendered","CHARACTER_MANAGEMENT_DROPDOWN":"charManagementDropdown","SECRET_WRITTEN":"secret_written","SECRET_DELETED":"secret_deleted","SECRET_ROTATED":"secret_rotated","SECRET_EDITED":"secret_edited","PRESET_CHANGED":"preset_changed","PRESET_DELETED":"preset_deleted","PRESET_RENAMED":"preset_renamed","PRESET_RENAMED_BEFORE":"preset_renamed_before","MAIN_API_CHANGED":"main_api_changed","WORLDINFO_ENTRIES_LOADED":"worldinfo_entries_loaded","WORLDINFO_SCAN_DONE":"worldinfo_scan_done","MEDIA_ATTACHMENT_DELETED":"media_attachment_deleted"});
+		            const aliases = Object.fromEntries(Object.entries(types).map(([key,value]) => [value,key]));
+		            function eventName(name) { return aliases[String(name)] || String(name); }
 			function removeEventEntry(name, entry) {
 				if (listeners[name]) listeners[name].delete(entry);
 				reportSubscriptions();
 			}
-			function listen(name, handler, position, once) {
+			function listen(name, handler, position, once, acceptHostEvent) {
 				name = eventName(name);
 				if (typeof handler !== "function") throw new TypeError("事件监听器必须是函数");
 				let items = listeners[name] || (listeners[name] = new Set());
 				let entry = Array.from(items).find(function (item) { return item.scriptId === currentScript().id && item.handler === handler; });
-				if (!entry) entry = { scriptId: currentScript().id, handler: handler, once: once === true };
+				if (!entry) entry = { scriptId: currentScript().id, handler: handler, once: once === true, acceptHostEvent };
 				if (position) items.delete(entry);
 				if (position === "first") listeners[name] = new Set([entry].concat(Array.from(items)));
 				else items.add(entry);
 				reportSubscriptions();
 				return { stop: function () { removeEventEntry(name, entry); } };
 			}
-            function normalizeEventPayload(name,args){
-                if(name!=="CHAT_COMPLETION_PROMPT_READY"||!args?.[0]||typeof args[0]!=="object")return;
-                const payload=args[0];if(!Array.isArray(payload.chat)&&Array.isArray(payload.prompt))payload.chat=payload.prompt;
-                if(!Array.isArray(payload.chat))return;
-                // Old DSH scripts used prompt; ST uses chat. Keep the same mutable
-                // array even when either spelling is replaced by a listener.
-                Object.defineProperty(payload,"prompt",{configurable:true,enumerable:true,get(){return this.chat},set(value){this.chat=value}});
-                if(payload.dryRun===undefined)payload.dryRun=args[1]===true;
-            }
+		            function normalizeEventPayload(name,args){
+		                if(name!=="CHAT_COMPLETION_PROMPT_READY"||!args?.[0]||typeof args[0]!=="object")return;
+		                const payload=args[0];if(!Array.isArray(payload.chat)&&Array.isArray(payload.prompt))payload.chat=payload.prompt;
+		                if(!Array.isArray(payload.chat))return;
+		                // Old DSH scripts used prompt; ST uses chat. Keep the same mutable
+		                // array even when either spelling is replaced by a listener.
+		                Object.defineProperty(payload,"prompt",{configurable:true,enumerable:true,get(){return this.chat},set(value){this.chat=value}});
+		                if(typeof args[1]==='boolean'||payload.dryRun===undefined)payload.dryRun=args[1]===true;
+		            }
 			async function invokeEventEntry(name, entry, args, hostEventId) {
 				if (!listeners[name] || !listeners[name].has(entry)) return;
+				if (entry.acceptHostEvent && (!hostEventId || !entry.acceptHostEvent(hostEventId))) return;
 				// Remove before calling so recursive emits cannot invoke a once-listener twice.
 				if (entry.once) removeEventEntry(name, entry);
 				const pending = withScript(entry.scriptId, function () { return entry.handler.apply(null, args); }, hostEventId);
-                return name === "mag_variable_initialized" && options.initializationTiming
-                    ? await options.initializationTiming.wait("variable-initialized", pending, entry.scriptId) : await pending;
+		                return name === "mag_variable_initialized" && options.initializationTiming
+		                    ? await options.initializationTiming.wait("variable-initialized", pending, entry.scriptId) : await pending;
 			}
 			async function emitLocal(name, args) {
 				const items = Array.from(listeners[name] || []);
@@ -9715,7 +10760,7 @@ function tavernFrameAssetBootstrap(access) {
 			async function eventEmit(name) {
 				name = eventName(name);
 				const args = Array.prototype.slice.call(arguments, 1);
-                normalizeEventPayload(name,args);
+		                normalizeEventPayload(name,args);
 				// mvu_zod gates validation details on the official panel's checkbox.
 				// Our executor has no visible panel: capture those errors for the receipt
 				// without changing stored settings, commands, or validation behavior.
@@ -9745,10 +10790,10 @@ function tavernFrameAssetBootstrap(access) {
 			}
 			async function emitHostEvent(eventId, name, args, excludedScriptIds = [], onlyScriptIds = null) {
 				name = eventName(name);
-                normalizeEventPayload(name,args);
+		                normalizeEventPayload(name,args);
 				const items = listeners[name] ? Array.from(listeners[name]) : [];
 				for (const entry of items) {
-                    if(excludedScriptIds.includes(entry.scriptId)||(Array.isArray(onlyScriptIds)&&!onlyScriptIds.includes(entry.scriptId)))continue;
+		                    if(excludedScriptIds.includes(entry.scriptId)||(Array.isArray(onlyScriptIds)&&!onlyScriptIds.includes(entry.scriptId)))continue;
 					post({ type: "dsh-tavern-helper-event-progress", eventId: eventId, scriptId: entry.scriptId, phase: "started" });
 					try { await invokeEventEntry(name, entry, args, eventId); }
 					catch (error) {
@@ -9764,22 +10809,23 @@ function tavernFrameAssetBootstrap(access) {
 				if (listeners[name]) for (const entry of Array.from(listeners[name])) if (entry.handler === handler && entry.scriptId === currentScript().id) listeners[name].delete(entry);
 				reportSubscriptions();
 			}
-            function clear(predicate) {
-                const owner = currentScript().id;
-                for (const [name, items] of Object.entries(listeners)) {
-                    for (const entry of Array.from(items)) if (entry.scriptId === owner && predicate(name,entry)) items.delete(entry);
-                    if (!items.size) delete listeners[name];
-                }
-                reportSubscriptions();
-            }
-            return Object.freeze({
-                types: types,
-                clearEvent: name => clear(event => event === eventName(name)),
-                clearListener: handler => clear((_event,entry) => entry.handler === handler),
-                clearAll: () => clear(() => true),
-                listen: listen, off: off, emit: eventEmit, emitHost: emitHostEvent,
-                hasLocal: name => Boolean(listeners[eventName(name)]?.size),
-                emitLocal: name => emitLocal(eventName(name), []),
+		            function clear(predicate) {
+		                const owner = currentScript().id;
+		                for (const [name, items] of Object.entries(listeners)) {
+		                    for (const entry of Array.from(items)) if (entry.scriptId === owner && predicate(name,entry)) items.delete(entry);
+		                    if (!items.size) delete listeners[name];
+		                }
+		                reportSubscriptions();
+		            }
+		            return Object.freeze({
+		                types: types,
+		                clearEvent: name => clear(event => event === eventName(name)),
+		                clearListener: handler => clear((_event,entry) => entry.handler === handler),
+		                clearAll: () => clear(() => true),
+		                listenHost: (name, handler, accept) => listen(name, handler, null, false, accept),
+		                listen: listen, off: off, emit: eventEmit, emitHost: emitHostEvent,
+		                hasLocal: name => Boolean(listeners[eventName(name)]?.size),
+		                emitLocal: name => emitLocal(eventName(name), []),
 				names: function () { return Object.keys(listeners).filter(function (name) { return listeners[name] && listeners[name].size > 0; }); },
 				subscriptionsFor: function (scriptId) { return Object.keys(listeners).filter(function (name) { return listeners[name] && Array.from(listeners[name]).some(function (entry) { return entry.scriptId === scriptId; }); }); }
 			});
@@ -9874,7 +10920,7 @@ function tavernFrameAssetBootstrap(access) {
                 return receipt;
             }
 			function reportSave(){try{options.onSaveState?.({pending:pendingSaves,failed:failedSave?1:0});}catch(_) {}}
-			function keyOf(value) { return String(value.chatId || "") + ":" + Number(value.lifecycleRevision || 0); }
+			function keyOf(value) { return JSON.stringify([value.chatId || "", value.branchId || "", Number(value.lifecycleRevision || 0)]); }
 			function set(target, key, value) {
 				Object.defineProperty(target, key, { value: copy(value), writable: true, configurable: true, enumerable: true });
 			}
@@ -9912,7 +10958,8 @@ function tavernFrameAssetBootstrap(access) {
 			}
 			const opaque = new Set(['id','is_hidden','extra','swipes_info']);
 			function pluginData(value, base = {}) {
-				const result = Object.fromEntries(Object.entries(copy(base)).filter(([key])=>opaque.has(key)));
+				const result = {};
+                for (const key of opaque) if (own(base, key)) set(result, key, base[key]);
 				for (const key of Object.keys(value)) if (!reserved.has(key) && key !== copyMarker) set(result, key, value[key]);
 				return result;
 			}
@@ -9920,6 +10967,7 @@ function tavernFrameAssetBootstrap(access) {
 				for (const key of new Set(Object.keys(base).concat(Object.keys(remote)))) {
 					if (fields && !fields(key)) continue;
 					if (own(target, key) !== own(base, key) || !same(target[key], base[key])) continue;
+                    if (own(base, key) === own(remote, key) && same(base[key], remote[key])) continue;
 					if (!own(remote, key)) delete target[key];
 					else if (target[key] && remote[key] && typeof target[key] === "object" && typeof remote[key] === "object" && Array.isArray(target[key]) === Array.isArray(remote[key])) {
 						const next=reconcile(target[key], remote[key]);if(next!==target[key])putView(target,key,next);
@@ -9927,13 +10975,58 @@ function tavernFrameAssetBootstrap(access) {
 				}
 			}
 			function coreOf(message) {
-				const core = copy(message); delete core.pluginData;
+				const {pluginData: ignored, ...core} = message;
 				core.mes = String(message.message || ""); core.is_user = message.role === "user"; core.is_system = message.role === "system";
-				core.variables = copy(message.swipes_data || []);
+				core.variables = message.swipes_data || [];
 				return core;
 			}
 			function identity(core) { return [core.message_id, core.role, core.message, core.swipe_id, core.swipes]; }
-			function layoutMatches() { return chat.length === rows.length && rows.every((row, index) => chat[index] === row.view); }
+            // The full Helper snapshot is already in this frame. Keep an isolated
+            // baseline for each cold floor, but only build the writable ST copies
+            // for the recent window and batches the extension actually visits.
+            const batchSize = 16;
+            function materialize(row) {
+                if (!row.source) return;
+                row.core = coreOf(row.source);
+                row.base = row.source.pluginData || {};
+                row.view = copy(row.base);
+                for (const key of Object.keys(row.core)) set(row.view, key, row.core[key]);
+                renewCopy(row);
+                delete row.source;
+            }
+            function pluginDataMatches(view, base) {
+                for (const key of Object.keys(base)) {
+                    if (opaque.has(key)) continue;
+                    if (reserved.has(key) || key === copyMarker || !own(view, key) || !same(view[key], base[key])) return false;
+                }
+                return Object.keys(view).every(key => reserved.has(key) || key === copyMarker || own(base, key));
+            }
+            function installHistory(target, history) {
+                target.length = 0;
+                for (let index = 0; index < history.length; index++) {
+                    const row = history[index];
+                    if (!row.source) { target.push(row.view); continue; }
+                    const read = () => {
+                        const start = index - index % batchSize;
+                        for (let i = start; i < Math.min(start + batchSize, history.length); i++) {
+                            const item = history[i];
+                            if (!item.source) continue;
+                            materialize(item);
+                            const descriptor = Object.getOwnPropertyDescriptor(target, i);
+                            if (descriptor?.configurable && descriptor.get === item.read) putView(target, i, item.view);
+                            delete item.read;
+                        }
+                        return row.view;
+                    };
+                    row.read = read;
+                    Object.defineProperty(target, index, {enumerable:true, configurable:true, get:read,
+                        set(value) { read(); putView(target, index, value); }});
+                }
+            }
+			function layoutMatches() {
+                return chat.length === rows.length && rows.every((row, index) =>
+                    row.source ? Object.getOwnPropertyDescriptor(chat, index)?.get === row.read : chat[index] === row.view);
+            }
 			// An ST extension may swap every message object for an edited copy of the same
 			// message: the original SP's boundary commit does `chat.length = 0;
 			// chat.push(...copies)` and restores JSON clones when its save fails. A copy
@@ -9949,6 +11042,7 @@ function tavernFrameAssetBootstrap(access) {
 				const baselineOf = (row, key) => opaque.has(key) && !own(row.core, key) ? row.base : row.core;
 				for (let index = 0; index < rows.length; index++) {
 					const row = rows[index], next = chat[index];
+                    materialize(row);
 					if (!next || typeof next !== "object" || Array.isArray(next)) return false;
 					for (const key of reserved) { const baseline = baselineOf(row, key); if (!same(own(next, key) ? next[key] : undefined, own(baseline, key) ? baseline[key] : undefined)) return false; }
                     if (!own(next, copyMarker) || next[copyMarker] !== row.generation) { copyConflict = true; return false; }
@@ -9961,7 +11055,7 @@ function tavernFrameAssetBootstrap(access) {
 				}
 				return true;
 			}
-			function dirty() { return !layoutMatches() || !same(metadata, metadataBase) || rows.some(row => !same(pluginData(row.view, row.base), row.base)); }
+			function dirty() { return !layoutMatches() || !same(metadata, metadataBase) || rows.some(row => !row.source && !pluginDataMatches(row.view, row.base)); }
 			function sync(value, acknowledged) {
 				if (!value) return;
 				if (saving && !acknowledged) {
@@ -9978,29 +11072,40 @@ function tavernFrameAssetBootstrap(access) {
 				}
 				chatId = String(value.chatId || ""); lifecycleRevision = Number(value.lifecycleRevision || 0);
 				// Do not conceal an unsupported local splice/reorder or marker edit with a host refresh.
-                if (layoutMatches() && rows.some(row => !own(row.view, copyMarker) || row.view[copyMarker] !== row.generation)) return;
-				if (!layoutMatches() && !adoptReplacedViews()) return;
-				const nextRows = (value.messages || []).map(function (message, index) {
-					const core = coreOf(message), remote = copy(message.pluginData || {});
+                const matches = layoutMatches();
+                if (matches && rows.some(row => !row.source && (!own(row.view, copyMarker) || row.view[copyMarker] !== row.generation))) return;
+				if (!matches && !adoptReplacedViews()) return;
+				const nextRows = (value.messages || []).map(function (message, index, messages) {
 					let row = rows[index];
-					if (!row || !same(identity(row.core), identity(core)) && acknowledged?.worldSimulationProjection?.message_id!==core.message_id) {
-						const view = copy(remote); for (const key of Object.keys(core)) set(view, key, core[key]);
-                        const created = { view: view, core: core, base: remote, revision: revision };
-                        renewCopy(created); return created;
+					if (!row || row.source || !same(identity(row.core), identity(message)) && acknowledged?.worldSimulationProjection?.message_id!==message.message_id) {
+                        const source = row?.source && same(row.source, message) ? row.source : copy(message);
+                        const created = {source, revision};
+                        // Legacy collisions still need the original save/dirty checks.
+                        if (index >= messages.length - batchSize || Object.keys(source.pluginData || {}).some(key => reserved.has(key) && !opaque.has(key))) materialize(created);
+                        return created;
 					}
+                    const nextCore = coreOf(message), nextBase = message.pluginData || {};
+                    const ack = acknowledged && acknowledged.messages.find(item => item.message_id === message.message_id);
+                    // An unrelated revision must advance a clean row's CAS proof
+                    // without rebuilding it or adopting the user's pending edits.
+                    if (!ack && same(row.core, nextCore) && same(row.base, nextBase)
+                        && [...opaque].every(key => own(nextCore, key) || (own(row.view, key) === own(nextBase, key) && same(row.view[key], nextBase[key])))) {
+                        if (pluginDataMatches(row.view, row.base)) row.revision = revision;
+                        return row;
+                    }
+                    const core = copy(nextCore), remote = copy(nextBase);
                     const previousData = pluginData(row.view, row.base), previousCore = row.core, previousBase = row.base;
-					const ack = acknowledged && acknowledged.messages.find(item => item.message_id === core.message_id);
 					mergeView(row.view, ack ? ack.data : row.base, remote, key => !reserved.has(key));
 					mergeView(row.view, row.core, core, key => reserved.has(key));
 					for (const key of opaque) if (!own(core, key)) { if (own(remote, key)) set(row.view, key, remote[key]); else delete row.view[key]; }
 					row.core = core;
-					if (ack || same(pluginData(row.view, remote), remote)) { row.base = remote; row.revision = revision; }
+					if (ack || pluginDataMatches(row.view, remote)) { row.base = remote; row.revision = revision; }
                     // An unrelated storage revision is safe if the message baseline
                     // and view are unchanged. Effective refreshes and save acks are not.
                     if (!same(previousBase, row.base) || !same(previousCore, core) || !same(previousData, pluginData(row.view, row.base))) renewCopy(row);
 					return row;
 				});
-				rows = nextRows; chat.splice(0, chat.length, ...rows.map(row => row.view));
+				rows = nextRows; installHistory(chat, rows);
 				const remoteMetadata = copy(value.chatMetadata || {}), ackMetadata = acknowledged && acknowledged.metadata;
 				mergeView(metadata, ackMetadata ? ackMetadata.data : metadataBase, remoteMetadata);
 				if (ackMetadata || same(metadata, remoteMetadata)) { metadataBase = remoteMetadata; metadataRevision = revision; }
@@ -10015,6 +11120,7 @@ function tavernFrameAssetBootstrap(access) {
 				const messages = [];
                 let worldSimulationProjection;
 				for (const row of rows) {
+                    if (row.source) continue; // unchanged descriptor and never exposed
                     const changedBody=!same(row.view.mes,row.core.mes)||!same(row.view.message,row.core.message)||!same(row.view.swipes,row.core.swipes);
                     if(changedBody){
                         const desired=row.view.mes!==row.core.mes?row.view.mes:row.view.message,swipe=row.core.swipe_id||0,expected=copy(row.core.swipes);expected[swipe]=desired;
@@ -10031,7 +11137,7 @@ function tavernFrameAssetBootstrap(access) {
 					if (!same(data, row.base)) messages.push({ message_id: row.core.message_id, stateRevision: row.revision, data: data });
 				}
 				const result = { chatId: chatId, lifecycleRevision: lifecycleRevision, messages: messages };
-                if(worldSimulationProjection){if(!rows.some(row=>row.view._qrf_world_simulation?.task?.status==="completed"))throw Error("saveChat 只支持原推演联合提交的正文投影");result.worldSimulationProjection=worldSimulationProjection;}
+                if(worldSimulationProjection){if(!rows.some(row=>(row.view || row.source.pluginData)?._qrf_world_simulation?.task?.status==="completed"))throw Error("saveChat 只支持原推演联合提交的正文投影");result.worldSimulationProjection=worldSimulationProjection;}
 				if (!same(metadata, metadataBase)) result.metadata = { stateRevision: metadataRevision, data: copy(metadata) };
 				return result;
 			}
@@ -10073,18 +11179,38 @@ function tavernFrameAssetBootstrap(access) {
 					if(local!==JSON.stringify({chat:chat,metadata:metadata}))throw new Error("重新读取期间本地编辑发生变化，未丢弃编辑");
 					if(dirty()&&options.discardLocalEdits!==true){const error=new Error("当前有未保存的插件编辑；检查 remoteContext 后可用 reloadCurrentChat({discardLocalEdits:true}) 明确重新读取");error.remoteContext=copy(fresh);throw error;}
                     checkSource(fresh);
-					const previous=new Map(rows.map(row=>[row.core.message_id,row]));
-					rows=(fresh.messages||[]).map(function(message){const core=coreOf(message),base=copy(message.pluginData||{}),old=previous.get(core.message_id),view=old&&same(identity(old.core),identity(core))?old.view:{};reconcile(view,Object.assign({},base,core));const row={core:core,view:view,base:base,revision:Number(fresh.stateRevision||0)};renewCopy(row);return row;});
+                    // Truncating ST.chat can remove unread getters. Only exposed
+                    // rows have live references to preserve across a reload.
+                    const previous = new Map();
+                    for (const row of rows) if (!row.source) previous.set(row.core.message_id, row);
+					rows=(fresh.messages||[]).map(function(message){const core=copy(coreOf(message)),base=copy(message.pluginData||{}),old=previous.get(core.message_id),view=old&&same(identity(old.core),identity(core))?old.view:{};reconcile(view,Object.assign({},base,core));const row={core:core,view:view,base:base,revision:Number(fresh.stateRevision||0)};renewCopy(row);return row;});
 					chat.splice(0,chat.length,...rows.map(row=>row.view));reconcile(metadata,fresh.chatMetadata||{});metadataBase=copy(fresh.chatMetadata||{});metadataRevision=lastRevision=Number(fresh.stateRevision||0);
-					failedSave=false;reportSave();return copy(fresh);
+					copyConflict=false;failedSave=false;reportSave();return copy(fresh);
 				});tail=task;task.catch(function(error){console.error(error);});return task;
 			}
 			sync(options.context());
 			function isPersisted(){try{
                 if(!binding||binding!==keyOf(options.context())||saving||deferred||pendingSaves||historyUpdates.size||failedSave||copyConflict||markerCollision||dirty())return false;
-                return rows.every(row=>own(row.view,copyMarker)&&row.view[copyMarker]===row.generation&&[...reserved].every(key=>{const base=opaque.has(key)&&!own(row.core,key)?row.base:row.core;return own(row.view,key)===own(base,key)&&same(row.view[key],base[key]);}));
+                return rows.every(row=>row.source || own(row.view,copyMarker)&&row.view[copyMarker]===row.generation&&[...reserved].every(key=>{const base=opaque.has(key)&&!own(row.core,key)?row.base:row.core;return own(row.view,key)===own(base,key)&&same(row.view[key],base[key]);}));
             }catch(_){return false;}}
-            return { historyUpdate:historyUpdate,isPersisted:isPersisted,sync: sync, save: () => save(), retry: retryRequest => save(retryRequest), reload: reload, flush:()=>tail, failed:()=>failedSave, updateMetadata: updateMetadata, chat: () => chat, metadata: () => metadata };
+            // The official updater scans ST.chat backwards. Keep the chosen snapshot
+            // stable during an async event without changing the shared plugin rows.
+            function chatView() {
+                const selected = options.mvuMessage?.();
+                if (!Number.isSafeInteger(selected?.baselineId)) return chat;
+                const view = chat.slice();
+                for (let id = selected.id - 1; id >= 0 && id > (selected.baselineId === selected.id ? -1 : selected.baselineId); id--) {
+                    if (view[id]) view[id] = { ...view[id], variables: [] };
+                }
+                const row = view[selected.baselineId];
+                if (row) {
+                    const variables = (row.variables || []).slice();
+                    variables[selected.baselineSwipe] = copy(selected.baseline);
+                    view[selected.baselineId] = { ...row, swipe_id: selected.baselineSwipe, variables };
+                }
+                return view;
+            }
+            return { historyUpdate:historyUpdate,isPersisted:isPersisted,sync: sync, save: () => save(), retry: retryRequest => save(retryRequest), reload: reload, flush:()=>tail, failed:()=>failedSave, updateMetadata: updateMetadata, chat: chatView, metadata: () => metadata };
 		}
 
 		function installTavernCompatibilityDiagnostics(options) {
@@ -10092,6 +11218,8 @@ function tavernFrameAssetBootstrap(access) {
 			for (const entry of options.catalog || []) {
 				const target = options.surfaces[entry.surface];
 				if (!target || !["noop", "reject", "missing"].includes(entry.policy)) continue;
+				// An older catalog can still contain entries that this host implements.
+				if (Object.hasOwn(target,entry.name)) continue;
 				function record(args) {
 					const scriptId = options.currentScript().id;
 					const key = scriptId + "\n" + entry.id;
@@ -10102,10 +11230,6 @@ function tavernFrameAssetBootstrap(access) {
 					options.post({ type: "dsh-tavern-helper-compatibility", scriptId: scriptId, capabilityId: entry.id, count: count, argumentTypes: argumentTypes });
 				}
 				if (entry.policy === "missing") {
-					// A stale host catalog must never replace an installed capability.
-					// Inspect descriptors without invoking plugin getters during installation.
-					const installed = Object.getOwnPropertyDescriptor(target, entry.name);
-					if (installed && (installed.get || installed.value !== undefined)) continue;
 					// Preserve typeof-based fallbacks. This records a lookup, never a successful call.
 					Object.defineProperty(target, entry.name, { configurable: true, get: function () { record([]); return undefined; },
 						set: function (value) { Object.defineProperty(target, entry.name, { value: value, configurable: true, writable: true }); } });
@@ -10126,11 +11250,11 @@ function tavernFrameAssetBootstrap(access) {
 
 		function installTavernHelperFacade(options) {
 			const nativeWorldInfoSnapshots = new WeakMap();
-            const nativeWorldInfoEntrySnapshots = new WeakMap();
+		            const nativeWorldInfoEntrySnapshots = new WeakMap();
 			const nativeWorldInfoByName = new Map();
 			const functionTools = new Map();
 			const { window, copy, context, request: call, Popup: HelperPopup } = options;
-            const nativeBooks = options.createWorldbookTransfer?.({ call, native: true, scope: () => String(context().chatId) + ':' + String(context().lifecycleRevision) });
+		            const nativeBooks = options.createWorldbookTransfer?.({ call, native: true, scope: () => String(context().chatId) + ':' + String(context().lifecycleRevision) });
 			let chatSaveState={pending:0,failed:0},settingsPending=0,settingsFailed=false;
 			function reportSaveState(){try{options.post?.({type:'dsh-tavern-facade-save-state',pending:chatSaveState.pending+settingsPending,failed:chatSaveState.failed+(settingsFailed?1:0)});}catch(_) {}}
 			const chatData = options.createChatData({ copy: copy, context: context, request: call,onSaveState(value){chatSaveState=value;reportSaveState();} });
@@ -10231,7 +11355,7 @@ function tavernFrameAssetBootstrap(access) {
 				const task = settingsTail.catch(function () {}).then(async function () {
 					if(settingsUsePatches())return saveSettingsPatch(retryCall);
 					const submitted = JSON.parse(JSON.stringify(extensionSettings));
-                    if (JSON.stringify(submitted) === JSON.stringify(savedExtensionSettings)) return copy(savedExtensionSettings);
+		                    if (JSON.stringify(submitted) === JSON.stringify(savedExtensionSettings)) return copy(savedExtensionSettings);
 					const result = await retryCall("saveTavernExtensionSettings", { settings: submitted, expectedSettings: savedExtensionSettings });
 					if (!result || !result.extensionSettings) throw new Error("插件设置未保存");
 					const remote = result.extensionSettings;
@@ -10247,7 +11371,7 @@ function tavernFrameAssetBootstrap(access) {
 						} else delete extensionSettings[key];
 					}
 					savedExtensionSettings = copy(remote);
-                    window.__dshOriginalDatabaseCatalogChanged?.();
+		                    window.__dshOriginalDatabaseCatalogChanged?.();
 					return copy(remote);
 				});
 				const tracked=task.then(function(result){settingsPending--;settingsFailed=false;reportSaveState();notifySavedSettings();return result;},function(error){settingsPending--;settingsFailed=true;reportSaveState();throw error;});
@@ -10257,17 +11381,68 @@ function tavernFrameAssetBootstrap(access) {
 			}
 			// Both entry points reference the same functions; plugin wrappers stay visible to each other.
 			const helper = {};
-			const helperNames = ["triggerSlash","getIframeName","getMessageId","reloadIframe","errorCatched","formatAsDisplayedMessage","formatAsTavernRegexedString","isCharacterTavernRegexesEnabled","registerMacroLike","unregisterMacroLike","isPresetSystemPrompt","isPresetPlaceholderPrompt","isPresetNormalPrompt","getGlobalWorldbookNames","rebindGlobalWorldbooks","rebindCharWorldbooks","getChatWorldbookName","rebindChatWorldbook","getOrCreateChatWorldbook","createWorldbook","createOrReplaceWorldbook","deleteWorldbook","deleteLorebook","createLorebook","setCurrentCharLorebooks","getChatLorebook","setChatLorebook","getOrCreateChatLorebook","replaceLorebookEntries","updateLorebookEntriesWith","generate", "stopGenerationById", "stopAllGeneration", "getModelList", "getProxyPresetNames", "getScriptTrees", "replaceScriptTrees", "updateScriptTreesWith", "getAllEnabledScriptButtons", "generateRaw", "injectPrompts", "uninjectPrompts", "getScriptId", "getScriptName", "getScriptInfo", "replaceScriptInfo", "getScriptButtons", "replaceScriptButtons", "updateScriptButtonsWith", "appendInexistentScriptButtons", "getButtonEvent", "getCharData", "getCurrentCharacterName", "getCurrentMessageId", "getLastMessageId", "getChatMessages", "setChatMessages", "createChatMessages", "deleteChatMessages", "rotateChatMessages", "getVariables", "getAllVariables", "replaceVariables", "insertOrAssignVariables", "insertVariables", "updateVariablesWith", "deleteVariable", "getTavernRegexes", "replaceTavernRegexes", "updateTavernRegexesWith", "importRawTavernRegex", "replaceWorldbook", "createWorldbookEntries", "deleteWorldbookEntries", "setLorebookEntries", "createLorebookEntries", "deleteLorebookEntries", "getLorebooks", "getWorldbookNames", "getCharWorldbookNames", "getWorldbook", "getLorebookEntries", "getCharLorebooks", "getCurrentCharPrimaryLorebook", "getLorebookSettings", "setLorebookSettings", "updateWorldbookWith", "getTavernHelperVersion", "substitudeMacros"];
+			const helperNames = ["triggerSlash","getIframeName","getMessageId","reloadIframe","errorCatched","formatAsDisplayedMessage","formatAsTavernRegexedString","isCharacterTavernRegexesEnabled","registerMacroLike","unregisterMacroLike","isPresetSystemPrompt","isPresetPlaceholderPrompt","isPresetNormalPrompt","getGlobalWorldbookNames","rebindGlobalWorldbooks","rebindCharWorldbooks","getChatWorldbookName","rebindChatWorldbook","getOrCreateChatWorldbook","createWorldbook","createOrReplaceWorldbook","deleteWorldbook","deleteLorebook","createLorebook","setCurrentCharLorebooks","getChatLorebook","setChatLorebook","getOrCreateChatLorebook","replaceLorebookEntries","updateLorebookEntriesWith","generate", "stopGenerationById", "stopAllGeneration", "getModelList", "getProxyPresetNames", "getScriptTrees", "replaceScriptTrees", "updateScriptTreesWith", "getAllEnabledScriptButtons", "generateRaw", "injectPrompts", "uninjectPrompts", "getScriptId", "getScriptName", "getScriptWorldbookName", "getScriptInfo", "replaceScriptInfo", "getScriptButtons", "replaceScriptButtons", "updateScriptButtonsWith", "appendInexistentScriptButtons", "getButtonEvent", "getCharData", "getCurrentCharacterName", "getCurrentMessageId", "getLastMessageId", "getChatMessages", "setChatMessages", "createChatMessages", "deleteChatMessages", "rotateChatMessages", "getVariables", "getAllVariables", "replaceVariables", "insertOrAssignVariables", "insertVariables", "updateVariablesWith", "deleteVariable", "getTavernRegexes", "replaceTavernRegexes", "updateTavernRegexesWith", "importRawTavernRegex", "replaceWorldbook", "createWorldbookEntries", "deleteWorldbookEntries", "setLorebookEntries", "createLorebookEntries", "deleteLorebookEntries", "getLorebooks", "getWorldbookNames", "getCharWorldbookNames", "getWorldbook", "getLorebookEntries", "getCharLorebooks", "getCurrentCharPrimaryLorebook", "getLorebookSettings", "setLorebookSettings", "updateWorldbookWith", "getTavernHelperVersion", "substitudeMacros"];
 				helperNames.push('getTavernVersion','placeholder_prompt_default_order','builtin_prompt_default_order','getCurrentCharacterId','getTavernFile','uploadTavernFile','deleteTavernFile');
 			helperNames.push('isInstalledExtension','retrieveDisplayedMessage','getPreset','getPresetNames','getLoadedPresetName','replacePreset','updatePresetWith','createOrReplacePreset','loadPreset');
 			helperNames.push('getAudioList','getAudioSettings','getCurrentAudio','playAudio','pauseAudio','replaceAudioList','appendAudioList','setAudioSettings');
 			for (const name of new Set(helperNames.concat(['iframe_events','tavern_events']))) Object.defineProperty(helper, name, { enumerable: true, configurable: true, get: function () { return window[name]; }, set: function (value) { window[name] = value; } });
 			window.TavernHelper = helper;
 			const eventSource = { on: window.eventOn, once: window.eventOnce, off: window.eventOff, removeListener: window.eventOff, makeFirst: window.eventMakeFirst, makeLast: window.eventMakeLast, emit: window.eventEmit };
+			// Reuse the owner's persistent storage queue. Clear only this namespace.
+			const accountPrefix='st-account:';
+			const accountKeys=()=>Object.keys(window.localStorage).filter(key=>key.startsWith(accountPrefix));
+			const accountStorage=Object.freeze({
+				getItem:key=>window.localStorage.getItem(accountPrefix+key),
+				setItem:(key,value)=>window.localStorage.setItem(accountPrefix+key,value),
+				removeItem:key=>window.localStorage.removeItem(accountPrefix+key),
+				clear(){for(const key of accountKeys())window.localStorage.removeItem(key)},
+				key:index=>accountKeys()[index]?.slice(accountPrefix.length)??null,
+				get length(){return accountKeys().length}
+			});
+		    async function writeExtensionFields(characterId, changes) {
+		        if(characterId!==0||!context().character)throw Error('只能保存当前角色的扩展绑定');
+		        if(!changes.length)return true;
+		        const key='dsh_card_extensions:'+options.currentScript().id;
+		        const metadata=chatData.metadata(),next={...metadata[key]};
+		        // Validate the complete edit before marking any private overlay dirty.
+		        for(const [field,value] of changes){
+		            if(typeof field!=='string'||!field||['__proto__','constructor','prototype'].includes(field))throw Error('角色扩展字段无效');
+		            next[field]=value===null?{present:false}:{present:true,value:copy(value)};
+		        }
+		        metadata[key]=next;
+		        await chatData.save();
+		        return true;
+		    }
 			const sillyTavern = {
+				accountStorage,
+				extensionPromptRoles:Object.freeze({SYSTEM:0,USER:1,ASSISTANT:2}),
+				extensionPromptTypes:Object.freeze({NONE:-1,IN_PROMPT:0,IN_CHAT:1,BEFORE_PROMPT:2}),
+				setExtensionPrompt(key,value,position,depth,scan=false,role=0,filter=null){
+		      const id=options.currentScript().id+':'+key;
+		      if(!value){window.uninjectPrompts([id]);return}
+		      const placement=({'-1':'none',0:'after_prompt',1:'in_chat',2:'before_prompt'})[position],speaker=['system','user','assistant'][role];
+		      if(!placement||!speaker||filter!=null)throw Error('扩展提示词位置、角色或过滤器暂不支持');
+		      window.injectPrompts([{id,content:String(value),position:placement,depth,role:speaker,should_scan:scan}]);
+		    },
+				registerMacro:(...args)=>window.__dshStMacros.register(...args),
+				unregisterMacro:(...args)=>window.__dshStMacros.unregister(...args),
+				get macros(){return window.__dshStMacros},
+				// Older installed extensions use Object.create(getContext()) and provide
+				// an own legacy wrapper. Keep the actual shared host immutable.
+				get executeSlashCommands(){return window.executeSlashCommandsWithOptions},
+				set executeSlashCommands(value){
+					if(this===sillyTavern)throw TypeError('共享命令入口不可覆盖');
+					Object.defineProperty(this,'executeSlashCommands',{value,enumerable:true,writable:true,configurable:true});
+				},
+				get event_types(){return window.tavern_events},
+				get chat_metadata(){return chatData.metadata()},
+				get extension_settings(){return this.extensionSettings},
+				get this_chid(){return this.characterId},
+				get worldInfoNames(){return window.getWorldbookNames()},
+				saveChatDebounced:chatData.save,
 				TavernHelper: helper,
 				getContext: function () { return sillyTavern; },
-                getPresetManager: function(apiId){return window.__dshGetNativePresetManager(apiId);},
+		                getPresetManager: function(apiId){return window.__dshGetNativePresetManager(apiId);},
 				eventSource: eventSource,
 				eventTypes: window.tavern_events,
 				Popup: HelperPopup,
@@ -10281,13 +11456,16 @@ function tavernFrameAssetBootstrap(access) {
 					if (!character || typeof character !== "object") return [];
 					const current = copy(character);
 					if (!current.avatar) current.avatar = String(current.path || "");
-                    current.data||=copy(current);current.data.extensions||={};
-                    for(const [key,fields]of Object.entries(chatData.metadata()))if(key.startsWith('dsh_card_extensions:'))for(const [field,record]of Object.entries(fields||{})){if(record.present)Object.defineProperty(current.data.extensions,field,{value:copy(record.value),enumerable:true,writable:true,configurable:true});else delete current.data.extensions[field]}
+		                    current.data||=copy(current);current.data.extensions||={};
+		                    for(const [key,fields]of Object.entries(chatData.metadata()))if(key.startsWith('dsh_card_extensions:'))for(const [field,record]of Object.entries(fields||{})){if(record.present)Object.defineProperty(current.data.extensions,field,{value:copy(record.value),enumerable:true,writable:true,configurable:true});else delete current.data.extensions[field]}
+					Object.defineProperty(current,'json_data',{configurable:true,enumerable:true,get(){
+						return JSON.stringify({spec:'chara_card_v2',spec_version:'2.0',data:this.data});
+					}});
 					return [current];
 				},
 				get characterId() { return context().character && typeof context().character === "object" ? 0 : undefined; },
 				chatCompletionSettings: {},
-                getChatCompletionModel: function () { const model = context().mainModel; return model && typeof model.model === 'string' ? model.model : ''; },
+		                getChatCompletionModel: function () { const model = context().mainModel; return model && typeof model.model === 'string' ? model.model : ''; },
 				ToolManager: Object.freeze({ isToolCallingSupported: function () { return false; } }),
 				isToolCallingSupported: function () { return false; },
 				canPerformToolCalls: function () { return false; },
@@ -10302,45 +11480,45 @@ function tavernFrameAssetBootstrap(access) {
 				unregisterFunctionTool: function (name) { functionTools.delete(String(name || "")); },
 				getCurrentChatId: function () { return String(context().legacyChatFileName || context().chatId || ""); },
 				getCurrentLocale: function () { return "zh-CN"; },
-                openCharacterChat: async function(name){const result=(await call('tavernHelperChatFiles',{operation:{path:'open',body:{name}}})).value;options.post({type:'dsh-tavern-helper-open-chat',targetSessionId:result.sessionId,mode:result.mode});return true;},
-                getRequestHeaders: function () { return { 'Content-Type': 'application/json' }; },
-                mainApi:'openai',
-                generateRaw:async function(options){
-                    const messages=Array.isArray(options?.prompt)?options.prompt:[{role:'user',content:String(typeof options==='string'?options:options?.prompt||'')}];
-                    const data={messages,stream:false};if(options?.responseLength!==undefined)data.max_tokens=options.responseLength;
-                    await eventSource.emit('CHAT_COMPLETION_SETTINGS_READY',data);
-                    const response=await window.__dshStGenerateRequest(data,options?.signal,{main:true});return (await response.json()).choices[0].message.content;
-                },
-                executeSlashCommandsWithOptions:(source,options)=>window.executeSlashCommandsWithOptions(source,options),
-                get SlashCommandParser(){return window.SlashCommandParser},get SlashCommand(){return window.SlashCommand},get SlashCommandArgument(){return window.SlashCommandArgument},get SlashCommandNamedArgument(){return window.SlashCommandNamedArgument},get ARGUMENT_TYPE(){return window.ARGUMENT_TYPE},
-                substituteParams:value=>window.substitudeMacros(String(value)),
-                writeExtensionField:async function(characterId,field,value){
-                    if(characterId!==0||typeof field!=='string'||!field||['__proto__','constructor','prototype'].includes(field))throw Error('角色扩展字段无效');
-                    const key='dsh_card_extensions:'+options.currentScript().id,metadata=chatData.metadata();metadata[key]||={};metadata[key][field]=value===null?{present:false}:{present:true,value:copy(value)};await chatData.save();return true;
-                },
+		                openCharacterChat: async function(name){const result=(await call('tavernHelperChatFiles',{operation:{path:'open',body:{name}}})).value;options.post({type:'dsh-tavern-helper-open-chat',targetSessionId:result.sessionId,mode:result.mode});return true;},
+		                getRequestHeaders: function () { return { 'Content-Type': 'application/json' }; },
+		                mainApi:'openai',
+		                generateRaw:async function(options){
+		                    const messages=Array.isArray(options?.prompt)?options.prompt:[{role:'user',content:String(typeof options==='string'?options:options?.prompt||'')}];
+		                    const data={messages,stream:false};if(options?.responseLength!==undefined)data.max_tokens=options.responseLength;
+		                    await eventSource.emit('CHAT_COMPLETION_SETTINGS_READY',data);
+		                    const response=await window.__dshStGenerateRequest(data,options?.signal,{main:true});return (await response.json()).choices[0].message.content;
+		                },
+		                executeSlashCommandsWithOptions:(source,options)=>window.executeSlashCommandsWithOptions(source,options),
+		                get SlashCommandParser(){return window.SlashCommandParser},get SlashCommand(){return window.SlashCommand},get SlashCommandArgument(){return window.SlashCommandArgument},get SlashCommandNamedArgument(){return window.SlashCommandNamedArgument},get ARGUMENT_TYPE(){return window.ARGUMENT_TYPE},
+		                substituteParams:value=>window.substitudeMacros(String(value)),
+		                writeExtensionField:(characterId,field,value)=>writeExtensionFields(characterId,[[field,value]]),
 				getCharacterCardFields: function () { return copy(sillyTavern.characters[0]?.data || {}); },
 				loadWorldInfo: async function (name) {
 					const result = nativeBooks ? await nativeBooks.read(name) : await call("loadTavernWorldInfo", { name: name });
 					const document = copy(result.worldInfo);
 					nativeWorldInfoSnapshots.set(document, copy(document));
-                    for(const [uid,entry] of Object.entries(document.entries||{}))if(entry&&typeof entry==='object')nativeWorldInfoEntrySnapshots.set(entry,{name:String(name||'current'),uid,value:copy(entry)});
+		                    for(const [uid,entry] of Object.entries(document.entries||{}))if(entry&&typeof entry==='object')nativeWorldInfoEntrySnapshots.set(entry,{name:String(name||'current'),uid,value:copy(entry)});
 					nativeWorldInfoByName.set(String(name || "current"), copy(document));
 					return document;
 				},
 				saveWorldInfo: async function (name, document) {
 					const original = nativeWorldInfoSnapshots.get(document) || nativeWorldInfoByName.get(String(name || "current"));
-                    const expected=original&&copy(original);
-                    // ST extensions compose a book from earlier and later reads. Only
-                    // a newly attached entry keeps its own later read baseline; reading
-                    // the book again must never validate stale edits to existing entries.
-                    if(expected?.entries&&document?.entries)for(const [uid,entry] of Object.entries(document.entries))if(!Object.hasOwn(expected.entries,uid)){
-                        const seen=entry&&typeof entry==='object'&&nativeWorldInfoEntrySnapshots.get(entry);
-                        if(seen&&seen.uid===uid&&seen.name===String(name||'current'))Object.defineProperty(expected.entries,uid,{value:copy(seen.value),enumerable:true,writable:true,configurable:true});
-                    }
+		                    const expected=original&&copy(original);
+		                    // ST extensions compose a book from earlier and later reads. Only
+		                    // a newly attached entry keeps its own later read baseline; reading
+		                    // the book again must never validate stale edits to existing entries.
+		                    if(expected?.entries&&document?.entries)for(const [uid,entry] of Object.entries(document.entries))if(!Object.hasOwn(expected.entries,uid)){
+		                        const seen=entry&&typeof entry==='object'&&nativeWorldInfoEntrySnapshots.get(entry);
+		                        if(seen&&seen.uid===uid&&seen.name===String(name||'current'))Object.defineProperty(expected.entries,uid,{value:copy(seen.value),enumerable:true,writable:true,configurable:true});
+		                    }
 					if (!expected) throw new Error("保存前请先读取世界书");
-					const result = nativeBooks ? await nativeBooks.write(name, copy(document), copy(expected)) : await call("saveTavernWorldInfo", { name: name, worldInfo: copy(document), expectedWorldInfo: copy(expected) });
+					const submitted = copy(document);
+					const result = nativeBooks ? await nativeBooks.write(name, submitted, expected) : await call("saveTavernWorldInfo", { name, worldInfo: submitted, expectedWorldInfo: expected });
 					if (!result || result.updated === false) throw new Error("世界书未保存");
-					nativeWorldInfoSnapshots.set(document, copy(result.worldInfo));
+					// A three-way merge may include edits the caller has never seen.
+					// Reusing this object must not turn those differences into reversions.
+					nativeWorldInfoSnapshots.set(document, submitted);
 					nativeWorldInfoByName.set(String(name || "current"), copy(result.worldInfo));
 					if (result.worldbook) context().worldbook = copy(result.worldbook);
 				},
@@ -10354,24 +11532,24 @@ function tavernFrameAssetBootstrap(access) {
 					if (type === "confirm" && legacyCleanup) return Promise.resolve(0);
 					return new HelperPopup(content, type, title, options).show();
 				},
-                // Original SP calls this through SillyTavern.getContext(), while
-                // Helper exposes the same authenticated history update on window.
-                setChatMessages: function (patches, option) {
-                    if (!Array.isArray(patches)) throw new TypeError('消息更新必须是数组');
-                    const normalized = copy(patches);
-                    for (const patch of normalized) if (patch && Object.prototype.hasOwnProperty.call(patch, 'mes')) {
-                        if (Object.prototype.hasOwnProperty.call(patch, 'message') && patch.message !== patch.mes) throw new Error('消息正文别名不一致');
-                        patch.message = patch.mes; delete patch.mes;
-                    }
-                    return window.setChatMessages(normalized, option);
-                },
+		                // Original SP calls this through SillyTavern.getContext(), while
+		                // Helper exposes the same authenticated history update on window.
+		                setChatMessages: function (patches, option) {
+		                    if (!Array.isArray(patches)) throw new TypeError('消息更新必须是数组');
+		                    const normalized = copy(patches);
+		                    for (const patch of normalized) if (patch && Object.prototype.hasOwnProperty.call(patch, 'mes')) {
+		                        if (Object.prototype.hasOwnProperty.call(patch, 'message') && patch.message !== patch.mes) throw new Error('消息正文别名不一致');
+		                        patch.message = patch.mes; delete patch.mes;
+		                    }
+		                    return window.setChatMessages(normalized, option);
+		                },
 				saveChat: chatData.save,
 				reloadCurrentChat: chatData.reload,
 				saveMetadata: chatData.save,
 				saveMetadataDebounced: chatData.save,
 				updateChatMetadata: chatData.updateMetadata,
 				saveSettings: () => requestSettingsSave(false),
-                saveSettingsDebounced: () => requestSettingsSave(true),
+		                saveSettingsDebounced: () => requestSettingsSave(true),
 				// ST answers from the device class; scripts use it to pick a layout. (upstream cce921e1)
 				isMobile: function () {
 					try { return /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || window.matchMedia("(pointer: coarse) and (max-width: 1000px)").matches; }
@@ -10385,7 +11563,7 @@ function tavernFrameAssetBootstrap(access) {
 				chatMetadata: { enumerable: true, get: chatData.metadata },
 				name2: { enumerable: true, get: function () { return String(context().characterName || "角色"); } }
 			});
-            options.installSpHostGeneration?.(window, sillyTavern, {context,request:call,owner:options.generationOwner,track:options.trackGeneration});
+		            options.installSpHostGeneration?.(window, sillyTavern, {context,request:call,owner:options.generationOwner,track:options.trackGeneration});
 			options.installCompatibility({ catalog: context().compatibilityCapabilities, surfaces: { TavernHelper: helper, SillyTavern: sillyTavern }, window: window, currentScript: options.currentScript, post: options.post });
 			window.SillyTavern = Object.freeze(sillyTavern);
 			window.getContext = sillyTavern.getContext;
@@ -10395,23 +11573,24 @@ function tavernFrameAssetBootstrap(access) {
 				return window.jQuery ? window.jQuery(nodes) : nodes;
 			};
 			window.__dshTavernToast = function(level,message,title){try{
-                if(!window.document.createElement)return;let root=window.document.getElementById('dsh-script-toasts');
-                if(!root){root=window.document.createElement('div');root.id='dsh-script-toasts';root.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;display:grid;gap:8px;max-width:min(460px,calc(100vw - 24px));pointer-events:none';window.document.body.appendChild(root)}
-                const item=window.document.createElement('div');item.setAttribute('role',level==='error'?'alert':'status');item.style.cssText='padding:10px 14px;border-radius:8px;background:'+({error:'#70313c',warning:'#705922',success:'#285f50',info:'#303e5a'}[level]||'#303e5a')+';color:white;box-shadow:0 4px 20px #0004;font:13px/1.6 system-ui;white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:auto';
-                item.textContent=[title,String(message||'')].filter(Boolean).join('：').slice(0,2000);item.onclick=()=>item.remove();root.appendChild(item);while(root.children.length>4)root.firstElementChild.remove();window.setTimeout(()=>item.remove(),level==='error'?12000:5000); }catch(_){}
-            };
-            window.toastr = Object.fromEntries(['success','info','warning','error'].map(level=>[level,function(message,title){window.__dshTavernToast(level,message,title);return console[level==='error'?'error':level==='warning'?'warn':'info'](message)}]));
+		                if(!window.document.createElement)return;let root=window.document.getElementById('dsh-script-toasts');
+		                if(!root){root=window.document.createElement('div');root.id='dsh-script-toasts';root.style.cssText='position:fixed;top:12px;right:12px;z-index:2147483647;display:grid;gap:8px;max-width:min(460px,calc(100vw - 24px));pointer-events:none';window.document.body.appendChild(root)}
+		                const item=window.document.createElement('div');item.setAttribute('role',level==='error'?'alert':'status');item.style.cssText='padding:10px 14px;border-radius:8px;background:'+({error:'#70313c',warning:'#705922',success:'#285f50',info:'#303e5a'}[level]||'#303e5a')+';color:white;box-shadow:0 4px 20px #0004;font:13px/1.6 system-ui;white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:auto';
+		                item.textContent=[title,String(message||'')].filter(Boolean).join('：').slice(0,2000);item.onclick=()=>item.remove();root.appendChild(item);while(root.children.length>4)root.firstElementChild.remove();window.setTimeout(()=>item.remove(),level==='error'?12000:5000); }catch(_){}
+		            };
+		            window.toastr = Object.fromEntries(['success','info','warning','error'].map(level=>[level,function(message,title){window.__dshTavernToast(level,message,title);return console[level==='error'?'error':level==='warning'?'warn':'info'](message)}]));
 			function flushAll(retryCall){return Promise.all([retryCall?chatData.retry(retryCall):chatData.save(),saveExtensionSettings(retryCall)]);}
 			function isPersisted(){try{return !settingsPending&&!settingsFailed&&settingsArePersisted()&&chatData.isPersisted()===true;}catch(_){return false;}}
-            window.addEventListener('pagehide',()=>{if(!isPersisted())void flushAll().catch(error=>console.error('页面关闭时插件数据尚未保存',error));});
+		            window.addEventListener('pagehide',()=>{if(!isPersisted())void flushAll().catch(error=>console.error('页面关闭时插件数据尚未保存',error));});
 			if(options.token)window.addEventListener('message',event=>{if(event.source===window.parent&&event.data?.token===options.token&&event.data.type==='dsh-tavern-retry-script-storage')void flushAll().catch(error=>console.error('插件数据重试失败',error));});
 			// An event epilogue waits for the saves already issued. A save that failed
 			// earlier is submitted once more from the current unsaved state; only that
 			// attempt can fail the caller, an old failure is never rethrown forever.
 			async function settleSettings(retryCall){await settingsTail.catch(function(){});if(settingsFailed)await saveExtensionSettings(retryCall);}
 			async function settleChat(retryCall){await chatData.flush().catch(function(){});if(chatData.failed())await (retryCall?chatData.retry(retryCall):chatData.save());}
-			return { historyUpdate:chatData.historyUpdate,isPersisted:isPersisted,retry:flushAll,sync: chatData.sync, flushSettings: settleSettings,flush:retryCall=>Promise.all([settleChat(retryCall),settleSettings(retryCall)]) };
+			return { writeExtensionFields,historyUpdate:chatData.historyUpdate,isPersisted:isPersisted,retry:flushAll,sync: chatData.sync, flushSettings: settleSettings,flush:retryCall=>Promise.all([settleChat(retryCall),settleSettings(retryCall)]) };
 		}
+
 
         // Bounded, value-free timings shared by every card's initialization.
         function createTavernInitializationTiming(options = {}) {
@@ -10546,6 +11725,8 @@ function tavernFrameAssetBootstrap(access) {
                     for(const name of ["globalVariables","presetVariables","characterVariables","extensionSettings"])if(result[name])state[name]=copy(result[name]);
 					// Chat-data saves acknowledge their own submitted snapshot separately.
 					if ((incoming || result.contextUpdate) && facade && method !== "saveTavernChatData") facade.sync(state);
+                    window.__dshSyncStModules?.();
+                    window.__dshSyncStDom?.();
                     window.__dshSyncGithubExtension?.();
 				},
 				onEvent: function (data) {
@@ -10768,8 +11949,8 @@ function tavernFrameAssetBootstrap(access) {
                 if(!match)throw new Error('消息范围无效: '+range);
                 const bound=value=>Number(value)<0?all.length+Number(value):Number(value);
                 const from=bound(match[1]),to=bound(match[2]??match[1]);
-                return copy(all.filter((item,index)=>index>=Math.min(from,to)&&index<=Math.max(from,to)
-                    &&(!settings.role||settings.role==='all'||item.role===settings.role)
+                return copy(all.slice(Math.max(0,Math.min(from,to)),Math.max(0,Math.max(from,to)+1)).filter(item=>
+                    (!settings.role||settings.role==='all'||item.role===settings.role)
                     &&(!settings.hide_state||settings.hide_state==='all'||(settings.hide_state==='hidden')===Boolean(item.is_hidden)))
                     .map(item=>({...item,...(activeMvuMessage && item.message_id===activeMvuMessage.id && Number(item.swipe_id||0)===activeMvuMessage.swipe ? {message:activeMvuMessage.text,swipes:(item.swipes||[]).map((text,i)=>i===activeMvuMessage.swipe?activeMvuMessage.text:text)} : {}),name:item.name||'',is_hidden:Boolean(item.is_hidden),data:item.variables||{},extra:item.extra||{},swipes_info:item.swipes_info||[]})));
             }
@@ -11185,7 +12366,7 @@ function tavernFrameAssetBootstrap(access) {
 					.replace(/{{\s*user\s*}}/gi, String(state.playerName || "你"))
 					.replace(/{{\s*char\s*}}/gi, String(state.characterName || "角色"));
 			};
-			facade = modules.installFacade({ localEvents:events, createWorldbookTransfer:modules.createWorldbookTransfer, token:token,installSpHostGeneration:modules.installSpHostGeneration,installCompatibility: modules.installCompatibility, currentScript: currentScript, post: transport.post, createChatData: modules.createChatData, window: window, copy: copy, request: call, context: function () { return state; },
+			facade = modules.installFacade({ localEvents:events, createWorldbookTransfer:modules.createWorldbookTransfer, token:token,installSpHostGeneration:modules.installSpHostGeneration,installCompatibility: modules.installCompatibility, currentScript: currentScript, post: transport.post, createChatData: config => modules.createChatData({...config, mvuMessage: () => activeMvuMessage && currentScript().id === mvuCoreId ? activeMvuMessage : null}), window: window, copy: copy, request: call, context: function () { return state; },
                 generationOwner:()=>({scriptId:currentScript().id,lifecycleRevision:Number(state.lifecycleRevision)||0,eventId:writerOrigin().eventId}),trackGeneration:transport.trackTask,
 				retrieveDisplayed:metadata.trustedResource===true && metadata.background!==true ? id=>parent.__dshTavernRetrieveDisplayedMessage?.(window,id) || [] : null,
 				Popup: modules.createPopup({ document: window.document, parent: parent, token: token,hostDocument:metadata.trustedHostDocument===true }) });
@@ -11246,7 +12427,7 @@ function tavernFrameAssetBootstrap(access) {
 					try {
 						const message = Array.from(arguments).map(function (value) { return typeof value === "string" ? value : value && value.message || "[structured diagnostic omitted]"; }).join(" ").slice(0, 4000);
 						const failure = Array.from(arguments).find(value => value && value.dshTavernScriptId !== undefined);
-						parent.postMessage({ type: "dsh-tavern-helper-diagnostic", token: token, eventId: failure ? failure.dshTavernEventId : activeHostEventId, scriptId: failure ? failure.dshTavernScriptId : errorScriptId(Array.from(arguments).find(value => value && value.stack) || new Error()) || writers.current()?.scriptId, level: level, message: message }, "*");
+						parent.postMessage({ type: "dsh-tavern-helper-diagnostic", token: token, eventId: failure ? failure.dshTavernEventId : activeHostEventId, scriptId: failure ? failure.dshTavernScriptId : errorScriptId(Array.from(arguments).find(value => value && value.stack) || new Error()) || writers.current()?.scriptId || "", level: level, message: message }, "*");
 					} catch (_) {}
 				};
 			}
@@ -11257,7 +12438,8 @@ function tavernFrameAssetBootstrap(access) {
 				import("/api/dsh-tavern/vendor/runtime-assets/yaml/index.mjs")
 			]).then(function (modules) { window.z = modules[0]; window.YAML = modules[1]; return true; });
 			modules.installWorldbookLibrary({window,call,context:()=>state,copy,legacyEntry:legacyWorldbookEntry,legacyPatch:legacyWorldbookPatch});
-            modules.installUtilities({window,context:()=>state,post:transport.post,currentScript});
+            modules.installUtilities({window,context:()=>state,post:transport.post,currentScript,
+                runAs:(scriptId,run)=>writers.run({...writerOrigin(),scriptId,lifecycleRevision:Number(state.lifecycleRevision)||0},run)});
             presetBridge = modules.installPresetBridge({window,call,context:()=>state,currentScript,post:transport.post,enabled:scriptList.some(s=>s.requiresPresetApi),downloads:metadata.extensionDownloads || scriptList.some(s=>s.requiresPresetApi)});
             nativePresetBridge=modules.installNativePresetBridge({window,call,context:()=>state,currentScript,enabled:scriptList.some(s=>s.requiresNativePresetApi),loadPreset:async name=>{const result=await call('tavernHelperPresets',{command:{kind:'load',name,expectedRevision:Number(state.helperPresetRevision)||0}});return result}});
             modules.installFileBridge(window, call);
@@ -11278,7 +12460,7 @@ function tavernFrameAssetBootstrap(access) {
             scriptStorageBridge = modules.installScriptStorage({ window, context: () => state, currentScript, call, post: transport.post, token });
             modules.installGenerationBridge(window, call, events, () => ({ scriptId: currentScript().id, lifecycleRevision: Number(state.lifecycleRevision || 0), eventId: writerOrigin().eventId }), owner => drainPromptWrites(owner.scriptId), transport.trackTask);
             scriptLibraryBridge = modules.installScriptLibraryBridge({ window, call, context: () => state, currentScript, scriptList, buttonEvent, writer: writerOrigin, recordUnverifiedWrite });
-            modules.installSlash({window,call,assertSlash:modules.assertSlash,trusted:metadata.trustedResource,currentScript,publish:transport.post});
+            modules.installSlash({window,call,assertSlash:modules.assertSlash,trusted:metadata.trustedResource,currentScript,publish:transport.post,withScript});
             // Ordinary background events drain their settled work in the epilogue.
             // Persistent owners retain pending/errors but release successful work.
             window.__dshAwaitOriginalWork=metadata.background===true&&metadata.persistentOwner!==true;
@@ -11295,8 +12477,12 @@ function tavernFrameAssetBootstrap(access) {
                 },{capture:true});
             }
             if(metadata.persistentOwner===true)window.addEventListener('message',event=>{const data=event.data;if(event.source===window.parent&&data?.token===token&&data.type==='dsh-tavern-sp-game-state'&&data.composerEpoch!==undefined&&window.__dshOwnedComposerEpoch>0&&data.composerEpoch!==window.__dshOwnedComposerEpoch)event.stopImmediatePropagation()});
-            modules.installExtensionHost(window,{token:metadata.token,background:metadata.background===true,persistentOwner:metadata.persistentOwner===true,post:transport.post,call,captureOwner:()=>({eventId:activeHostEventId}),context:()=>state,flushSettings:retryCall=>facade.flushSettings(retryCall),connectSingleAuthority:modules.connectSpSingleAuthority,createAuthorityBridge:modules.createSpAuthorityBridge});
-            modules.installGithubExtensionHost(window,{call,context:()=>state,createCocktailChatView:modules.createCocktailChatView});
+            modules.installExtensionHost?.(window,{token:metadata.token,background:metadata.background===true,persistentOwner:metadata.persistentOwner===true,post:transport.post,call,captureOwner:()=>({eventId:activeHostEventId}),context:()=>state,flushSettings:retryCall=>facade.flushSettings(retryCall),connectSingleAuthority:modules.connectSpSingleAuthority,createAuthorityBridge:modules.createSpAuthorityBridge});
+            modules.installStModules?.(window,metadata.stModules);
+            modules.installWhitebox?.(window,{currentScript,context:()=>state,listenHost:events.listenHost,stringHash,assertSlash:modules.assertSlash,
+                trusted:metadata.trustedResource,runAs:(scriptId,run)=>writers.run({...writerOrigin(),scriptId,lifecycleRevision:Number(state.lifecycleRevision)||0},run)});
+            modules.installStDom?.(window,()=>state);
+            modules.installGithubExtensionHost?.(window,{call,context:()=>state,writeExtensionFields:facade.writeExtensionFields,createCocktailChatView:modules.createCocktailChatView});
             databaseBridge = modules.createDatabaseBridge({ window: window, context: function () { return state; }, call: call, loadSqlCode: function () { return call("getTavernSqlCode",{}).then(function(result){return result.sqlCode;}); }, openVisualizer: function () { transport.post({ type: "dsh-tavern-helper-open-database" }); } });
             addEventListener('message',async event=>{if(event.source===parent&&event.data?.token===token&&event.data.type==='dsh-tavern-izumi-open'){if(window.__dshIzumiWasShutdown===true){await window.__dshTavernFlushScriptStorage?.();transport.post({type:'dsh-tavern-helper-reload-request'});return}window.__dshOpenIzumi?.();if(event.data.quick)window.__dshOpenIzumiQuick?.()}});
             window.__dshTavernReadScriptSource = digest => call("getTavernScriptResource", { digest }).then(result => result.content);
@@ -11940,7 +13126,18 @@ function tavernFrameAssetBootstrap(access) {
 			const scripts = Array.isArray(input && input.scripts)
 				? input.scripts
 				: (input && input.script ? [input.script] : []);
+			// A published digest has a UI classification from the source cache. Legacy
+			// digest-only clients have no such proof and retain the complete loader.
+			const unknown = scripts.some(s=>s.sourceDigest && !Object.hasOwn(s,'uiKind') && !s.content);
+			const github = unknown || scripts.some(s=>s.uiKind==='extension-github' || /__dshInstallGithubExtension\b/.test(s.content || ''));
+			const sp = unknown || scripts.some(s=>s.id==='extension-sp-database' || s.uiKind==='extension-sp-database' || /__dshInstallExtensionHost\b/.test(s.content || ''));
+			const features=scripts.map(s=>s.stFeatures||(s.sourceDigest&&!s.content ?
+				{modules:true,dom:true,whitebox:true} : tavernStFeatures(s.content||'')));
+			const card=unknown||(!github&&!sp);
+			const esm=card && features.some(f=>f.modules);
+			const dom=card && features.some(f=>f.dom);
 			const metadata = {
+				...(esm ? {stModules:tavernStModuleCatalog()} : {}),
 				token: String(input && input.token || ""),
 				relayEvents: input.relayEvents === true,
 		                background: input.background === true,
@@ -11949,7 +13146,7 @@ function tavernFrameAssetBootstrap(access) {
 		                extensionDownloads:scripts.some(s=>s.uiKind==='extension-github'),
 		                trustedHostDocument: input.trustedCardMode===true&&!scripts.some(s=>s.uiKind||s.originalUi),
 		                trustedResource:input.trustedCardMode === true,
-		                requiresComposer: (input.background!==true||input.persistentOwner===true&&scripts.length===1&&scripts[0].id==='extension-sp-database') && !input.previewScope && scripts.some(s=>s.uiKind||s.originalUi||/\b(send_textarea|send_but)\b/.test(s.content||"")),
+		                requiresComposer: (input.background!==true||input.persistentOwner===true&&scripts.length===1&&scripts[0].id==='extension-sp-database') && !input.previewScope && scripts.some((s,i)=>s.uiKind||s.originalUi||features[i].composer),
 				officialMvu: input.officialMvu === true || scripts.some(function (script) { return script && ["official-mvu", "card-mvu"].includes(script.system); }),
 		                mvuCoreId: input.mvuCoreId || scripts.find(script => ["official-mvu", "card-mvu"].includes(script.system))?.id || "",
 		                mvuReady: input.mvuReady && typeof input.mvuReady === "object" ? { events: Object.assign({}, input.mvuReady.events) } : null,
@@ -11980,11 +13177,12 @@ function tavernFrameAssetBootstrap(access) {
 				+ 'installCompatibility:' + installTavernCompatibilityDiagnostics.toString() + ','
 				+ 'createChatData:' + createTavernChatDataFacade.toString() + ','
 		                + 'installSlash:function(options){return (' + installTavernSlash.toString() + ')(Object.assign({},options,{syntax:(' + createTavernSlashSyntax.toString() + ')()}));},assertSlash:' + assertTavernFrameSlash.toString() + ','
-		                + 'installExtensionHost:' + installTavernExtensionHost.toString() + ','
-		                + 'createSpAuthorityBridge:' + createTavernSpAuthorityBridge.toString() + ','
-		                + 'connectSpSingleAuthority:' + connectTavernSpSingleAuthority.toString() + ','
-		                + 'createCocktailChatView:' + createCocktailChatView.toString() + ','
-		                + 'installGithubExtensionHost:' + installTavernGithubExtensionHost.toString() + ','
+		                + (esm || github ? 'installStModules:' + installTavernStModules.toString() + ',' : '')
+		                + (card && features.some(f=>f.whitebox) ? 'installWhitebox:' + installTavernWhitebox.toString() + ',' : '')
+		                + (dom ? 'installStDom:' + installTavernStDom.toString() + ',' : '')
+		                + (sp || github ? 'installExtensionHost:' + installTavernExtensionHost.toString() + ',' : '')
+		                + (sp ? 'createSpAuthorityBridge:' + createTavernSpAuthorityBridge.toString() + ',connectSpSingleAuthority:' + connectTavernSpSingleAuthority.toString() + ',' : '')
+		                + (github ? 'createCocktailChatView:' + createCocktailChatView.toString() + ',installGithubExtensionHost:' + installTavernGithubExtensionHost.toString() + ',' : '')
 		                + 'createDatabaseBridge:' + createTavernDatabaseBridge.toString() + ','
 		                + 'installUtilities:' + installTavernHelperUtilities.toString() + ','
 		                + 'installWorldbookLibrary:' + installTavernWorldbookLibrary.toString() + ','
@@ -12221,7 +13419,10 @@ function tavernFrameAssetBootstrap(access) {
                 return container;
             }
 			function decorateHelperContext(value, fallback) {
-				const context = clone(value && typeof value === "object" ? value : {});
+				const source = value && typeof value === "object" ? value : {};
+				const history = Array.isArray(source.messages) && Object.isFrozen(source.messages) && options?.spOwned === true
+					&& options.isOwnedHistory?.(source.messages) && !("toJSON" in Object.prototype || "toJSON" in Array.prototype) ? source.messages : null;
+				const context = clone(history ? {...source, messages: []} : source);
                 // The host view has a single global regex copy; the ST frame API
                 // still exposes extension_settings.regex as an ordinary property.
                 if(value?.extensionSettings&&Object.hasOwn(value.extensionSettings,'regex'))context.extensionSettings={...context.extensionSettings,regex:clone(value.extensionSettings.regex)};
@@ -12235,12 +13436,14 @@ function tavernFrameAssetBootstrap(access) {
 				if (!context.scriptVariables || typeof context.scriptVariables !== "object") context.scriptVariables = clone(previous.scriptVariables || {});
 				context.playerName = String(context.playerName || "你");
 				context.characterName = String(context.characterName || context.character && context.character.name || "角色");
-				for (const message of Array.isArray(context.messages) ? context.messages : []) {
+				function decorate(message) {
 					message.is_user = message.role === "user";
 					message.is_system = message.role === "system";
 					if (!message.name) message.name = message.is_user ? context.playerName : context.characterName;
 					message.mes = String(message.message || "");
 				}
+				if (history) context.messages = decorateOwnedHistory(history, context, decorate);
+				else for (const message of Array.isArray(context.messages) ? context.messages : []) decorate(message);
 				return context;
 			}
 			let helperContextMemo=null;
@@ -12594,7 +13797,8 @@ function tavernFrameAssetBootstrap(access) {
 					// The official updater reads the command asynchronously. Ordinary view refreshes
                     // may update variables and other rows while this event is in flight.
                     const row = name === "MESSAGE_RECEIVED" && eventId.startsWith("mvu:") && onlyScriptIds?.includes(record.mvuCoreId) ? context?.messages?.[args[0]] : null;
-                    post(record, { type: "dsh-tavern-helper-event", eventId: eventId, name: name, args: clone(args), ...(row ? {mvuMessage:{id:row.message_id,swipe:Number(row.swipe_id||0),text:row.message}} : {}), excludedScriptIds:clone(excludedScriptIds||[]),onlyScriptIds:clone(onlyScriptIds||null), reentrantParentId: relay?.ancestors.findLast(item => item.record === record)?.eventId });
+                    const baseline = row && context.messages[context.dshMvuBaselineId];
+                    post(record, { type: "dsh-tavern-helper-event", eventId: eventId, name: name, args: clone(args), ...(row ? {mvuMessage:{id:row.message_id,swipe:Number(row.swipe_id||0),text:row.message,baselineId:baseline?.message_id,baselineSwipe:Number(baseline?.swipe_id||0),baseline:baseline?.variables}} : {}), excludedScriptIds:clone(excludedScriptIds||[]),onlyScriptIds:clone(onlyScriptIds||null), reentrantParentId: relay?.ancestors.findLast(item => item.record === record)?.eventId });
 				});
                 // A failed callback or destroyed iframe can finish before an
                 // accepted save. Keep its Host work busy until those receipts exit.
@@ -13056,7 +14260,7 @@ function tavernFrameAssetBootstrap(access) {
                     const fingerprint = group.scripts.map(script => script.id + '\n' + (script.sourceDigest || script.content)+'\nstartup='+JSON.stringify(script.mvuInitialization||null)+'\nremoteSp='+String(script.remoteSp===true)).join('\n---\n') + '\ntrusted=' + String(groupTrusted) + '\nchat=' + String(context.chatId || '') + '\nlifecycle=' + Number(context.lifecycleRevision || 0) + '\npolicy=' + JSON.stringify(policy) + '\nmvu=' + JSON.stringify(mvuDependency);
                     let record = records.get(id);
                     if(record && record.fingerprint !== fingerprint) { removeRecord(id); record = null; }
-                    
+
                     if(!record) record = createRecord(nextSessionId, group.scripts, context, groupTrusted, id, group.kind, policy);
                     else { if(record.context!==context){record.context = context; post(record, {type:'dsh-tavern-helper-context', context});}
                         for(const event of queuedEvents) if(record.subscriptionsReady && record.subscriptions.has(String(event.name))) post(record,{type:'dsh-tavern-helper-event', name:event.name, args:event.args}); }
@@ -13618,7 +14822,15 @@ function tavernFrameAssetBootstrap(access) {
 					const downloadPaused = record?.mvuLoadState?.phase === "failed" && record.mvuLoadState.canRetry === true;
 					const ownedInitializationError=(options?.ownedSp===true||options?.spOwned===true)?[...records.values()].filter(item=>!item.remoteOwner).map(item=>item.scripts.get('extension-sp-database')).find(script=>script?.initializationFailed):null;
 					const initializationError = ownedInitializationError?String(ownedInitializationError.initializationError||'SP 原包初始化失败'):downloadPaused ? "" : mvuInitializationError(record);
-					return { sessionId: activeSessionId, lifecycleRevision:Number(record?.context?.lifecycleRevision||0), ...((options?.ownedSp===true||options?.spOwned===true)?{spDatabaseReady:[...records.values()].some(item=>!item.remoteOwner&&item.scripts.has('extension-sp-database')&&item.databaseReady===true)}:{}), ...(mvuCompanionFailure()?{initializationBlocked:true,initializationBlockReason:mvuCompanionFailure()}:{}), frameCount: records.size, scriptIds: scripts.map(function (script) { return script.id; }), localScriptIds:[...records.values()].filter(record=>!record.remoteOwner).flatMap(record=>[...record.scripts.keys()]), scripts: scripts, ...(record && record.mvuCoreId ? { mvuDataReady: mvuDataReady(record), mvuVersionSelection:record.mvuVersionSelection } : {}), ...(record && record.mvuLoadState ? { mvuLoadState: record.mvuLoadState } : {}), ...(mvuCoreFailed ? { mvuCoreFailed: true } : {}), ...(initializationError ? { initializationError: initializationError } : {}) };
+					// Successful startup is stronger than subscription readiness. An
+					// in-flight or failed CHAT_CHANGED must not consume CHAT_CREATED.
+					const localRecords = [...records.values()].filter(item=>!item.remoteOwner);
+					const readyChat = localRecords[0]?.context?.chatId;
+					const chatReadyId = readyChat && localRecords.every(item=>item.context?.chatId===readyChat &&
+						item.readyAnnounced && item.subscriptionsReady && !item.initializationWorkPending &&
+						!item.initializationWorkFailed && !item.initializationWorkWaiting && !item.initializationWorkTimedOut && !item.initializationFailed &&
+						[...item.scripts.values()].every(script=>script.subscriptionsReady && !script.initializationFailed)) ? readyChat : '';
+					return { sessionId: activeSessionId, chatReadyId, lifecycleRevision:Number(record?.context?.lifecycleRevision||0), ...((options?.ownedSp===true||options?.spOwned===true)?{spDatabaseReady:[...records.values()].some(item=>!item.remoteOwner&&item.scripts.has('extension-sp-database')&&item.databaseReady===true)}:{}), ...(mvuCompanionFailure()?{initializationBlocked:true,initializationBlockReason:mvuCompanionFailure()}:{}), frameCount: records.size, scriptIds: scripts.map(function (script) { return script.id; }), localScriptIds:[...records.values()].filter(record=>!record.remoteOwner).flatMap(record=>[...record.scripts.keys()]), scripts: scripts, ...(record && record.mvuCoreId ? { mvuDataReady: mvuDataReady(record), mvuVersionSelection:record.mvuVersionSelection } : {}), ...(record && record.mvuLoadState ? { mvuLoadState: record.mvuLoadState } : {}), ...(mvuCoreFailed ? { mvuCoreFailed: true } : {}), ...(initializationError ? { initializationError: initializationError } : {}) };
 				}
 			});
 		}
@@ -13773,6 +14985,7 @@ function tavernFrameAssetBootstrap(access) {
 				lease = { sessionId: sessionId, id: hostWindow.crypto && typeof hostWindow.crypto.randomUUID === "function" ? hostWindow.crypto.randomUUID() : String(Date.now()) + ":" + String(Math.random()) };
 				const currentLease = lease;
 				runtime = createRuntime({
+                    isOwnedHistory: options?.isOwnedHistory,
                     window: hostWindow, spOwned:options?.spOwned===true||options?.ownedSp===true, background:options?.background===true, persistentOwner:options?.persistentOwner===true||options?.spOwned===true||options?.ownedSp===true, rpc: (method,args,id,requestOptions)=>{
                         if(currentLease.quarantined&&!(currentLease.recoveryToken&&monotonicNow()<currentLease.recoveryDeadline&&args.spRecoveryToken===currentLease.recoveryToken&&args.scriptId==='extension-sp-database'&&['saveTavernChatData','saveTavernExtensionSettings','publishTavernSpAuthorityCache','assertTavernSpOwnedTask','prepareTavernSpOwnedSaveRetry','checkpointTavernSpOwnedTask'].includes(method)&&(!currentLease.recoveryTaskId||!args.payload?.taskId||args.payload.taskId===currentLease.recoveryTaskId)&&(method!=='checkpointTavernSpOwnedTask'||['completed','failed'].includes(args.payload?.phase))))return Promise.reject(new Error('SP 执行已隔离，仅允许显式保存重试（RPC: '+method+'; recoveryToken: '+(args.spRecoveryToken?'present':'missing')+'; recoveryWindow: '+(currentLease.recoveryToken&&monotonicNow()<currentLease.recoveryDeadline?'valid':'expired')+'）'));
                         return invoke(method,{...args,runtimeId:currentLease.id},id,requestOptions);
@@ -13809,7 +15022,7 @@ function tavernFrameAssetBootstrap(access) {
 				const controller = typeof Controller === "function" ? new Controller() : null;
 				let deadlineTimer = null;
 				const request = Promise.resolve().then(function () {
-						return invoke(method, Object.assign({ runtimeId: currentLease.id,leaseProtocol:2, ready: tavernScriptRuntimeReady(inspection), mvuValidation:{cardPendingVersion:1,cardPendingScopeVersion:1,blocked:inspection.initializationBlocked===true,reason:inspection.initializationBlockReason||"",lifecycleRevision:inspection.lifecycleRevision||0,generalReady:tavernScriptGeneralReady(inspection)}, ...(inspection.initializationError ? { initializationError: inspection.initializationError } : {}) }, extra || {}), currentLease.sessionId, controller ? { signal: controller.signal } : undefined);
+						return invoke(method, Object.assign({ runtimeId: currentLease.id,leaseProtocol:2, ready: tavernScriptRuntimeReady(inspection), mvuValidation:{cardPendingVersion:1,cardPendingScopeVersion:1,...(inspection.chatReadyId?{chatReadyId:inspection.chatReadyId}:{}),blocked:inspection.initializationBlocked===true,reason:inspection.initializationBlockReason||"",lifecycleRevision:inspection.lifecycleRevision||0,generalReady:tavernScriptGeneralReady(inspection)}, ...(inspection.initializationError ? { initializationError: inspection.initializationError } : {}) }, extra || {}), currentLease.sessionId, controller ? { signal: controller.signal } : undefined);
 				});
 				const deadline = new Promise(function (_resolve, reject) {
 					deadlineTimer = hostWindow.setTimeout(function () {
@@ -13861,10 +15074,12 @@ function tavernFrameAssetBootstrap(access) {
 						currentEvent = result && result.event;
 						leaseToken = String(result && result.leaseToken || "");
 						if (active && currentEvent) {
+                            if(currentEvent.createdChatId && currentRuntime.inspect().chatReadyId!==currentEvent.createdChatId)throw Error('建局任务对应的聊天已变化');
                             const displayJob=currentEvent.displayedMessage?displayedQueue.take(currentEvent.id,currentEvent.displayedMessage):null;
                             if(currentEvent.displayedMessage&&!displayJob)throw new Error('正文显示目标已退出，工作未执行');
 							const started = await invokeWithDeadline("startTavernScriptWork", currentLease, currentRuntime.inspect(), { eventId: currentEvent.id, leaseToken: leaseToken });
 							if (!started || started.started !== true) throw new Error("Tavern Script 工作租约已失效");
+							if(currentEvent.createdChatId && (started.alreadyStarted || currentRuntime.inspect().chatReadyId!==currentEvent.createdChatId))throw Error('建局任务已开始或聊天已变化，拒绝重复执行');
 							currentLease.workDeadline=monotonicNow()+(Number(currentEvent.executionBudgetMs)||91000);
                             let args;
                             if(displayJob){
@@ -14611,6 +15826,7 @@ function tavernFrameAssetBootstrap(access) {
                     frameVisibility.get(data.token)?.sync();
 					sendFontSize(sourceDocument);
 					sendContext(sourceDocument, "ready");
+                    if (sourceDocument === visible || sourceDocument === pending && pending.key === desired.key) props.onBodyReady?.();
 					if (sourceDocument === pending && pending.key === desired.key) {
 						rememberHeight(pending, pending.height || restoredTavernFrameHeight(pending.heightKey, pending.content));
 						touchRelay.stop();
@@ -15227,7 +16443,7 @@ function tavernFrameAssetBootstrap(access) {
 					: h(NativeMulticolorInput, { key: index, text: part.text, sessionId: options.sessionId });
 				if (part.kind === "markdown") return h(TavernColoredMarkdown, { key: index, foldCode:options.foldCode, text: String(part.text || ""), streaming: options.streaming, labels: { code: options.codeLabels, footnotes: "脚注" }, codeLabels: options.codeLabels, fileMentions: options.mentions });
 				const content = String(part.content !== undefined ? part.content : part.html || "");
-				return h(TavernMessageHtmlGate, { key: String(options.sessionId) + ":" + options.turn + ":" + index, turn: options.turn, streaming: options.streaming, openingPreview: options.openingPreview, recentStoryTurns: options.htmlRecentStoryTurns, openingStoryTurns: options.htmlOpeningStoryTurns, legacyAutomatic: options.legacyHtmlAutomatic, frameProps: { content: content, sessionId: options.sessionId, turn: options.turn, partIndex: index, helperContext: options.helperContext, openingPreview: options.openingPreview, onSelectOpening: options.onSelectOpening, onSubmitOpening: options.onSubmitOpening, trustedCardMode: options.trustedCardMode, eager: options.eagerFrame, executeSlash: options.executeSlash } });
+				return h(TavernMessageHtmlGate, { key: String(options.sessionId) + ":" + options.turn + ":" + index, turn: options.turn, streaming: options.streaming, openingPreview: options.openingPreview, recentStoryTurns: options.htmlRecentStoryTurns, openingStoryTurns: options.htmlOpeningStoryTurns, legacyAutomatic: options.legacyHtmlAutomatic, frameProps: { content: content, onBodyReady: options.onBodyReady, sessionId: options.sessionId, turn: options.turn, partIndex: index, helperContext: options.helperContext, openingPreview: options.openingPreview, onSelectOpening: options.onSelectOpening, onSubmitOpening: options.onSubmitOpening, trustedCardMode: options.trustedCardMode, eager: options.eagerFrame, executeSlash: options.executeSlash } });
 			});
 		}
 
@@ -15245,8 +16461,8 @@ function tavernFrameAssetBootstrap(access) {
 			const codeLabels = { copyLabel: translate("copy"), copiedLabel: translate("copied") };
 			const rendered = [];
             const textIndexes=blocks.map((block,index)=>block?.kind==='text'?index:-1).filter(index=>index>=0);
-            const groupedDisplay=input.displayedMessage && (input.projection || textIndexes.every((index,at)=>!at||index===textIndexes[at-1]+1));
-            const displayKey=groupedDisplay && JSON.stringify([input.displayedMessage.sessionId,input.displayedMessage.messageId,input.displayedMessage.lifecycleRevision,input.displayedMessage.bodyId,input.displayedMessage.swipeId,input.projection?.displayText ?? textIndexes.map(index=>String(blocks[index].text||''))]);
+            const groupedDisplay=!!input.projection || textIndexes.every((index,at)=>!at||index===textIndexes[at-1]+1);
+            const displayKey=groupedDisplay && input.displayedMessage && JSON.stringify([input.displayedMessage.sessionId,input.displayedMessage.messageId,input.displayedMessage.lifecycleRevision,input.displayedMessage.bodyId,input.displayedMessage.swipeId,input.projection?.displayText ?? textIndexes.map(index=>String(blocks[index].text||''))]);
 			let projected = false;
 			for (let index = 0; index < blocks.length; index += 1) {
 				const block = blocks[index];
@@ -15255,11 +16471,23 @@ function tavernFrameAssetBootstrap(access) {
 					if (input.projection && projected) continue;
                     if(groupedDisplay && !input.projection && index!==textIndexes[0])continue;
 					const projection = input.projection;
-					const textNode = projection ? h(React.Fragment, null, renderTavernProjection(projection, { streaming: input.streaming, foldCode:input.foldCode, codeLabels: codeLabels, mentions: input.mentions, sessionId: input.sessionId, turn: input.turn, helperContext: input.helperContext, trustedCardMode: input.trustedCardMode, eagerFrame: input.eagerFrame, htmlRecentStoryTurns: input.htmlRecentStoryTurns, htmlOpeningStoryTurns: input.htmlOpeningStoryTurns, legacyHtmlAutomatic: input.legacyHtmlAutomatic, executeSlash: input.executeSlash }))
-                        : groupedDisplay ? h(React.Fragment,null,textIndexes.map(part=>h(TavernColoredMarkdown,{key:part,foldCode:input.foldCode,text:String(blocks[part].text||''),streaming:input.streaming,labels:{code:codeLabels,footnotes:'脚注'},codeLabels,fileMentions:input.mentions})))
-                        : h(TavernColoredMarkdown, { foldCode:input.foldCode,text: String(block.text || ""), streaming: input.streaming, labels: { code: codeLabels, footnotes: "脚注" }, codeLabels: codeLabels, fileMentions: input.mentions });
-                    const identity = groupedDisplay && Object.assign({},input.displayedMessage,{key:displayKey});
-                    rendered.push(identity ? h(TavernDisplayedMessage,{key:index,identity},textNode) : h(React.Fragment,{key:index},textNode));
+                    // Preserve the same wrapper, text key and Markdown component from the
+                    // first delta through the final, possibly later, display projection.
+                    const markdown = (part,key) => h(TavernColoredMarkdown,{key,foldCode:input.foldCode,text:String(blocks[part].text||''),streaming:input.streaming,labels:{code:codeLabels,footnotes:'脚注'},codeLabels,fileMentions:input.mentions});
+                    if (!groupedDisplay) rendered.push(markdown(index,index));
+                    else {
+                        const parts = projection && renderTavernProjection(projection, {
+                            streaming:input.streaming,foldCode:input.foldCode,codeLabels,mentions:input.mentions,
+                            sessionId:input.sessionId,turn:input.turn,helperContext:input.helperContext,
+                            trustedCardMode:input.trustedCardMode,eagerFrame:input.eagerFrame,
+                            htmlRecentStoryTurns:input.htmlRecentStoryTurns,htmlOpeningStoryTurns:input.htmlOpeningStoryTurns,
+                            legacyHtmlAutomatic:input.legacyHtmlAutomatic,executeSlash:input.executeSlash,onBodyReady:input.onBodyReady
+                        });
+                        const identity = input.displayedMessage && {...input.displayedMessage,key:displayKey};
+                        const waiting = input.onBodyReady && parts?.length && parts.every(part=>part.type===TavernMessageHtmlGate);
+                        const children = !parts ? textIndexes.map(markdown) : waiting ? [...textIndexes.map(markdown),...parts] : parts;
+                        rendered.push(h(TavernDisplayedMessage,{key:'body',identity},children));
+                    }
 					projected = true;
 					continue;
 				}
@@ -15582,22 +16810,42 @@ function tavernFrameAssetBootstrap(access) {
 				const liveState = useLiveTavernView(props.sessionId, revision);
 				const nativeMessage = tavernNativeMessageState(liveState.view, data, tavernStoryTurnForDshTurn(liveState.view, turn));
 				const storyTurn = nativeMessage.turn;
+                const stream = React.useRef(null);
+                const [presented, setPresented] = React.useState(null);
+                const streamKey = JSON.stringify([props.sessionId,turn,data.step,props.node.key]);
+                React.useLayoutEffect(() => {
+                    if (!settled) {
+                        stream.current = data.blocks?.some(part => part.kind==='text' && part.text?.trim())
+                            ? {key:streamKey,bodyId:liveState.view?.nativeBodyMessageIds?.[storyTurn]} : null;
+                    } else if (stream.current && stream.current.key===streamKey) {
+                        if (stream.current.finalId && stream.current.finalId!==data.finalNode?.messageId) stream.current=null;
+                        else stream.current.finalId=data.finalNode?.messageId;
+                    }
+                },[data,settled,streamKey]);
+                const pendingStream = settled && stream.current?.key===streamKey &&
+                    (!stream.current.finalId || stream.current.finalId===data.finalNode?.messageId) && data.status!=='interrupted';
 				const sessionTransitioning = React.useSyncExternalStore(tavernSessionTransition.subscribe, tavernSessionTransition.getSnapshot, tavernSessionTransition.getSnapshot);
-					const projection = settled ? tavernProjectionForTurn(liveState.view, storyTurn) : null;
-					const mvuReceipt = settled ? tavernMvuReceiptForTurn(liveState.view, storyTurn) : null;
+					let projection = settled ? tavernProjectionForTurn(liveState.view, storyTurn) : null;
+					let mvuReceipt = settled ? tavernMvuReceiptForTurn(liveState.view, storyTurn) : null;
 					const latestProjectionTurn = tavernTurnViewIndex(liveState.view).latestProjectionTurn;
 				const tail = props.useTurnData("turn-tail");
 				const owner = React.useMemo(function () {
 					if (!turnRef || turnRef.status !== "closed" || !data.finalNode || !tail || !tail.closing || tail.closing.finalNode.seq !== data.finalNode.seq) return undefined;
 					return { turn: turnRef, seq: data.finalNode.seq, openFile: props.openFile };
 				}, [turnRef, data.finalNode, tail, props.openFile]);
-				const mentions = React.useMemo(function () { return owner === undefined ? undefined : props.fileMentions(owner); }, [owner, props.fileMentions]);
+				const mentions = React.useMemo(function () { return owner === undefined ? undefined : props.fileMentions?.(owner); }, [owner, props.fileMentions]);
 				if (nativeMessage.hidden || (props.node.kind === 'tavern-opening-display' && !projection)) return null;
 				// The preparation dialog already owns the live opening preview. Replaying it
 				// without a session context here would execute card scripts a second time.
                 const bodyId = liveState.view && isPlayMode(liveState.view.mode) && liveState.view.nativeBodyMessageIds && liveState.view.nativeBodyMessageIds[storyTurn];
                 const logicalId = liveState.view?.tavernHelper?.turnMessageIds?.[String(storyTurn)];
                 const adopted = settled && !!bodyId && bodyId === data.finalNode?.messageId;
+                // A preceding snapshot (e.g. regeneration) may still claim the old id.
+                // Never give it the new stream's display events or script identity.
+                const awaitingAdoption = pendingStream && !adopted && bodyId === stream.current.bodyId &&
+                    (!tail?.closing || tail.closing.finalNode?.seq===data.finalNode?.seq);
+                const ownsReply = adopted || !tail?.closing || tail.closing.finalNode?.seq===data.finalNode?.seq;
+                if (awaitingAdoption || !ownsReply) { projection = null; mvuReceipt = null; }
                 const displayedMessage = adopted && !sessionTransitioning && liveState.view?.tavernRuntimePolicy?.trustedCardMode && Number.isInteger(logicalId) && logicalId>=0
                     ? {sessionId:props.sessionId,messageId:logicalId,lifecycleRevision:Number(liveState.view.tavernHelper?.lifecycleRevision||0),bodyId,swipeId:Number(liveState.view.tavernHelper?.messages?.[logicalId]?.swipe_id||0),messageText:String(liveState.view.tavernHelper?.messages?.[logicalId]?.message||'')} : null;
 				const rendered = sessionTransitioning ? [React.createElement("div", { key: "switching", className: "dsh-tavern-session-switching", role: "status" }, "正在完成游戏初始化…")] : renderTavernAssistantBlocks({
@@ -15617,13 +16865,14 @@ function tavernFrameAssetBootstrap(access) {
 					renderMessageImages: props.renderMessageImages,
 					mentions: mentions,
 					t: props.t,
+                    onBodyReady: pendingStream && projection && presented!==streamKey && storyTurn===latestProjectionTurn ? ()=>setPresented(streamKey) : null,
                     displayedMessage
 				});
-				if (settled && bodyId && data.finalNode && bodyId !== data.finalNode.messageId) return null;
+				if (settled && bodyId && data.finalNode && !adopted && !awaitingAdoption) return null;
 				if (!(data.status === "running" || data.status === "interrupted" || rendered.length > 0)) return null;
 				const mvuReceiptNode = mvuReceipt ? React.createElement(TavernMvuReceipt, { receipt: mvuReceipt, sessionId: props.sessionId, turn: storyTurn, canRetry: storyTurn === liveState.view?.latestAssistantTurn }) : null;
 				const sceneImagesEnabled = Boolean(liveState.view && liveState.view.releaseCapabilities && liveState.view.releaseCapabilities.sceneImages);
-				const illustration = sceneImagesEnabled && settled && storyTurn > 0 && isPlayMode(liveState.view && liveState.view.mode) && !sessionTransitioning ? React.createElement(SceneIllustration, { key: props.sessionId + ":" + storyTurn, sessionId: props.sessionId, turn: storyTurn }) : null;
+				const illustration = sceneImagesEnabled && settled && ownsReply && !awaitingAdoption && storyTurn > 0 && isPlayMode(liveState.view && liveState.view.mode) && !sessionTransitioning ? React.createElement(SceneIllustration, { key: props.sessionId + ":" + storyTurn, sessionId: props.sessionId, turn: storyTurn }) : null;
 				return React.createElement(TavernSpCarrierSurface,{identity:adopted&&!sessionTransitioning&&Number.isInteger(logicalId)?{sessionId:props.sessionId,messageId:logicalId,lifecycleRevision:Number(liveState.view?.tavernHelper?.lifecycleRevision||0),bodyId,swipeId:Number(liveState.view?.tavernHelper?.messages?.[logicalId]?.swipe_id||0)}:null},React.createElement("div", { className: "dsh-tavern-assistant", "data-streaming": data.status === "running" || undefined }, rendered, illustration, mvuReceiptNode, adopted && !sessionTransitioning && liveState.view.replySwipes?.[storyTurn] ? React.createElement(ReplySwipeControl,{sessionId:props.sessionId,row:liveState.view.replySwipes[storyTurn]}) : null));
 			}
 			function TavernForkAssistantAction(props) {
@@ -15799,24 +17048,48 @@ function tavernFrameAssetBootstrap(access) {
 			if (sessionIds.length) window.dispatchEvent(new CustomEvent("dsh-tavern-chats-removed", { detail: { sessionIds } }));
 		}
 
-		function filterOrganizedCards(cards, filter, query) {
+		function readTavernGalleryFilter(place) {
+		  let value
+		  try { value = JSON.parse(tavernPreferenceStorage('getItem', 'dsh-tavern-gallery-' + place)) } catch {}
+		  return {
+		    filter: typeof value?.filter === 'string' && /^(?:\*|favorites|group:.*)$/.test(value.filter) ? value.filter : '*',
+		    query: typeof value?.query === 'string' ? value.query : '',
+		    tags: Array.isArray(value?.tags) ? value.tags.filter(tag => typeof tag === 'string' && tag) : [],
+		    match: ['all','none'].includes(value?.match) ? value.match : 'any',
+		    gallery: value?.gallery !== false
+		  }
+		}
+
+		function filterOrganizedCards(cards, filter, query, tags = [], match = 'any') {
 		  const needle = query.trim().toLocaleLowerCase();
 		  return cards.filter(card => (!needle || (card.name + ' ' + card.path).toLocaleLowerCase().includes(needle))
+		    && (!tags.length || (match === 'all' ? tags.every(tag => card.tags?.includes(tag))
+		      : tags.some(tag => card.tags?.includes(tag)) === (match !== 'none')))
 		    && (filter === '*' || (filter === 'favorites' ? card.starred : (card.group || '') === filter.slice(6))));
 		}
 
-		function useCardOrganization(cards, busy, refresh, onError, batch) {
+		function useCardOrganization(cards, busy, refresh, onError, batch, place = 'library') {
 		  const askConfirm = useTavernConfirm('card-organization');
 		  const h = React.createElement;
 		  const [groups, setGroups] = React.useState([]);
-		  const [query, setQuery] = React.useState('');
-		  const [filter, setFilter] = React.useState('*');
+		  const [initial] = React.useState(() => readTavernGalleryFilter(place));
+		  const [query, setQuery] = React.useState(initial.query);
+		  const [filter, setFilter] = React.useState(initial.filter);
+		  const [tags, setTags] = React.useState(initial.tags);
+		  const [match, setMatch] = React.useState(initial.match);
+		  const [gallery, setGallery] = React.useState(initial.gallery);
+		  const available = React.useMemo(() => [...new Set(cards.flatMap(card => card.tags || []))].sort((a,b) => a.localeCompare(b,'zh-CN')), [cards]);
+		  React.useEffect(() => {
+		    if (cards.length && !cards.some(card => card.readError)) setTags(active => active.some(tag => !available.includes(tag)) ? active.filter(tag => available.includes(tag)) : active);
+		  }, [available]);
+		  React.useEffect(() => {
+		    tavernPreferenceStorage('setItem', 'dsh-tavern-gallery-' + place, JSON.stringify({filter, query, tags, match, gallery}));
+		  }, [filter, query, tags, match, gallery, place]);
 		  const [managing, setManaging] = React.useState(false);
 		  const [addingGroup, setAddingGroup] = React.useState(null);
 		  const [addQuery, setAddQuery] = React.useState('');
 		  const [addPaths, setAddPaths] = React.useState([]);
 		  const [addError, setAddError] = React.useState('');
-		  const menu = React.useRef(null);
 		  const manager = React.useRef(null);
 		  const [saving, setSaving] = React.useState(false);
 		  const running = React.useRef(false);
@@ -15850,46 +17123,43 @@ function tavernFrameAssetBootstrap(access) {
 		    });
 		  }
 		  const disabled = busy || saving;
-		  const visible = filterOrganizedCards(cards, filter, query);
+		  const visible = filterOrganizedCards(cards, filter, query, tags, match);
+		  const active = query || filter !== '*' || tags.length;
+		  function resetFilters() { setQuery(''); setTags([]); setFilter('*'); setMatch('any'); }
+		  function tagPicker() {
+		    if (!available.length && !tags.length) return null;
+		    const labels = {any:'满足任一', all:'同时满足', none:'排除所选'};
+		    return h('details', {className:'dsh-tag-picker'},
+		      h('summary', null, tags.length ? labels[match] + ' · ' + tags.join('、') : '筛选标签'),
+		      h('div',{className:'dsh-tag-options'},
+		        h('select', {'aria-label':'标签匹配方式',value:match,onChange:e=>setMatch(e.target.value)},
+		          ...Object.entries(labels).map(([value,label])=>h('option',{key:value,value},label))),
+		        ...available.map(tag => h('button',{type:'button',key:tag,'aria-pressed':tags.includes(tag),
+		          onClick:()=>setTags(prev=>prev.includes(tag)?prev.filter(t=>t!==tag):[...prev,tag])},tag))));
+		  }
 		  function options() {
 		    return [h('option', { key: '', value: 'group:' }, '未分组'), ...groups.map(group => h('option', { key: group, value: 'group:' + group }, group))];
 		  }
-		  function closeMenu() { if (menu.current) menu.current.open = false; }
 		  function toolbar() {
 		    const choices = [{ value: '*', label: '全部' }, { value: 'favorites', label: '收藏' },
 		      { value: 'group:', label: '未分组' }, ...groups.map(group => ({ value: 'group:' + group, label: group }))];
 		    const selected = choices.find(choice => choice.value === filter)?.label || '全部';
 		    return h(React.Fragment, null,
 		      h('div', { className: 'dsh-tavern-card-organization' },
-		        h('details', { ref: menu, className: 'dsh-tavern-group-picker', onToggle: event => {
-		          const root = event.currentTarget;
-		          if (event.target !== root) return;
-		          const popup = root.querySelector('.dsh-tavern-group-menu');
-		          if (typeof popup.showPopover !== 'function') return;
-		          if (!root.open) { if (popup.matches(':popover-open')) popup.hidePopover(); return; }
-		          popup.showPopover();
-		          const rect = root.querySelector('summary').getBoundingClientRect();
-		          const height = Math.max(80, window.innerHeight - 24);
-		          popup.style.maxHeight = height + 'px';
-		          const bounds = popup.getBoundingClientRect();
-		          popup.style.left = Math.max(12, Math.min(rect.left, window.innerWidth - bounds.width - 12)) + 'px';
-		          popup.style.top = Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - bounds.height - 12)) + 'px';
-		        }, onBlur: event => {
-		          if (!event.currentTarget.contains(event.relatedTarget)) closeMenu();
-		        }, onKeyDown: event => { if (event.key === 'Escape') { closeMenu(); menu.current.querySelector('summary').focus(); } } },
-		          h('summary', { 'aria-label': '选择分组：' + selected }, h('span', null, selected), h('span', { 'aria-hidden': true }, '⌄')),
-		          h('div', { className: 'dsh-tavern-group-menu',
-		            ...(typeof HTMLElement !== 'undefined' && 'showPopover' in HTMLElement.prototype ? { popover: 'auto' } : {}),
-		            onToggle: event => { if (event.newState === 'closed' || event.nativeEvent?.newState === 'closed') event.currentTarget.closest('details').open = false; }
-		          },
+		        h(TavernDetailsMenu,{className:'dsh-tavern-group-picker',title:'选择分组：'+selected,label:h(React.Fragment,null,h('span',null,selected),h('span',{'aria-hidden':true},'⌄')),menuClass:'dsh-tavern-group-menu'},
 		            h('div', { className: 'dsh-tavern-group-options' }, choices.map(choice => h('button', {
 		              key: choice.value, type: 'button', 'aria-pressed': filter === choice.value,
-		              onClick: () => { setFilter(choice.value); closeMenu(); }
+		              onClick: () => { setFilter(choice.value); }
 		            }, h('span', { 'aria-hidden': true }, filter === choice.value ? '✓' : ''), choice.label))),
 		            h('div', { className: 'dsh-tavern-group-menu-footer' },
-		              h('button', { type: 'button', disabled, onClick: () => { closeMenu(); void nameGroup(); } }, '＋ 创建分组'),
-		              h('button', { type: 'button', onClick: () => { closeMenu(); setManaging(true); } }, '管理分组')))),
+		              h('button', { type: 'button', disabled, onClick: () => { void nameGroup(); } }, '＋ 创建分组'),
+		              h('button', { type: 'button', onClick: () => { setManaging(true); } }, '管理分组'))),
 		        h('input', { className: 'dsh-tavern-library-search', value: query, placeholder: '搜索人物卡', 'aria-label': '搜索人物卡', onChange: event => setQuery(event.target.value) })),
+		      h('div',{className:'dsh-gallery-tools'},
+		        tagPicker(),
+		        h('span',{role:'status'}, visible.length+' / '+cards.length+' 张'),
+		        active ? h('button',{type:'button',className:'dsh-tavern-btn',onClick:resetFilters},'清空筛选') : null,
+		        h('button',{type:'button',className:'dsh-tavern-btn','aria-pressed':gallery,'aria-label':'画廊视图',onClick:()=>setGallery(!gallery)},gallery?'切为列表':'切为画廊')),
 		      batch.managing ? h('div', { className: 'dsh-tavern-card-batch-panel' }, batch.toolbar(visible),
 		        h('select', { value: '', disabled: disabled || !batch.paths.length, 'aria-label': '移动所选人物卡到分组', onChange: event => {
 		          submit({ action: 'cards', paths: batch.paths, group: event.target.value.slice(6) });
@@ -15940,38 +17210,14 @@ function tavernFrameAssetBootstrap(access) {
 		      )) : null);
 		  }
 		  function rowMenu(card) {
-		    return h('details', { className: 'dsh-tavern-card-row-menu',
-		      onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; },
-		      onKeyDown: event => { if (event.key === 'Escape') { event.currentTarget.open = false; event.currentTarget.querySelector('summary').focus(); } },
-		      onToggle: event => {
-		        const root = event.currentTarget;
-		        if (event.target !== root) return;
-		        const popup = root.querySelector('.dsh-tavern-card-row-popup');
-		        if (!root.open) { if (typeof popup.hidePopover === 'function' && popup.matches(':popover-open')) popup.hidePopover(); return; }
-		        if (typeof popup.showPopover === 'function') popup.showPopover();
-		        document.querySelectorAll('.dsh-tavern-card-row-menu[open]').forEach(other => { if (other !== root) other.open = false; });
-		        const rect = root.querySelector('summary').getBoundingClientRect();
-		        const height = Math.min(300, window.innerHeight - 24);
-		        popup.style.maxHeight = height + 'px';
-		        const width = popup.getBoundingClientRect().width;
-		        popup.style.left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12)) + 'px';
-		        const above = rect.bottom + Math.min(popup.scrollHeight, height) + 8 > window.innerHeight;
-		        popup.style.top = above ? 'auto' : rect.bottom + 6 + 'px';
-		        popup.style.bottom = above ? Math.max(12, window.innerHeight - rect.top + 6) + 'px' : 'auto';
-		      }
-		    }, h('summary', { 'aria-label': '选择分组：' + card.name, title: '选择分组' }, '⋯'),
-		      h('div', { className: 'dsh-tavern-card-row-popup',
-		        ...(typeof HTMLElement !== 'undefined' && 'showPopover' in HTMLElement.prototype ? { popover: 'auto' } : {}),
-		        onToggle: event => { if (event.newState === 'closed' || event.nativeEvent?.newState === 'closed') event.currentTarget.closest('details').open = false; }
-		      },
+		    return h(TavernDetailsMenu,{className:'dsh-tavern-card-row-menu',title:'选择分组：'+card.name,label:'⋯',menuClass:'dsh-tavern-card-row-popup'},
 		        h('div', { className: 'dsh-tavern-card-row-menu-title' }, '移到分组'),
 		        ['', ...groups].map(group => h('button', { key: group, type: 'button', disabled,
 		          'aria-pressed': (card.group || '') === group,
-		          onClick: event => {
-		            event.currentTarget.closest('details').open = false;
+		          onClick: () => {
 		            submit({ action: 'cards', paths: [card.path], group });
 		          }
-		        }, h('span', { 'aria-hidden': true }, (card.group || '') === group ? '✓' : ''), group || '未分组'))));
+		        }, h('span', { 'aria-hidden': true }, (card.group || '') === group ? '✓' : ''), group || '未分组')));
 		  }
 		  function detailSettings(card) {
 		    if (!card) return null;
@@ -15986,7 +17232,46 @@ function tavernFrameAssetBootstrap(access) {
 		    return h('label',{className:'dsh-tavern-card-group-control'},'所属分组',h('select',{'aria-label':'所属分组：'+card.name,value:'group:'+(card.group||''),disabled,onChange:event=>submit({action:'cards',paths:[card.path],group:event.target.value.slice(6)})},options()));
 		  }
 		  function rowTools(card,config={}) { return h(React.Fragment,null,h("button",{type:"button",className:"dsh-tavern-btn",disabled,"aria-label":(card.starred?"取消收藏：":"收藏：")+card.name,"aria-pressed":Boolean(card.starred),onClick:()=>submit({action:"cards",paths:[card.path],starred:!card.starred})},card.starred?"★":"☆"),config.favoritesOnly||config.omitMenu?null:rowMenu(card)); }
-		  return { visible, toolbar, rowTools, rowMenu, groupControls, detailSettings, addCardsFooter, renderCards: render => visible.map(render) };
+		  return { visible, gallery, toolbar, rowTools, rowMenu, groupControls, detailSettings, addCardsFooter, renderCards: render => visible.map(render) };
+		}
+		// Like expanded history groups, favorites and compact mode belong to this browser.
+		function useTavernHistoryFavorites(onError) {
+		  const h = React.createElement, key = 'dsh-tavern-starred-sessions'
+		  function read() {
+		    try {
+		      const items = JSON.parse(localStorage.getItem(key))
+		      if (Array.isArray(items)) return new Set(items.filter(id => typeof id === 'string'))
+		    } catch {}
+		    return new Set()
+		  }
+		  const [favorites,setFavorites] = React.useState(read)
+		  const [only,setOnly] = React.useState(false)
+		  const [compact,setCompact] = React.useState(() => tavernPreferenceStorage('getItem',key+'-compact') === '1')
+		  React.useEffect(() => {
+		    const sync = e => { if (!e.key || e.key === key) setFavorites(read()) }
+		    window.addEventListener('storage',sync)
+		    return () => window.removeEventListener('storage',sync)
+		  },[])
+		  function star(id,title) {
+		    const selected = favorites.has(id)
+		    const label = (selected?'取消收藏对话':'收藏对话')+' · '+title
+		    return h('button',{className:'dsh-session-star',type:'button',title:label,'aria-label':label,'aria-pressed':selected,
+		      onClick() {
+		        const next = read()
+		        if (selected) next.delete(id)
+		        else next.add(id)
+		        try { localStorage.setItem(key,JSON.stringify([...next])); setFavorites(next) }
+		        catch { onError('无法保存本机收藏，请检查浏览器存储权限和空间。') }
+		      }},selected?'★':'☆')
+		  }
+		  function controls(disabled) {
+		    return h('div',{className:'dsh-history-filters'},
+		      h('button',{type:'button',disabled,'aria-pressed':only,onClick:()=>setOnly(!only),title:'查看本机收藏的对话'},only?'查看全部':'★ 只看收藏'),
+		      h('button',{type:'button','aria-pressed':compact,onClick:()=>{
+		        setCompact(!compact); tavernPreferenceStorage('setItem',key+'-compact',compact?'0':'1')
+		      }},compact?'显示详情':'精简历史'))
+		  }
+		  return {star,controls,only,compact,visible:item=>!only || favorites.has(item.sessionId)}
 		}
         function useCardBatchDeletion(cards, busy, setBusy, refresh, archiveSession) {
             const askConfirm = useTavernConfirm("useCardBatchDeletion");
@@ -16105,14 +17390,98 @@ function tavernFrameAssetBootstrap(access) {
 			return Array.from(groups.values());
 		}
 
+        // Position in the *visible* viewport, including when a software keyboard is open.
+        // Keep the original nodes so plugin handlers and open editor dialogs stay attached.
+        function attachTavernMenu(anchor, menu, close) {
+          const doc = anchor.ownerDocument, win = doc.defaultView
+          const viewport = win.visualViewport
+          const controller = new win.AbortController()
+          const listen = (target, event, handler, capture = false) => target?.addEventListener(event,handler,{signal:controller.signal,capture})
+          const topLayer = typeof menu.showPopover === 'function'
+          const style = menu.style
+          if (topLayer) { menu.setAttribute('popover','manual'); menu.showPopover() }
+          Object.assign(style,{position:'fixed',inset:'auto',boxSizing:'border-box',margin:'0',minWidth:'0',overflowY:'auto'})
+          function position() {
+            if (!anchor.isConnected || !menu.isConnected) return
+            const left = (viewport?.offsetLeft || 0)+8, top = (viewport?.offsetTop || 0)+8
+            const right = left+(viewport?.width || win.innerWidth)-16, bottom = top+(viewport?.height || win.innerHeight)-16
+            const rect = anchor.getBoundingClientRect()
+            const above = rect.top-top-6, below = bottom-rect.bottom-6
+            style.maxWidth = Math.max(0,right-left)+'px'
+            style.maxHeight = Math.max(0,Math.min(480,bottom-top))+'px'
+            const height = menu.getBoundingClientRect().height
+            const up = height > below && above > below
+            style.maxHeight = Math.max(0,Math.min(480,bottom-top,Math.max(72,up?above:below)))+'px'
+            const box = menu.getBoundingClientRect()
+            style.left = Math.max(left,Math.min(rect.left,right-box.width))+'px'
+            style.top = Math.max(top,Math.min(up?rect.top-6-box.height:rect.bottom+6,bottom-box.height))+'px'
+          }
+          function outside(event) {
+            if (!menu.contains(event.target) && !anchor.contains(event.target) && !menu.querySelector('dialog[open]')) close()
+          }
+          const dialog = menu.closest('dialog')
+          function items() {
+            return [...menu.querySelectorAll('button:not(:disabled),a[href],[role=menuitem]:not(:disabled),.list-group-item')]
+              .filter(el=>el.getClientRects().length && el.closest('dialog') === dialog)
+          }
+          function keys(event) {
+            const target = event.target
+            if (target.closest?.('dialog') !== dialog || target.isContentEditable || target.closest('textarea,input,select')) return
+            if (!menu.contains(target) && !anchor.contains(target)) return
+            if (event.key === 'Escape') {
+              event.preventDefault(); event.stopPropagation(); close(); anchor.focus({preventScroll:true}); return
+            }
+            if (!['ArrowDown','ArrowUp','Home','End'].includes(event.key)) return
+            const list=items(), i=list.indexOf(doc.activeElement)
+            event.preventDefault(); event.stopPropagation()
+            const next=event.key==='Home'?0:event.key==='End'||(i<0&&event.key==='ArrowUp')?list.length-1:(i+(event.key==='ArrowUp'?-1:1)+list.length)%list.length
+            list[next]?.focus()
+          }
+          listen(win,'resize',position)
+          listen(win,'scroll',event=>{if(!menu.contains(event.target))position()},true)
+          listen(viewport,'resize',position)
+          listen(viewport,'scroll',position)
+          listen(doc,'keydown',keys,true)
+          listen(doc,'pointerdown',outside,true)
+          listen(doc,'focusin',outside,true)
+          const observer = new win.ResizeObserver(position)
+          observer.observe(menu); observer.observe(anchor)
+          position()
+          const focusTarget=menu.hasAttribute('tabindex') ? menu : items()[0]
+          focusTarget?.focus({preventScroll:true})
+          return () => {
+            controller.abort()
+            observer.disconnect()
+            if (topLayer && menu.matches(':popover-open')) menu.hidePopover()
+          }
+        }
+
+        function TavernDetailsMenu({className, label, title, menuClass, children}) {
+          const root = React.useRef(null)
+          React.useEffect(() => {
+            const details = root.current
+            let release
+            const close = () => { details.open = false }
+            function toggle() {
+              release?.()
+              release = details.open ? attachTavernMenu(details.firstElementChild,details.lastElementChild,close) : null
+            }
+            details.addEventListener('toggle',toggle)
+            return () => { details.removeEventListener('toggle',toggle); release?.() }
+          },[])
+          const h = React.createElement
+          return h('details',{className,ref:root},
+            h('summary',{'aria-label':title,title},label),
+            h('div',{className:menuClass,onClick:e=>{
+              if (e.target.closest('button:not(:disabled)') && e.target.closest('dialog') === e.currentTarget.closest('dialog')) root.current.open = false
+            }},children))
+        }
+
         function TavernActionMenu(props) {
-            const h = React.createElement;
-            return h('details', {
-                className: props.className || 'dsh-tavern-action-menu',
-                onKeyDown: event => { if (event.key === 'Escape') { event.preventDefault(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } },
-                onBlur: event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; },
-                onClick: event => { if (event.target.closest('button') && !event.target.closest('button').disabled) event.currentTarget.open = false; }
-            }, h('summary', null, props.label), h('div', {className:'dsh-tavern-action-menu-body'}, props.children));
+          return React.createElement(TavernDetailsMenu, {
+            className: props.className || 'dsh-tavern-action-menu',
+            label: props.label, menuClass:'dsh-tavern-action-menu-body'
+          },props.children)
         }
 
         function TavernCardListContent(props) {
@@ -16123,6 +17492,7 @@ function tavernFrameAssetBootstrap(access) {
                     card.hasImage ? h('img',{key:card.path,src:'/api/dsh-tavern/card-image?path='+encodeURIComponent(card.path),alt:'',loading:'lazy',onError:event=>{event.currentTarget.hidden=true;}}) : null),
                 h('span',{className:'dsh-tavern-card-list-copy'},
                     h('b',null,card.name),
+                    card.tags?.length ? h('span',{className:'dsh-gallery-tags',title:card.tags.join('、')},card.tags.slice(0,3).join(' · ')+(card.tags.length>3?' +'+(card.tags.length-3):'')) : null,
                     props.showFile ? h('span',{className:'dsh-tavern-card-filename'},'文件：'+String(card.path || '').replace(/\\/g,'/').split('/').pop()) : null,
                     h('span',{className:card.readError ? 'dsh-tavern-dock-error' : undefined},card.readError || props.detail),
                     props.extra ? h('span',null,props.extra) : null));
@@ -16227,8 +17597,9 @@ function tavernFrameAssetBootstrap(access) {
 			currentSession.current = current;
 			const cardBatch = useCardBatchDeletion(cards, busy, setBusy, refresh, props.archiveSession);
 			const [error, setError] = usePersistentError("左侧栏操作");
+            const historyPrefs = useTavernHistoryFavorites(setError);
 			const [importFeedback, setImportFeedback] = React.useState(null);
-            const organization = useCardOrganization(cards,busy,refresh,setError,cardBatch);
+            const organization = useCardOrganization(cards,busy,refresh,setError,cardBatch,'picker');
 			const [uiMode, setUiMode] = React.useState("play");
 			const [requestMode, setRequestMode] = React.useState("dsh");
 			const compatibilityAvailable = true;
@@ -16245,6 +17616,11 @@ function tavernFrameAssetBootstrap(access) {
 			const chatImportFile = React.useRef(null);
 			const [pendingOpen, setPendingOpen] = React.useState(null);
 			const [menuSession, setMenuSession] = React.useState(null);
+            const historyMenu = React.useRef(null);
+            React.useLayoutEffect(() => {
+                const menu = historyMenu.current;
+                if (menuSession && menu) return attachTavernMenu(menu.previousElementSibling,menu,()=>setMenuSession(null));
+            },[menuSession,history,historyPrefs.only]);
 			const [managing, setManaging] = React.useState(false);
 			const [selectedChats, setSelectedChats] = React.useState([]);
 			const [deleteNotice, setDeleteNotice] = React.useState("");
@@ -16950,7 +18326,7 @@ function tavernFrameAssetBootstrap(access) {
 					const pending = { sessionId: targetSessionId, targetMode: item.mode };
 					setPendingOpen(pending);
 					await finishPendingOpen(pending);
-                    if(request.polish)await openProsePanel(targetSessionId);
+                    if(request.polish)await playControlsFeature.openProsePanel(targetSessionId);
                     });
                     return targetSessionId;
 				} catch (err) {
@@ -17024,7 +18400,7 @@ function tavernFrameAssetBootstrap(access) {
 			};
 			const h = React.createElement;
 			const visibleHistory = history.filter(function (item) {
-				if (groupOfMode(item.mode) !== uiMode) return false;
+				if (groupOfMode(item.mode) !== uiMode || !historyPrefs.visible(item)) return false;
 				if (uiMode !== "play") return true;
 				return (item.requestMode === "sillytavern" ? "sillytavern" : "dsh") === requestMode;
 			});
@@ -17045,23 +18421,24 @@ function tavernFrameAssetBootstrap(access) {
 				const title = item.title || (summary && summary.displayTitle ? summary.displayTitle : (item.cardName + "的新对话"));
 				return h(React.Fragment, { key: item.sessionId }, h("div", { className: "dsh-tavern-side-row" + (current === item.sessionId ? " active" : "") },
 					managing ? h("input", { type: "checkbox", checked: selectedChats.includes(item.chatId), disabled: busy, "aria-label": "选择对话：" + title, onChange: function () { toggleChatSelection(item.chatId); } }) : null,
-					h("button", { className: "dsh-tavern-side-row-main", "data-tavern-session-id": item.sessionId, disabled: busy, onClick: async function () {
+					h("button", { className: "dsh-tavern-side-row-main", title: title, "data-tavern-session-id": item.sessionId, disabled: busy, onClick: async function () {
 					if (managing) { toggleChatSelection(item.chatId); return; }
 					await openHistoryItem(item);
 				} },
-					h("div", { className: "dsh-tavern-side-row-name" }, openingHistoryId === item.sessionId ? "正在打开 · " + title : title),
+					h("div", { className: "dsh-tavern-side-row-name" }, openingHistoryId === item.sessionId ? "正在打开 · " + title : historyPrefs.only && item.cardName ? item.cardName+" · "+title : title),
 					h("div", { className: "dsh-tavern-side-row-meta" }, h("span", null, item.mode === "card" ? (item.cardPath ? ("已创建：" + item.cardName) : "尚未创建正式人物卡") : modeLabel(item.mode || "story")), h("span", null, formatTime(item.lastOpenedAt || (summary ? summary.updatedAt : item.updatedAt))))
 					),
-					item.storageHealth?h(TavernSessionHealth,{item,api:call,onChanged:refresh}):null,
+					!managing ? historyPrefs.star(item.sessionId,title) : null,
+                    item.storageHealth?h(TavernSessionHealth,{item,api:call,onChanged:refresh}):null,
 					!managing ? h("button", { className: "dsh-tavern-side-row-more", title: "对话操作", "aria-expanded": menuSession === item.sessionId ? "true" : "false", onClick: function () { setMenuSession(menuSession === item.sessionId ? null : item.sessionId); } }, "⋯") : null,
-					!managing && menuSession === item.sessionId ? h("div", { className: "dsh-tavern-side-row-menu" },
+					!managing && menuSession === item.sessionId ? h("div", { className: "dsh-tavern-side-row-menu", ref: historyMenu },
 						isPlayMode(item.mode || "story") ? h("button", { disabled: busy, onClick: () => rescueConversation(item) }, "存档救援") : null,
 						h("button", { disabled: busy, onClick: function () { renameConversation(item, title); } }, "重命名"),
 						h("button", { className: "danger", disabled: busy, onClick: function () { deleteConversation(item, title); } }, "删除")
 					) : null
 				), h(tavernRetirementNotices.Row, { parentSessionId: item.sessionId }));
 			}
-			const rows = uiMode !== "play" ? visibleHistory.map(renderHistoryRow) : groupTavernHistory(visibleHistory, summaries).map(function (group) {
+			const rows = uiMode !== "play" || historyPrefs.only ? visibleHistory.map(renderHistoryRow) : groupTavernHistory(visibleHistory, summaries).map(function (group) {
 				const expanded = historyGroupState[group.key] === true;
 				return h("section", { key: group.key, className: "dsh-tavern-history-group" },
 					h("button", { className: "dsh-tavern-history-group-toggle", "aria-expanded": expanded, title: group.path || group.name,
@@ -17136,11 +18513,11 @@ function tavernFrameAssetBootstrap(access) {
 				h("div", { className: "dsh-tavern-card-picker-head" }, h("span", null, "选择人物卡 · 开始游玩"), h("span", { className: "dsh-tavern-spacer" }), h(MobileCardImportButton, { inputRef: fileRef, disabled: busy, onImported: async function () { await refresh(); notifyDataChanged(["cards"]); } }), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: closePicker }, "关闭")),
 				h("input", { ref: fileRef, type: "file", accept: ".png,.json", style: { display: "none" }, onChange: function (e) { const f = e.target.files && e.target.files[0]; if (f) importCard(f); e.target.value = ""; } }),
 				organization.toolbar(),
-				organization.visible.length ? h(React.Fragment, null, h("div", { className: "dsh-tavern-side-empty", style: { padding: "4px 6px" } }, "已绑定剧本的人物卡将按剧本推进；未绑定的按自由故事推进。可在“资源管理 → 剧本”中编辑绑定。"), organization.renderCards(function (card) { return h("div", { key: card.path, className: "dsh-tavern-card-pick-wrap" },
+				organization.visible.length ? h(React.Fragment, null, h("div", { className: "dsh-tavern-side-empty", style: { padding: "4px 6px" } }, "已绑定剧本的人物卡将按剧本推进；未绑定的按自由故事推进。可在“资源管理 → 剧本”中编辑绑定。"), h("div",{className:organization.gallery?"dsh-gallery-grid":"dsh-gallery-list"},organization.renderCards(function (card) { return h("div", { key: card.path, className: "dsh-tavern-card-pick-wrap" },
 					cardBatch.checkbox(card), !cardBatch.managing ? organization.rowTools(card, {omitMenu:true}) : null,
 					h("button", { className: "dsh-tavern-card-pick" + (card.hasImage ? " with-image" : "") + (cardBatch.managing && cardBatch.isSelected(card.path) ? " selected" : ""), disabled: busy || (!cardBatch.managing && Boolean(card.readError)), onClick: function () { if (cardBatch.managing) cardBatch.toggle(card.path); else preparePlayConversation(card); } }, h(TavernCardListContent, { card: card, showFile:duplicateCardNames.has(card.name), detail: card.script ? ("剧本：" + card.script.title) : "自由故事（未绑定剧本）", extra: !card.readError && !cardBatch.managing ? "选择人物卡 →" : "" })),
 					!cardBatch.managing ? cardDetails(card, true) : null
-				); })) : h("div", { className: "dsh-tavern-empty" }, "还没有人物卡。\n点“导入人物卡”添加 PNG/JSON 卡片。")
+				); }))) : h("div", { className: "dsh-tavern-empty" }, cards.length ? "没有符合筛选条件的人物卡" : "还没有人物卡。\n点“导入人物卡”添加 PNG/JSON 卡片。")
 			));
 			const cardEditRows = cards.length ? cards.map(function (card) { return h("div", { key: card.path, className: "dsh-tavern-card-pick-wrap" },
 				h("button", { className: "dsh-tavern-card-pick" + (card.hasImage ? " with-image" : ""), disabled: busy || Boolean(card.readError), onClick: function () { newCardConversation(card, cardEntry === "gentle" ? "gentle" : "edit", cardEntry === "gentle" ? "人物卡温和改写" : "修改人物卡"); } }, h(TavernCardListContent, { card: card, showFile:true, detail: cardEntry === "gentle" ? "另存温和副本，再配置试玩案例" : "选择这张人物卡开始修改" }))
@@ -17264,10 +18641,11 @@ function tavernFrameAssetBootstrap(access) {
 				h("div", { className: "dsh-tavern-side-title dsh-tavern-history-heading" },
 					h("span", null, uiMode === "play" ? (requestMode === "sillytavern" ? "兼容对话" : "游玩历史") : "创作历史"),
 					visibleHistory.length || managing ? h("button", { className: "dsh-tavern-history-action", disabled: busy, onClick: function () { setManaging(!managing); setSelectedChats([]); setMenuSession(null); setDeleteNotice(""); } }, managing ? "取消" : "批量删除") : null),
-				managing ? h("div", { className: "dsh-tavern-history-selection" },
+				historyPrefs.controls(managing),
+                managing ? h("div", { className: "dsh-tavern-history-selection" },
 					h("button", { className: "dsh-tavern-history-action", disabled: busy || !visibleHistory.length, onClick: function () { setSelectedChats(visibleHistory.map(function (item) { return item.chatId; })); } }, "全选"),
 					h("span", null, "已选 " + visibleHistory.filter(function (item) { return selectedChats.includes(item.chatId); }).length)) : null,
-				h("div", { className: "dsh-tavern-side-list" }, rows.length ? rows : h("div", { className: "dsh-tavern-side-empty" }, uiMode === "play" ? (requestMode === "sillytavern" ? "还没有兼容对话。\n选择人物卡开始；未选择外部预设时自动使用内置纯净预设。" : "还没有游玩对话。\n选择人物卡开始；绑定剧本的卡会按剧本推进。") : "还没有创作工作台对话。\n选择任务或空白开始，再向 AI 描述你的要求。")),
+				h("div", { className: "dsh-tavern-side-list"+(historyPrefs.compact?" compact":"") }, rows.length ? rows : h("div", { className: "dsh-tavern-side-empty" }, historyPrefs.only ? "此模式还没有收藏。点击查看全部，再用星标收藏对话。" : uiMode === "play" ? (requestMode === "sillytavern" ? "还没有兼容对话。\n选择人物卡开始；未选择外部预设时自动使用内置纯净预设。" : "还没有游玩对话。\n选择人物卡开始；绑定剧本的卡会按剧本推进。") : "还没有创作工作台对话。\n选择任务或空白开始，再向 AI 描述你的要求。")),
 				managing ? h("button", { className: "dsh-tavern-btn", style: { flexShrink: 0, margin: "8px 12px", color: "#e57373" }, disabled: busy || !visibleHistory.some(function (item) { return selectedChats.includes(item.chatId); }), onClick: deleteSelectedConversations }, busy ? "正在删除…" : "删除所选（" + visibleHistory.filter(function (item) { return selectedChats.includes(item.chatId); }).length + "）") : null,
 				deleteNotice ? h("div", { role: "status", style: { padding: "4px 12px" } }, deleteNotice) : null,
 				!picking && error ? h("div", { className: "dsh-tavern-dock-error", role: "alert" }, error) : null,
@@ -18241,6 +19619,7 @@ function tavernFrameAssetBootstrap(access) {
 				const [view, setView] = React.useState(null);
 				const [openedScript, setOpenedScript] = React.useState(null);
                 const pageRequest = React.useRef(0);
+                const [copyNotice,setCopyNotice]=React.useState("");
                 const [bookGroups,saveBookGroups]=useReadingPreference("dsh-tavern:book-groups",{});
 				const [error, setError] = usePersistentError("剧本库");
 			const [busy, setBusy] = React.useState(false);
@@ -18330,7 +19709,7 @@ function tavernFrameAssetBootstrap(access) {
 					return h("div", { key: path, className: "dsh-tavern-resource-row" },
 					name,
 					meta ? h("span", { className: "dsh-tavern-resource-meta" }, meta) : null,
-					h("details", { className: "dsh-tavern-resource-more", onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }, onKeyDown: event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary").focus(); } }, onClick: event => { if (event.target.closest("button:not(:disabled)")) event.currentTarget.open = false; } }, h("summary", { "aria-label": "剧本操作：" + label }, "更多"), h("div", { className: "dsh-tavern-resource-more-items", role: "group", "aria-label": "剧本操作：" + label }, h("button",{className:"dsh-tavern-resource-at",onClick:async()=>{const value=await askTavernText({title:"剧本分组",initialValue:bookGroups[path]||"",description:"留空按绑定状态自动分组",maxLength:64}); if(value!==null) saveBookGroups({...bookGroups,[path]:value.trim()});}},"设置分组"), h("button", { className: "dsh-tavern-resource-at", disabled: busy, title: "重命名真实文件", onClick: function () { renameResource(item, label); } }, "重命名"), h("button", { className: "dsh-tavern-resource-at", disabled: busy, title: "删除剧本", onClick: function () { deleteResource(item); } }, "删除"), view && view.mode === "card" ? h("button", { className: "dsh-tavern-resource-at" + (on ? " mounted" : ""), title: on ? "再次在对话中引用" : "在对话中引用", onClick: function () { props.appendMention(kind, path, label); } }, "在对话中引用") : null)),
+					h(TavernDetailsMenu,{className:"dsh-tavern-resource-more",label:"更多",title:"剧本操作："+label,menuClass:"dsh-tavern-resource-more-items"}, h("button",{className:"dsh-tavern-resource-at",onClick:async()=>{const value=await askTavernText({title:"剧本分组",initialValue:bookGroups[path]||"",description:"留空按绑定状态自动分组",maxLength:64}); if(value!==null) saveBookGroups({...bookGroups,[path]:value.trim()});}},"设置分组"), h("button", { className: "dsh-tavern-resource-at", disabled: busy, title: "重命名真实文件", onClick: function () { renameResource(item, label); } }, "重命名"), h("button", { className: "dsh-tavern-resource-at", disabled: busy, title: "删除剧本", onClick: function () { deleteResource(item); } }, "删除"), view && view.mode === "card" ? h("button", { className: "dsh-tavern-resource-at" + (on ? " mounted" : ""), title: on ? "再次在对话中引用" : "在对话中引用", onClick: function () { props.appendMention(kind, path, label); } }, "在对话中引用") : null),
 						binding
 				);
 			}
@@ -18340,14 +19719,15 @@ function tavernFrameAssetBootstrap(access) {
 					items.length ? items.map(function (item) { return row(kind, item); }) : h("div", { className: "dsh-tavern-status-empty" }, "暂无")
 				);
 			}
-				if (openedScript) return h("div", { className: "dsh-tavern-resources" },
-					h("div", { className: "dsh-tavern-status-head" }, h("button", { className: "dsh-tavern-btn", onClick: function () { pageRequest.current++; setBusy(false); setOpenedScript(null); } }, "← 返回剧本库"), h("div", { className: "dsh-tavern-status-title" }, openedScript.title)),
-					h("nav",{"aria-label":"剧本分页"},h("button",{disabled:busy || openedScript.page===0,onClick:()=>openScript(openedScript,openedScript.page-1)},"上一页"),h("span",null," 第 "+(openedScript.page+1)+" / "+openedScript.pages+" 页 "),h("button",{disabled:busy || openedScript.page+1>=openedScript.pages,onClick:()=>openScript(openedScript,openedScript.page+1)},"下一页")),
-                    error && h("div",{role:"alert"},error),h("pre", { className: "dsh-tavern-resource-body dsh-tavern-script-preview" }, openedScript.text)
-				);
-				const sourceActions = h("div", { className: "dsh-tavern-resource-actions" }, h("button", { className: "dsh-tavern-resource-import", disabled: busy, onClick: function () { sourceInput.current && sourceInput.current.click(); } }, "导入剧本"), h("input", { ref: sourceInput, type: "file", accept: ".txt,.md,.json,.epub,text/plain,text/markdown,application/json,application/epub+zip", style: { display: "none" }, onChange: function (event) { const file = event.target.files && event.target.files[0]; importSourceResource(file); event.target.value = ""; } }));
+				if (openedScript) return h(TavernScriptReader,{
+                    key:openedScript.path,page:openedScript,sessionId:props.sessionId,busy,error,
+                    onPage:index=>openScript(openedScript,index),
+                    notice:copyNotice,onBack:()=>{pageRequest.current++;setBusy(false);setCopyNotice("");setOpenedScript(null)},
+                    onSaved:async source=>{ setCopyNotice("已保存副本「"+source.title+"」。原剧本和人物卡绑定保持不变。");await refresh();notifyTavernDataChanged(["scripts"],"resources");await openScript(source) }
+                });
+                const sourceActions = h("div", { className: "dsh-tavern-resource-actions" }, h("button", { className: "dsh-tavern-resource-import", disabled: busy, onClick: function () { sourceInput.current && sourceInput.current.click(); } }, "导入剧本"), h("input", { ref: sourceInput, type: "file", accept: ".txt,.md,.json,.epub,text/plain,text/markdown,application/json,application/epub+zip", style: { display: "none" }, onChange: function (event) { const file = event.target.files && event.target.files[0]; importSourceResource(file); event.target.value = ""; } }));
 				return h("div", { className: "dsh-tavern-resources" },
-						h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "剧本库"), h("div", { className: "dsh-tavern-question-sub" }, "人工修改共享剧本并绑定人物卡；更换或解绑会影响使用这张卡的剧本对话。")),
+						h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "剧本库"), h("div", { className: "dsh-tavern-question-sub" }, "打开剧本可分页阅读、编辑并另存副本。更换绑定会影响使用该卡的剧本对话。")),
 					h("div", { className: "dsh-tavern-resource-body" }, error ? h("div", { className: "dsh-tavern-dock-error" }, error) : null, sourceActions, ...Array.from((resources.resources || []).reduce((groups,item)=>{const name=bookGroups[item.path] || (item.boundCards?.length ? "已绑定" : "未绑定"); if(!groups.has(name))groups.set(name,[]); groups.get(name).push(item);return groups;},new Map()), ([name,items])=>group(name,"source",items)),resources.resources?.length ? null : h("p",null,"暂无剧本"))
 			);
 		}
@@ -18796,9 +20176,85 @@ function tavernFrameAssetBootstrap(access) {
                 preview.changed?'确认写入本局世界书':'内容已一致'))))
         }
 
+        function GameWorldbookDecisions({sessionId}) {
+          const h = React.createElement
+          const [data,setData] = React.useState(), [query,setQuery] = React.useState('')
+          const [error,setError] = React.useState(''), [refresh,setRefresh] = React.useState(0)
+          React.useEffect(() => {
+            let version = 0, previous
+            function load({view} = {}) {
+              const id = JSON.stringify([view?.worldBookDecisionId,view?.templateEngine?.resourceRevision])
+              if (version && previous === id) return
+              previous = id
+              const current = ++version
+              setError('')
+              setData(undefined)
+              rpc('getGameWorldBookDecisions',{sessionId,includeCurrent:true},sessionId).then(result => {
+                if (version === current) setData(result || {})
+              }).catch(cause => { if (version === current) setError(cause.message) })
+            }
+            load(liveTavernView.getSnapshot(sessionId))
+            const stop = liveTavernView.subscribe(sessionId, load, {reuseCurrent:true})
+            function changed(event) {
+              if (tavernDataChangeAffects(event,['worldbooks','cards'])) {
+                previous = undefined
+                load(liveTavernView.getSnapshot(sessionId))
+              }
+            }
+            window.addEventListener('dsh-tavern-data-changed',changed)
+            return () => { version++; stop(); window.removeEventListener('dsh-tavern-data-changed',changed) }
+          },[sessionId,refresh])
+
+          const labels = {
+            on:'静态开启',off:'静态关闭',eligible:'满足常驻条件','keyword-scan':'按正文关键词召回',
+            'no-scan':'暂无关键词召回记录','sticky-window':'持续期内',
+            'template-pending':'模板待判定','keyword-pending':'关键词待判定','probability-pending':'概率待判定',
+            'recursive-pending':'递归待判定','group-pending':'同组选择待判定',
+            'template-enabled':'模板启用并入选', resident:'常驻入选', 'keyword-hit':'关键词命中', 'recursive-hit':'递归命中', sticky:'持续生效',
+            'variable-hit':'读取变量后有输出', 'variable-empty':'读取变量后无输出', 'template-hit':'模板有输出',
+            'template-empty':'模板无输出', 'template-error':'模板执行失败', 'template-disabled':'模板停用',
+            filtered:'模板未返回此条目', disabled:'已停用', empty:'无文本', background:'仅后台变量更新',
+            miss:'关键词条件未命中', cooldown:'冷却中', limit:'命中但名额已满', group:'同组其他条目优先',
+            budget:'世界书 Token 预算不足', position:'位置不受支持', initial:'仅初始化变量',
+            delay:'尚未到启用轮次', recursion:'递归条件未满足', probability:'概率判定未通过', excluded:'未入选'
+          }
+          const record = data?.receipt ?? data
+          const receipt = Number.isSafeInteger(record?.turn) ? record : null
+          const prepared = data?.prepared
+          const recallTitle = (Number.isSafeInteger(prepared?.turn) ? '第 '+prepared.turn+' 轮' : '')+'结算时的关键词召回'
+          const groups = receipt?.groups || {}
+          const stages = Object.hasOwn(groups,'compatibility') ? [['compatibility','兼容预设']] :
+            [['residents','常驻与模板'],['dynamic',prepared?.sameAsBuild ? recallTitle : '上轮正文召回'],...(groups.scripts ? [['scripts','脚本扫描']] : [])]
+          const search = query.trim().toLocaleLowerCase()
+          function section(name,title,rows) {
+            const items = []
+            for (const [ref,label,reason] of rows || []) {
+              const description = [reason].flat().map(code=>labels[code]||'缺少判定记录').join(' · ')
+              if (search && ![ref,label,description].join(' ').toLocaleLowerCase().includes(search)) continue
+              items.push(h('li',{key:ref+':'+items.length},label || ref,' · ',h('strong',null,description),label && h('small',null,' （'+ref+'）')))
+            }
+            return h('div',{key:name},h('strong',null,title),items.length
+              ? h('ul',{style:{overflowWrap:'anywhere',maxHeight:'32vh',overflowY:'auto'}},items)
+              : h('p',null,!rows?'缺少本次记录':rows.length?'没有符合搜索的条目':'无条目'))
+          }
+          return h('section',{className:'dsh-game-lore-body','aria-label':'世界书命中记录'},
+            h('button',{className:'dsh-tavern-btn',onClick:()=>setRefresh(value=>value+1)},'刷新记录'),
+            error ? h('p',{role:'alert'},error) : !data ? h('p',{role:'status'},'读取中…') :
+              h(React.Fragment,null,
+                h('p',null,'当前条件按绑定条目的原始设置检查。待判定项在下次构建时计算，模板、脚本或预设仍可改写结果。'),
+                h('input',{type:'search',style:{width:'100%',maxWidth:'24em',marginBottom:'0.65em',padding:'0.4em',boxSizing:'border-box'},value:query,'aria-label':'查找世界书条目或原因',placeholder:'按条目名、编号或原因查找',onChange:e=>setQuery(e.target.value)}),
+                data.sourceError ? h('p',{role:'alert'},'当前世界书读取失败：'+data.sourceError) :
+                  data.current && section('current','当前条件',data.current),
+                prepared?.rows && section('prepared',recallTitle,prepared.rows),
+                h('p',{role:'status'},!receipt?'当前分支暂无正文构建记录。':
+                  '第 '+receipt.turn+' 轮 · 提示词构建记录'+(receipt.status==='failed'?'（生成失败）':receipt.status==='running'?'（生成中）':'')),
+                receipt && stages.map(([name,title])=>section(name,title,groups[name]))))
+        }
+
         function GameWorldbookDetails({sessionId}) {
           const h = React.createElement
-          return h(React.Fragment,null,h(GameLoreDetails,{title:'本局多本世界书的注入顺序',component:GameWorldbookOrder,sessionId}),
+          return h(React.Fragment,null,h(GameLoreDetails,{title:'世界书命中与程序门控',component:GameWorldbookDecisions,sessionId}),
+            h(GameLoreDetails,{title:'本局多本世界书的注入顺序',component:GameWorldbookOrder,sessionId}),
             h(GameLoreDetails,{title:'研究结果与目标世界书',component:GameResearchWrite,sessionId}),h(TavernPrivateWorldbookChanges,{sessionId}))
         }
 
@@ -18955,7 +20411,7 @@ function tavernFrameAssetBootstrap(access) {
 					const update = { operations: operations };
 					if (draft.displayName !== initial.displayName) update.name = draft.displayName;
 					if (draft.description !== initial.description) update.description = draft.description;
-					const result = await rpc("updateWorldBook", { source: props.record.source, update: update }, props.sessionId);
+					const result = await rpc("updateWorldBook", { source: props.record.source, update: update, revision: props.record.revision }, props.sessionId);
 					if (editorLatest.current.draft === draft) { draftBase.current = result.view; setDraft(result.view); }
 					else setError("保存期间新增的编辑已保留，请核对后再保存。");
 					props.onSaved(result); notifyTavernDataChanged(["worldbooks", "cards"], "worldbooks");
@@ -19096,7 +20552,7 @@ function tavernFrameAssetBootstrap(access) {
 				if (!(await askConfirm("删除世界书“" + name + "”吗？\n" + detail))) return;
 				setBusy(true); setError("");
 				try {
-					await rpc("deleteWorldBook", { source: source }, props.scope.sessionId);
+					await rpc("deleteWorldBook", { source: source, revision: record?.revision }, props.scope.sessionId);
 					if (record) clear();
 					await refresh(); notifyTavernDataChanged(["worldbooks", "cards"], "worldbooks");
 				} catch (err) { setError(String(err && err.message || err)); }
@@ -19195,7 +20651,6 @@ function tavernFrameAssetBootstrap(access) {
 			const [selectedPath, setSelectedPath] = React.useState("");
 			const [card, setCard] = React.useState(null);
 			const [loading, setLoading] = React.useState(false);
-			const [query, setQuery] = React.useState("");
 			const [busy, setBusy] = React.useState(false);
 			const cardBatch = useCardBatchDeletion(cards, busy, setBusy, refreshCards, props.archiveSession);
 			const [error, setError] = usePersistentError("人物卡库");
@@ -19351,17 +20806,16 @@ function tavernFrameAssetBootstrap(access) {
 				if (!card) return h("div", { className: "dsh-tavern-library" }, h("div", { className: "dsh-tavern-status-head" }, h("button", { className: "dsh-tavern-btn", onClick: clearCard }, "← 返回人物卡库")), loading ? h("div", { className: "dsh-tavern-empty" }, "正在读取人物卡…") : error ? h("div", { className: "dsh-tavern-dock-error" }, error, h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")) : h("div", { className: "dsh-tavern-empty" }, "人物卡读取失败", h("button", { className: "dsh-tavern-btn", onClick: function () { loadCard(selectedPath); } }, "重新读取")));
 				return h(CardFieldsPanel, { view: { card: card }, onDirty:props.onDirty, library: true, busy: busy, onBack: clearCard, onAttach: sessionMode === "card" ? function () { props.appendMention(card.path, card.name); } : null, onOpenWorldBook: props.openWorldBook, onRename: renameCard, onArchiveChanged, onExport: exportCardFile, onDelete: deleteCardFile, onSaved: function (saved) { setCard(Object.assign({}, saved, { path: selectedPath })); refreshCards(); } });
 			}
-			const needle = query.trim().toLocaleLowerCase();
 			const visible = organization.visible;
 			return h("div", { className: "dsh-tavern-library" },
 				h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, "人物卡库"), h("div", { className: "dsh-tavern-question-sub" }, cards.length + " 张人物卡"), h("div", { className: "dsh-tavern-library-head-actions" }, h(CardArchiveButton, { onChanged: onArchiveChanged, disabled: busy }), h(MobileCardImportButton, { inputRef: importInput, disabled: busy, onImported: async function (imported) { await refreshCards(); await loadCard(imported.path); notifyTavernDataChanged(["cards"], "cards"); } }), h("input", { ref: importInput, type: "file", multiple: true, accept: ".png,.json", style: { display: "none" }, onChange: function (event) { const files = Array.from(event.target.files || []); importCardFiles(files); event.target.value = ""; } }))),
 				h("div", { className: "dsh-tavern-question-sub dsh-tavern-card-import-hint", role: "status" }, importStatus || "支持多选 PNG、JSON 人物卡一起导入"),
 				organization.toolbar(),
-				h("div", { className: "dsh-tavern-resource-body" }, error ? h("div", { className: "dsh-tavern-dock-error" }, error) : null, visible.length ? visible.map(function (item) { return h("div", { key: item.path, className: "dsh-tavern-library-card-row" },
+				h("div", { className: "dsh-tavern-resource-body" }, error ? h("div", { className: "dsh-tavern-dock-error" }, error) : null, visible.length ? h("div",{className:organization.gallery?"dsh-gallery-grid":"dsh-gallery-list"},visible.map(function (item) { return h("div", { key: item.path, className: "dsh-tavern-library-card-row" },
 					cardBatch.checkbox(item), !cardBatch.managing ? organization.rowTools(item) : null,
 					h("button", { className: "dsh-tavern-library-card" + (item.hasImage ? " with-image" : "") + (cardBatch.managing && cardBatch.isSelected(item.path) ? " selected" : ""), disabled: busy, onClick: function () { if (cardBatch.managing) cardBatch.toggle(item.path); else loadCard(item.path); } }, h(TavernCardListContent, { card: item, detail: item.path.split("/").pop(), extra: item.script ? "已绑定剧本：" + item.script.title : "" })),
 					sessionMode === "card" && !cardBatch.managing ? h("button", { className: "dsh-tavern-resource-at", title: "在对话中引用", onClick: function () { props.appendMention(item.path, item.name); } }, "在对话中引用") : null
-				); }) : h("div", { className: "dsh-tavern-empty" }, needle ? "没有匹配的人物卡" : "还没有人物卡") )
+				); })) : h("div", { className: "dsh-tavern-empty" }, cards.length ? "没有匹配的人物卡" : "还没有人物卡") )
 			);
 		}
 
@@ -20305,126 +21759,6 @@ function tavernFrameAssetBootstrap(access) {
 				);
 			}
 
-        function ScriptNavigation(props) {
-            const h = React.createElement;
-            const [page, setPage] = React.useState(null);
-            const [chunkSize, setChunkSize] = React.useState("500");
-            const [position, setPosition] = React.useState("");
-            const [loading, setLoading] = React.useState(false);
-            const [saving, setSaving] = React.useState(false);
-            const [notice, setNotice] = React.useState("");
-            const [error, setError] = React.useState("");
-            const generation = React.useRef(0);
-            const activeSession = React.useRef(null);
-            if (activeSession.current?.id !== props.sessionId) activeSession.current = { id: props.sessionId };
-            const previousSession = React.useRef(null);
-            function currentBlock(value) {
-                return value?.totalChunks ? String(Math.min(value.totalChunks, value.cursor + 1)) : "";
-            }
-            async function load(target) {
-                const ticket = ++generation.current;
-                setLoading(true); setError("");
-                try {
-                    const result = await rpc("browseScript", target === undefined ? {} : { position: target }, props.sessionId);
-                    if (ticket === generation.current) {
-                        setPage(result);
-                        setChunkSize(String(result.chunkSize || 500));
-                        setPosition(value => value.trim() === "" ? currentBlock(result) : value);
-                    }
-                } catch (err) { if (ticket === generation.current) setError(String(err.message || err)); }
-                finally { if (ticket === generation.current) setLoading(false); }
-            }
-            React.useEffect(() => {
-                if (previousSession.current !== props.sessionId) {
-                    setPage(null); setPosition(""); setChunkSize("500"); setNotice(""); setSaving(false);
-                    previousSession.current = props.sessionId;
-                }
-                load();
-                return () => { generation.current++; };
-            }, [props.sessionId, props.cursor, props.total, props.chunkSize]);
-            async function point(number) {
-                if (props.busy || saving || loading || !page) return;
-                const session = activeSession.current;
-                setSaving(true); setError(""); setNotice("");
-                try {
-                    const result = await rpc("pointScript", { position: number, revision: page.revision, cardPath: page.cardPath, scriptVersion: page.scriptVersion }, props.sessionId);
-                    if (session !== activeSession.current) return;
-                    setPage(current => current ? { ...current, cursor: result.cursor } : current);
-                    setNotice("下一轮从第 " + (result.cursor + 1) + " 块继续。");
-                    liveTavernView.invalidate(props.sessionId);
-                    setSaving(false);
-                    await load(number);
-                } catch (err) { if (session === activeSession.current) setError(String(err.message || err)); }
-                finally { if (session === activeSession.current) setSaving(false); }
-            }
-            async function saveChunkSize(event) {
-                event.preventDefault();
-                if (props.busy || saving || loading || !page) return;
-                const value = Number(chunkSize);
-                if (!Number.isSafeInteger(value) || value < 100 || value > 10000) { setError("请输入 100–10000 的整数"); return; }
-                const session = activeSession.current;
-                setSaving(true); setError(""); setNotice("");
-                try {
-                    await rpc("setScriptChunkSize", { chunkSize: value, revision: page.revision, cardPath: page.cardPath, scriptVersion: page.scriptVersion }, props.sessionId);
-                    if (session !== activeSession.current) return;
-                    setPosition("");
-                    setNotice("已保存，下一轮生效。");
-                    liveTavernView.invalidate(props.sessionId);
-                    await load();
-                } catch (err) { if (session === activeSession.current) setError(String(err.message || err)); }
-                finally { if (session === activeSession.current) setSaving(false); }
-            }
-            function jump(event) {
-                event.preventDefault();
-                const value = position.trim() === "" ? currentBlock(page) : position;
-                const number = Number(value);
-                if (!Number.isSafeInteger(number) || number < 1 || number > (page?.totalChunks || 0)) { setError("请输入 1–" + (page?.totalChunks || 1) + " 的块号"); return; }
-                setPosition(value);
-                load(number);
-            }
-            function preview(text) {
-                return String(text || "").replace(/\s+/g, " ").trim();
-            }
-            const current = page ? page.cursor + 1 : 0;
-            const ended = !!page && page.totalChunks > 0 && page.cursor >= page.totalChunks;
-            const locked = props.busy || loading || saving;
-            return h("section", { className: "dsh-tavern-status-section dsh-script-nav", "aria-label": "剧本块列表" },
-                h("div", { className: "dsh-script-nav-head" },
-                    h("div", { className: "dsh-tavern-status-label" }, "剧本进度"),
-                    page ? h("span", { className: "dsh-script-nav-count" }, ended ? "剧本已结束" : "第 " + current + " / " + page.totalChunks + " 块") : null),
-                page && page.totalChunks ? h("div", { className: "dsh-script-nav-progress", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": page.totalChunks, "aria-valuenow": Math.min(page.cursor, page.totalChunks) },
-                    h("span", { style: { width: Math.round(Math.min(page.cursor, page.totalChunks) / page.totalChunks * 100) + "%" } })) : null,
-                error ? h("p", { role: "alert" }, error) : null,
-                notice ? h("p", { role: "status", className: "dsh-script-nav-notice" }, notice) : null,
-                props.busy ? h("p", null, "正在生成，暂时不能更改起点或推进字数。") : null,
-                loading && !page ? h("p", { role: "status" }, "读取中…") : null,
-                page ? h("div", { className: "dsh-script-nav-list" },
-                    page.chunks.map(chunk => {
-                        const isCurrent = chunk.number === current;
-                        return h("details", { key: chunk.number, className: "dsh-script-nav-item", "aria-current": isCurrent ? "step" : undefined },
-                            h("summary", null,
-                                h("span", { className: "dsh-script-nav-number" }, String(chunk.number).padStart(2, "0")),
-                                isCurrent ? h("span", { className: "dsh-script-nav-badge" }, "当前") : null,
-                                h("span", { className: "dsh-script-nav-preview" }, preview(chunk.text))),
-                            h("div", { className: "dsh-tavern-script-chunk-text" }, chunk.text),
-                            isCurrent ? h("p", { className: "dsh-script-nav-here" }, "下一轮从这里继续") : h("button", { type: "button", className: "dsh-script-nav-choose", disabled: locked, onClick: () => point(chunk.number), "aria-label": "从第 " + chunk.number + " 块继续" }, "从这里继续"));
-                    })) : null,
-                page ? h("div", { className: "dsh-script-nav-pages" },
-                    h("button", { type: "button", disabled: loading || saving || page.from <= 1, onClick: () => load(Math.max(1, page.from - 4)) }, "‹ 上一页"),
-                    h("form", { className: "dsh-script-nav-jump", onSubmit: jump },
-                        h("label", null, "跳到第", h("input", { type: "number", min: 1, max: page.totalChunks || 1, step: 1, "aria-label": "剧本块号", value: position, disabled: saving,
-                            onChange: event => setPosition(event.target.value) }), "块"),
-                        h("button", { type: "button", disabled: loading || saving, onClick: () => { setPosition(""); load(); } }, "回到当前")),
-                    h("button", { type: "button", disabled: loading || saving || page.to >= page.totalChunks, onClick: () => load(Math.min(page.totalChunks, page.to + 4)) }, "下一页 ›")) : null,
-                page ? h("details", { className: "dsh-script-nav-settings" },
-                    h("summary", null, "每轮推进字数：" + (page.chunkSize || 500)),
-                    h("form", { className: "dsh-script-nav-toolbar", onSubmit: saveChunkSize },
-                        h("input", { type: "number", min: 100, max: 10000, step: 1, "aria-label": "每轮推进字数", value: chunkSize, disabled: locked,
-                            onChange: event => setChunkSize(event.target.value) }),
-                        h("button", { type: "submit", disabled: locked || Number(chunkSize) === (page.chunkSize || 500) }, saving ? "保存中…" : "保存")),
-                    h("p", { className: "dsh-script-nav-hint" }, "可填 100–10000，下一轮生效，已读到的位置不变。")) : null);
-        }
-
 			function TavernRuntimeNotice(props) {
 				if (!props.notice) return null;
 				return React.createElement("div", { role: "alert", className: "dsh-card-error" }, props.notice.message, React.createElement("p", null, "可在设置中的状态恢复页检查并重试，也可导出诊断日志。"));
@@ -20438,6 +21772,123 @@ function tavernFrameAssetBootstrap(access) {
                     ) : null
                 );
             }
+        function TavernDirectorQueue({state,disabled,save,reviewGuide}) {
+          const h=React.createElement
+          const [draft,setDraft]=React.useState(null)
+          const [notice,setNotice]=React.useState('')
+          const lines=draft?.lines || state.guideQueue.map(row=>row.text)
+          const stale=draft && draft.expected!==state.queueStamp
+          function change(next) {
+            setNotice('')
+            setDraft({expected:draft?.expected||state.queueStamp,lines:next})
+          }
+          function move(index,delta) {
+            const next=lines.slice(), target=index+delta
+            ;[next[index],next[target]]=[next[target],next[index]]
+            change(next)
+          }
+          function button(text,onClick,blocked=false,label=text) {
+            return h('button',{type:'button',className:'dsh-tavern-btn',onClick,disabled:disabled||blocked,'aria-label':label},text)
+          }
+          return h('section',{className:'dsh-director-queue','aria-label':'逐轮 Guide 队列'},
+            h('h4',null,'逐轮 Guide 队列 · '+lines.length+' / 20'),
+            h('p',{role:'status'},state.paused?'已暂停，队列保留。':state.guideQueue.length?'下一轮优先使用队首，正文保存后推进一条。':'队列为空，下一轮沿用已采用的导演建议。'),
+            state.lastGuide && h('p',null,'上轮使用 · '+state.lastGuide),
+            ...lines.map((line,index)=>h('div',{className:'dsh-queue-entry',key:index},
+              h('label',{className:'dsh-sp-field'},'第 '+(index+1)+' 条',
+                h('textarea',{rows:2,maxLength:2000,value:line,disabled,onChange:e=>change(lines.map((text,i)=>index===i?e.target.value:text))})),
+              button('上移',()=>move(index,-1),!index,'上移第 '+(index+1)+' 条'),
+              button('下移',()=>move(index,1),index===lines.length-1,'下移第 '+(index+1)+' 条'),
+              button('移除',()=>change(lines.filter((_,i)=>i!==index)),false,'移除第 '+(index+1)+' 条'))),
+            button('添加一条',()=>change([...lines,'']),lines.length>=20),
+            reviewGuide && button('将复盘建议加入队尾',()=>change([...lines,reviewGuide]),lines.length>=20),
+            button('保存队列',()=>save({kind:'guideQueue',expected:draft.expected,lines},()=>{
+              setDraft(null);setNotice('已保存逐轮 Guide 队列')
+            }),!draft || stale || lines.some(text=>!text.trim())),
+            draft && button('放弃队列编辑',()=>setDraft(null)),
+            stale && h('p',{role:'alert'},'剧情或队列已有变化。请保留需要的文字，放弃编辑后重新核对。'),
+            notice && h('p',{role:'status'},notice))
+        }
+        function TavernDesignEditor({sessionId,view,character,blocked,onRemoved}) {
+          const h=React.createElement
+          const askConfirm=useTavernConfirm(sessionId)
+          const [draft,setDraft]=React.useState(null)
+          const [preview,setPreview]=React.useState(null)
+          const [busy,setBusy]=React.useState(false)
+          const [error,setError]=React.useState('')
+          const [notice,setNotice]=React.useState('')
+          const disabled=busy||blocked
+          const doc=view.characterDesigns||{}
+          const stale=draft && draft.revision!==(doc.revision||0)
+          async function run(work) {
+            if(disabled)return
+            setBusy(true);setError('');setNotice('')
+            try { await work() }
+            catch(e) { setError(String(e.message||e)) }
+            finally { setBusy(false) }
+          }
+          function start(person) {
+            const record={name:person?.name||'',aliases:(person?.aliases||[]).join('、'),
+              ...Object.fromEntries((person?.sections||[]).map(s=>[s.key,s.text]))}
+            setDraft({existing:!!person,revision:doc.revision||0,record})
+            setError('');setNotice('');setPreview(null)
+          }
+          function edit(key,value) {
+            setPreview(null)
+            setDraft({...draft,record:{...draft.record,[key]:value}})
+          }
+          function review() {
+            return run(async()=>{
+              const person={...draft.record,aliases:draft.record.aliases.split(/[、,，]/).map(s=>s.trim()).filter(Boolean)}
+              setPreview(await rpc('previewCreativePlay',{kind:'character',draft:[person],designRevision:draft.revision},sessionId))
+            })
+          }
+          function apply(args) {
+            return run(async()=>{
+              const result=await rpc('changeCreativePlay',args,sessionId)
+              liveTavernView.setView(sessionId,result.view)
+              setDraft(null);setPreview(null)
+              setNotice((result.notes||[]).join('；')||'档案已保存')
+            })
+          }
+          function remove() {
+            return run(async()=>{
+              if(!await askConfirm('删除本局人物档案「'+character.name+'」及其未手改的自动世界书条目？已有剧情保留。'))return
+              const result=await rpc('removeCharacterDesign',{name:character.name,expectedStamp:view.characterDesignRemovalStamp},sessionId)
+              liveTavernView.invalidate(sessionId)
+              onRemoved?.('已删除「'+character.name+'」档案。'+(result.worldbookEdited?'已保留有手工修改或无法唯一识别的世界书条目。':result.worldbookRemoved?'已移除自动关联条目。':''))
+            })
+          }
+          function button(title,onClick,extra={}) {
+            return h('button',{type:'button',className:'dsh-tavern-btn',disabled,onClick,...extra},title)
+          }
+          function field(key,label,large=true) {
+            return h('label',{key,className:'dsh-sp-field'},label,h(large?'textarea':'input',{
+              value:draft.record[key]||'',rows:large?2:undefined,readOnly:key==='name'&&draft.existing,
+              disabled:busy,onChange:e=>edit(key,e.target.value)}))
+          }
+          const show=value=>Array.isArray(value)?value.join('、'):value??'（无）'
+          return h('div',{className:'dsh-design-editor'},
+            !draft && !character && h('label',{className:'dsh-sp-field'},'要编辑的人物',
+              h('select',{value:'',disabled,onChange:e=>start(doc.characters.find(c=>c.name===e.target.value))},
+                h('option',{value:''},'新增人物'),...(doc.characters||[]).map(c=>h('option',{key:c.name,value:c.name},c.name)))),
+            !draft && button(character?'编辑人物档案':'填写新人物',()=>start(character)),
+            !draft && character && button('恢复世界书关联',()=>apply({kind:'relinkCharacter',name:character.name,expectedStamp:view.characterDesignRemovalStamp})),
+            !draft && character && button('删除这个人物档案',remove,{className:'dsh-tavern-btn danger'}),
+            draft && h('div',null,
+              field('name','人物姓名',false),field('aliases','别名（用顿号分隔）',false),
+              ...view.playTools.designFields.map(([key,label])=>field(key,label)),
+              stale && h('p',{role:'alert'},'档案已有新版本，请保留需要的文字，取消填写后重新打开。'),
+              button('预览所填档案',review,{disabled:disabled||stale}),
+              button('取消填写',()=>{setDraft(null);setPreview(null);setError('')},{disabled:busy})),
+            preview && h('div',{'aria-label':'预览变更',className:'dsh-creative-result'},
+              preview.changes?.length?h('ul',null,preview.changes.map((d,i)=>h('li',{key:i},h('b',null,d.path),
+                h('div',null,'原值：'+show(d.before)),h('div',null,'采用后：'+show(d.after))))):h('p',null,'没有变化'),
+              button('确认采用',()=>apply(preview),{disabled:disabled||stale||!preview.changes?.length}),
+              button('关闭预览',()=>setPreview(null))),
+            busy && h('p',{role:'status'},'正在处理人物档案…'),
+            error && h('p',{role:'alert'},error),notice && h('p',{role:'status'},notice))
+        }
         function TavernCreativePlay({sessionId,view,blocked}) {
           const h=React.createElement, state=view.playTools
           const defaultDice="观察 | 1d20+2 | 12"
@@ -20446,7 +21897,6 @@ function tavernFrameAssetBootstrap(access) {
           const [span,setSpan]=React.useState("short")
           const [preview,setPreview]=React.useState(null)
           const [origin,setOrigin]=React.useState("")
-          const [design,setDesign]=React.useState(null)
           const [busy,setBusy]=React.useState(false)
           const [error,setError]=React.useState("")
           const [notice,setNotice]=React.useState("")
@@ -20469,18 +21919,6 @@ function tavernFrameAssetBootstrap(access) {
             setOrigin(kind==="director"?"director":"creation")
             setPreview(await rpc("previewCreativePlay",{kind,guidance,horizon:span},sessionId))
           })}
-          function openDesign(name) {
-            const doc=view.characterDesigns||{},existing=(doc.characters||[]).find(c=>c.name===name)
-            const record={name:existing?.name||"",aliases:(existing?.aliases||[]).join("、"),...Object.fromEntries((existing?.sections||[]).map(s=>[s.key,s.text]))}
-            setDesign({existing:!!existing,revision:doc.revision||0,record})
-            setPreview(null);setError("")
-          }
-          function designField(key,value){setPreview(null);setDesign({...design,record:{...design.record,[key]:value}})}
-          function previewDesign(){return run(async()=>{
-            setOrigin("manual")
-            const person={...design.record,aliases:design.record.aliases.split(/[、,，]/).map(s=>s.trim()).filter(Boolean)}
-            setPreview(await rpc("previewCreativePlay",{kind:"character",draft:[person],designRevision:design.revision},sessionId))
-          })}
           async function pauseDirector(){
             try{await change({kind:"pauseDirector"});setSettings(null);setNotice("已暂停本局导演")}
             catch(e){setError(String(e.message||e))}
@@ -20488,7 +21926,7 @@ function tavernFrameAssetBootstrap(access) {
           function save(){return run(async()=>{await change({kind:"settings",...draft});setSettings(null);setNotice("已保存本局设置")})}
           function adopt(){return run(async()=>{
             const result=await change(preview)
-            setPreview(null);if(preview.kind==="character")setDesign(null);setNotice((result.notes||[]).join("\n")||"已采用")
+            setPreview(null);setNotice((result.notes||[]).join("\n")||"已采用")
           })}
           function button(label,onClick,extra={}){return h("button",{type:"button",className:"dsh-tavern-btn",disabled,onClick,...extra},label)}
           function checkbox(key,label){return h("label",{className:"dsh-creative-check"},h("input",{type:"checkbox",checked:draft[key],disabled,onChange:e=>edit(key,e.target.checked)}),label)}
@@ -20501,7 +21939,7 @@ function tavernFrameAssetBootstrap(access) {
             if(preview.kind==="routes")return h("div",{className:"dsh-creative-routes","aria-label":"剧情路线预览"},
               !Object.values(view.forkTurnsByMessageId||{}).includes(preview.turn)?h("p",null,"本轮暂时没有可用的原生分叉点。请在下一轮正文结算完成后重新预览。"):null,
               preview.proposal.map((r,i)=>h("article",{key:i},h("strong",null,r.title),h("p",null,r.preview),h("p",null,"行动："+r.action),button("分叉试玩「"+r.title+"」",()=>run(()=>tavernConversationForkRequests.request({sessionId,turn:preview.turn,route:{...r,expected:preview.expected,turn:preview.turn}})),{disabled:disabled||!Object.values(view.forkTurnsByMessageId||{}).includes(preview.turn)}))))
-            if(preview.kind==="director")return h("div",null,h("p",null,preview.proposal.review),h("p",null,"下一轮 Guide："+preview.proposal.guide),button("采用这条 Guide",adopt))
+            if(preview.kind==="director")return h("div",null,h("p",null,preview.proposal.review),field("下一轮 Guide",h("textarea",{rows:3,value:preview.proposal.guide,maxLength:400,disabled,onChange:e=>setPreview({...preview,proposal:{...preview.proposal,guide:e.target.value}})})),button("采用这条 Guide",adopt,{disabled:disabled||!preview.proposal.guide.trim()}))
             return h("div",{"aria-label":"预览变更"},preview.changes?.length?h("ul",null,preview.changes.map((d,i)=>h("li",{key:i},h("b",null,d.path),h("div",null,"原值："+show(d.before)),h("div",null,"采用后："+show(d.after))))):h("p",null,"没有变化"),button("确认采用",adopt,{disabled:disabled||!preview.changes?.length}))
           }
           function resultPanel(key){return preview && origin===key?h("div",{className:"dsh-creative-result"},diff(),button("关闭预览",()=>setPreview(null))):null}
@@ -20512,18 +21950,14 @@ function tavernFrameAssetBootstrap(access) {
               field("创作要求",h("textarea",{rows:2,maxLength:4000,value:guidance,onChange:e=>setGuidance(e.target.value),placeholder:"输入方向，或要设计的人物及要求"})),
               field("路线跨度",h("select",{value:span,onChange:e=>setSpan(e.target.value)},[["short","短线 · 下一幕"],["medium","中线 · 数轮"],["long","长线 · 跨场景"]].map(([value,label])=>h("option",{key:value,value},label)))),
               button("预览三条路线",()=>request("routes")),button("预览人物设计",()=>request("character")),button("预览台账整理",()=>request("ledger")),resultPanel("creation")),
-            group("手工填写人物档案",
-              field("要编辑的人物",h("select",{value:design?.existing?design.record.name:"",onChange:e=>openDesign(e.target.value)},h("option",{value:""},"新增人物"),(view.characterDesigns?.characters||[]).map(c=>h("option",{key:c.name,value:c.name},c.name)))),
-              !design?button("填写新人物",()=>openDesign("")):h("div",null,
-                field("人物姓名",h("input",{value:design.record.name,readOnly:design.existing,onChange:e=>designField("name",e.target.value)})),
-                field("别名（用顿号分隔）",h("input",{value:design.record.aliases,onChange:e=>designField("aliases",e.target.value)})),
-                ...state.designFields.map(([key,label])=>h("label",{key,className:"dsh-sp-field"},label,h("textarea",{rows:2,value:design.record[key]||"",onChange:e=>designField(key,e.target.value)}))),
-                button("预览所填档案",previewDesign),button("取消填写",()=>{setDesign(null);setPreview(null)})),resultPanel("manual")),
+            group("手工填写人物档案",h(TavernDesignEditor,{sessionId,view,blocked:disabled})),
             group("故事导演",
               field("本局剧情总纲",h("textarea",{rows:3,maxLength:4000,value:draft.outline,onChange:e=>edit("outline",e.target.value)})),
               checkbox("autoDirector","每轮结算后自动复盘并采用一条 Guide"),checkbox("paused","暂停导演与 Guide"),
               button("保存导演设置",save),state.autoDirector&&!state.paused?button("立即暂停导演",pauseDirector,{disabled:false}):null,button("手动复盘",()=>request("director"),{disabled:disabled||!!settings||!state.outline||state.paused}),
-              state.review?h("div",null,h("p",null,state.review.error||state.review.review||(state.review.status==="running"?"正在复盘，可稍后手动复盘":"")),state.review.guide?h("p",null,(state.paused?"已暂停的 Guide：":"本轮 Guide：")+state.review.guide):null):null,resultPanel("director")),
+              state.queueStamp && h(TavernDirectorQueue,{state,disabled:disabled||!!settings,reviewGuide:preview?.kind==='director'?preview.proposal.guide:state.review?.guide,
+                save:(args,onSaved)=>run(async()=>{await change(args);onSaved()})}),
+              state.review?h("div",null,"导演复盘 · "+(state.review.error?"未完成":state.review.status==="running"?"进行中":state.review.adopted?"已采用":"待确认"),h("p",null,state.review.error||state.review.review||(state.review.status==="running"?"正在复盘，可稍后手动复盘":"")),state.review.guide?h("p",null,(state.paused?"已暂停的 Guide：":state.guideQueue?.length?"队列优先，本次复盘建议：":"本轮 Guide：")+state.review.guide):null):null,resultPanel("director")),
             group("行动检定",
               field("检定规则",h("textarea",{rows:3,value:draft.dice,maxLength:2000,onChange:e=>edit("dice",e.target.value)})),
               h("small",null,"每行一项：名称 | 2d6+1 | 难度。需要改变 MVU 数值时追加 | 路径 | 成功变化 | 失败变化，例如 体力 | 0 | -1。路径相对 stat_data。"),
@@ -20661,7 +22095,6 @@ function tavernFrameAssetBootstrap(access) {
             ) : null);
         }
 			function TavernStatusPanel(props) {
-            const [designRemoving, setDesignRemoving] = React.useState("");
             const askConfirm = useTavernConfirm([props.sessionId,props.scope?.sessionId,props.cardPath,props.path,props.card?.path,props.view?.card?.path,props.record?.source?.path,props.record?.source?.cardPath].join("\n"));
 			const [error, setError] = usePersistentError("酒馆状态");
 			const [guideDraft, setGuideDraft] = React.useState("");
@@ -20784,13 +22217,12 @@ function tavernFrameAssetBootstrap(access) {
 				)
 			);
 			if (view.mode === "card") return null;
-			const statusText = view.activity?.busy && view.activity.role === "candidate" ? "正在生成候选项" : (["pending", "running", "waiting-runtime"].includes(view.settleStatus) ? "正在等待或执行后台结算" : (view.settleStatus === "error" ? "后台结算失败" : "后台结算已完成"));
 			return h("aside", { className: "dsh-tavern-status" },
 				h("div", { className: "dsh-tavern-status-head" },
 					h("div", { className: "dsh-tavern-status-title" }, "酒馆状态"),
 					h("div", { className: "dsh-tavern-status-role" }, view.card.name),
 					(view.card.tags || []).length ? h("div", { className: "dsh-tavern-status-tags" }, (view.card.tags || []).slice(0, 8).map(function (tag) { return h("span", { key: tag, className: "dsh-tavern-status-tag" }, tag); })) : null,
-					h("div", { className: "dsh-tavern-status-settle" }, h("span", { className: "dsh-tavern-status-dot " + (view.settleStatus || "idle") }), statusText)
+					h(TavernTaskStatus, { sessionId: props.sessionId, view, running, inSidebar: true })
 				),
 					h("div", { className: "dsh-tavern-status-body" },
 					h(TavernBackgroundWait, { sessionId: props.sessionId, activity: view.activity }),
@@ -20803,7 +22235,7 @@ function tavernFrameAssetBootstrap(access) {
 					) : null,
 					h(TavernCardAppDock, { sessionId: props.sessionId }),
 					view.card.path ? h(CardArchiveButton, {key:props.sessionId + "/" + view.card.path, cardPath:view.card.path, cardName:view.card.name, readOnly:true}) : null,
-                    h(PlayNovelImport,{sessionId:props.sessionId,cardPath:view.card.path || view.cardPath,running}),
+                    h(TavernReadingReference,{sessionId:props.sessionId,view,running,openTab:props.openStyleTab}),
                     h(StorySpeechPlayer,{key:props.sessionId,sessionId:props.sessionId}),
                     isPlayMode(view.mode)&&view.playTools?h(TavernCreativePlay,{sessionId:props.sessionId,view,blocked:running||view.activity?.busy}):null,
                     isPlayMode(view.mode)?h(TavernLedger,{sessionId:props.sessionId,ledger:view.ledger,busy:running||view.activity?.busy}):null,
@@ -20830,18 +22262,7 @@ function tavernFrameAssetBootstrap(access) {
 							h("button", { className: "dsh-tavern-debug-open", disabled: debugBusy || !latestDebugTurn, onClick: openDebugger }, debugBusy ? "正在打开创作助手…" : "交给创作助手调试")
 						)
 					),
-                    view.mode === "script" && view.scriptProgress ? h(ScriptNavigation,{sessionId:props.sessionId,cursor:view.scriptProgress.cursor,total:view.scriptProgress.totalChunks,chunkSize:view.scriptProgress.chunkSize,busy:running||view.activity?.busy}) : null,
-					view.mode === "script" && view.scriptPreview ? h("section", { className: "dsh-tavern-status-section" },
-						h("div", { className: "dsh-tavern-status-label" }, "剧本预览"),
-						h("div", { className: "dsh-tavern-script-preview" },
-							(view.scriptPreview.upcoming || []).map(function (chunk, index) {
-								return h("div", { key: chunk.id || index, className: "dsh-tavern-script-chunk" },
-									h("span", { className: "dsh-tavern-script-chunk-label" }, (index === 0 ? "当前召回" : "后续") + " · 第 " + (chunk.order + 1) + " 块"),
-									h("div", { className: "dsh-tavern-script-chunk-text" }, chunk.text)
-								);
-							})
-						)
-					) : null,
+
 					h("section", { className: "dsh-tavern-status-section" },
 						h("div", { className: "dsh-tavern-status-label" }, "Guide（注入上下文）"),
 						h("div", { className: "dsh-tavern-guide-list" },
@@ -20889,7 +22310,7 @@ function tavernFrameAssetBootstrap(access) {
 										(character.sections || []).map(function (section) {
 											return h("div", { key: section.key, className: "dsh-tavern-character-design-row" }, h("b", null, section.label), h("p", null, section.text));
 										}),
-                                        h("button", { type: "button", className: "dsh-tavern-btn danger", disabled: Boolean(designRemoving) || running || designStatus === "running" || Boolean(view.activity?.busy), onClick: () => removeCharacterDesign(character.name) }, designRemoving === character.name ? "删除中…" : "删除这个人物档案")
+                                        h(TavernDesignEditor,{sessionId:props.sessionId,view,character,onRemoved:setDesignNotice,blocked:running||designBusy||designStatus==="running"||view.activity?.busy})
 									)
 								);
 							}) : h("div", { className: "dsh-tavern-status-empty" }, "后台发现重要人物需要补全设计后，档案会自动出现在这里。")
@@ -21380,6 +22801,111 @@ function tavernFrameAssetBootstrap(access) {
                 React.createElement("p", null, message),
                 React.createElement(TavernStopBackgroundAction, { sessionId: props.sessionId }));
         }
+        // Keep the main view cheap. Only an open panel asks for plugin job receipts.
+        function tavernActivityRows(view,running,plugins) {
+          const rows=[]
+          function add(key,name,text,phase='idle',detail='',job=null) {
+            rows.push({key,name,text,phase,detail,job})
+          }
+          const labels={running:'进行中',pending:'排队中','waiting-runtime':'等待插件',failed:'失败',error:'失败',cancelled:'已停止',interrupted:'已中断',completed:'已完成',done:'已完成',idle:'空闲'}
+          function task(key,name,status,detail='') {
+            const phase=['running','pending','waiting-runtime'].includes(status)?'running':['failed','error','interrupted'].includes(status)?'error':'idle'
+            add(key,name,labels[status]||status||'空闲',phase,phase==='error'?detail:'')
+          }
+          add('body','正文',running?'生成中':view.foregroundError?'生成失败':view.latestAssistantMessageId?'已生成':'等待输入',
+            running?'running':view.foregroundError?'error':'idle',running?'':view.foregroundError?.message)
+          task('settle','后台结算',view.settleStatus,view.settleError)
+          const activity=view.activity
+          if(activity?.role&&activity.role!=='settlement'&&(activity.busy||['failed','pending'].includes(activity.phase))) {
+            const name={candidate:'候选项','character-design':'人物设计',director:'导演'}[activity.role]||'后台任务'
+            task('background',name,activity.busy?'running':activity.phase,activity.reason)
+          }
+          const review=view.playTools?.review
+          if(review) {
+            if(review.error||review.status==='running')task('review','导演复盘',review.error?'error':'running',review.error)
+            else add('review','导演复盘',review.adopted?'已采用':'待确认')
+          }
+          for(const [key,name,entry] of [
+            ['design','人物设计',view.characterDesignTask],
+            ['compaction','上下文压缩',view.contextCompaction?.operation],
+            ['db','数据库维护',view.spDatabase?.maintenance],
+            ['plot','剧情整理',view.spDatabase?.plotActivity],
+            ['plugin','数据库插件',view.spDatabase?.activity]
+          ]) {
+            if(!entry?.status||entry.status==='idle'||rows.some(row=>row.name===name))continue
+            task(key,name,entry.status,entry.error)
+          }
+          if(view.tavernHelper?.mvuExtraAnalysis)add('mvu','MVU 变量分析','进行中','running')
+          if(!plugins)return rows
+          const runtime=plugins.runtime||{}
+          const failure=runtime.drainError||runtime.initializationError||runtime.mvuValidationReason
+          if(failure||runtime.mvuValidationBlocked)add('runtime','插件环境','需处理','error',failure)
+          else if(runtime.draining||runtime.busy)add('runtime','插件环境',runtime.draining?'收尾中':runtime.phase==='queued'?'排队中':'执行中','running')
+          else add('runtime','插件环境',runtime.ready?'就绪':runtime.generalReady?'部分就绪':runtime.present?'初始化中':'未连接')
+          for(const job of plugins.jobs) {
+            const name=view.tavernHelperScripts?.find(s=>s.id===job.scriptId)?.name||job.scriptId
+            const text=job.status==='completed'?'模型已返回':labels[job.status]||job.status
+            const pending=job.unconfirmed&&job.status!=='running'
+            add('job:'+job.id,name+(job.background?' · 后台':' · 前台'),text,
+              job.status==='running'?'running':pending||['failed','interrupted'].includes(job.status)?'error':'idle',
+              [job.error,pending?'脚本处理尚未确认，可到后台脚本设置核对原任务。':''].filter(Boolean).join(' '),job)
+          }
+          return rows
+        }
+
+        function TavernTaskStatus({sessionId,view,running,inSidebar}) {
+          const h=React.createElement, root=React.useRef(null)
+          const [open,setOpen]=React.useState(false), [plugins,setPlugins]=React.useState(null)
+          const [loadError,setLoadError]=React.useState(''), [actionError,setActionError]=React.useState('')
+          const [stopping,setStopping]=React.useState(''), [revision,refresh]=React.useReducer(n=>n+1,0)
+          React.useEffect(()=>{
+            if(!open)return
+            return attachTavernMenu(root.current.firstElementChild,root.current.lastElementChild,()=>setOpen(false))
+          },[open])
+          React.useEffect(()=>{
+            if(!open){setPlugins(null);setLoadError('');return}
+            const controller=new AbortController()
+            let timer
+            async function load() {
+              try {
+                const data=await rpc('getBackgroundScriptGeneration',{jobsOnly:true},sessionId,{signal:controller.signal})
+                if(controller.signal.aborted)return
+                setPlugins(data);setLoadError('')
+                timer=setTimeout(load,3000)
+              }catch(err){if(!controller.signal.aborted)setLoadError(err.message)}
+            }
+            void load()
+            return ()=>{clearTimeout(timer);controller.abort()}
+          },[open,sessionId,revision])
+          async function stop(id) {
+            if(stopping)return
+            setStopping(id);setActionError('')
+            try {
+              const result=await rpc('stopBackgroundScriptGeneration',{id},sessionId)
+              if(!result.stopped)setActionError('原任务已变化或已结束，未停止其他任务。')
+            }catch(err){setActionError(err.message)}
+            finally{setStopping('');refresh()}
+          }
+          const rows=tavernActivityRows(view,running,open&&!loadError?plugins:null)
+          const active=rows.find(row=>!row.job&&row.phase==='running')||rows.find(row=>!row.job&&row.phase==='error')
+          const state=active?.phase||'idle'
+          const caption=active?active.name+' · '+active.text:'任务状态'
+          return h('div',{ref:root,className:'dsh-tavern-task-status'},
+            h('button',{type:'button',className:inSidebar?'dsh-tavern-status-settle':'dsh-tavern-choice-trigger',
+              'aria-expanded':open,'aria-haspopup':'dialog','aria-label':'任务状态'+(active?'，'+caption:''),
+              onClick:()=>setOpen(!open)},h('span',{className:'dsh-tavern-status-dot '+state}),caption,' ▾'),
+            open?h('section',{className:'dsh-tavern-task-list',role:'dialog','aria-label':'本局任务',tabIndex:-1},
+              h('header',null,h('strong',null,'本局任务'),h('button',{type:'button',className:'dsh-tavern-btn',onClick:()=>{setOpen(false);root.current.firstElementChild.focus()}},'关闭')),
+              h('ul',{'aria-live':'polite'},rows.map(row=>h('li',{key:row.key},
+                h('span',{className:'dsh-tavern-status-dot '+row.phase}),h('span',null,row.name),h('strong',null,row.text),
+                row.detail?h('small',null,row.detail):null,
+                row.job?.status==='running'?h('button',{type:'button',className:'dsh-tavern-btn',disabled:!!stopping,'aria-label':'停止 '+row.name,onClick:()=>stop(row.job.id)},row.job.id===stopping?'停止中…':'停止任务'):null
+              ))),
+              !plugins&&!loadError?h('small',{role:'status'},'正在读取插件任务…'):null,
+              loadError?h('div',{role:'alert'},'读取插件任务失败。'+loadError,h('button',{className:'dsh-tavern-btn',type:'button',onClick:refresh},'重新加载')):null,
+              actionError?h('p',{role:'alert'},actionError):null,
+              !inSidebar&&view.activity?.busy?h(TavernStopBackgroundAction,{sessionId}):null):null)
+        }
 
 		function TavernStopBackgroundAction(props) {
 			const [busy, setBusy] = React.useState(false);
@@ -21403,20 +22929,17 @@ function tavernFrameAssetBootstrap(access) {
 		function TavernMoreActions(props) {
 			const [open, setOpen] = React.useState(false);
 			const root = React.useRef(null);
-			React.useEffect(function () {
-				if (!open) return;
-				function closeOutside(event) { if (!root.current || !root.current.contains(event.target)) setOpen(false); }
-				function closeOnEscape(event) { if (event.key === "Escape" && !event.target?.closest?.('dialog[open]')) setOpen(false); }
-				document.addEventListener("pointerdown", closeOutside, true);
-				document.addEventListener("keydown", closeOnEscape);
-				return function () { document.removeEventListener("pointerdown", closeOutside, true); document.removeEventListener("keydown", closeOnEscape); };
-			}, [open]);
+            React.useEffect(() => {
+                if (open && root.current) return attachTavernMenu(root.current.firstElementChild,root.current.lastElementChild,()=>setOpen(false));
+            }, [open]);
 			return React.createElement("div", { className: "dsh-tavern-more-actions", ref: root },
 				React.createElement("button", { type: "button", className: "dsh-tavern-choice-trigger", "aria-haspopup": "menu", "aria-expanded": open, onClick: function () { setOpen(function (value) { return !value; }); } }, "更多 ▾"),
 				React.createElement("div", { className: "dsh-tavern-more-menu", role: "menu", hidden: !open, onClick: function (event) { if(event.target?.closest?.('dialog'))return; if (event.target && event.target.closest && event.target.closest("button:not(:disabled)")) setOpen(false); } },
 					React.createElement(TavernStopBackgroundAction, Object.assign({}, props, { inMenu: true })),
 					React.createElement(TavernEditBodyAction, props),
                     React.createElement(TavernLatestInputEditor, props),
+                    React.createElement(TavernMessageVisibility, { key: 'visibility-' + props.sessionId, sessionId: props.sessionId, opener: root }),
+                    React.createElement(TavernAttachmentReader, { key: props.sessionId, sessionId: props.sessionId, opener: root }),
 					React.createElement(TavernRollbackAction, props),
 					React.createElement(TavernCompactionAction, Object.assign({}, props, { inMenu: true })))
 			);
@@ -21436,6 +22959,7 @@ function tavernFrameAssetBootstrap(access) {
 			return h("div", { className: "dsh-tavern-dock-actions" },
 				isPlayMode(sessionMode) && latestMessageId ? React.createElement(CandidateAction, Object.assign({}, props, { messageId: latestMessageId })) : null,
 				isPlayMode(sessionMode) && live.view && live.view.releaseCapabilities && live.view.releaseCapabilities.sceneImages ? React.createElement(SceneImageAction, { key: props.sessionId + ":" + imageTurn, sessionId: props.sessionId, turn: imageTurn, running: running }) : null,
+				isPlayMode(sessionMode) && live.view ? h(TavernTaskStatus, { key: props.sessionId, sessionId: props.sessionId, view: live.view, running }) : null,
 				isPlayMode(sessionMode) ? React.createElement(TavernMoreActions, props) : React.createElement(TavernCompactionAction, props),
                 live.view && live.view.contextCompaction && (live.view.contextCompaction.warning || live.view.contextCompaction.operation && live.view.contextCompaction.operation.status === "running") ? h("span", { role: "status", className: "dsh-tavern-settings-desc" }, live.view.contextCompaction.warning || "正在压缩前后台上下文…") : null
 			);
@@ -21746,7 +23270,7 @@ function tavernFrameAssetBootstrap(access) {
 				function (props) { return React.createElement(React.Fragment, null, React.createElement(RegenPanel, {...props,key:props.sessionId}), React.createElement(BodyEditPanel, props)); }
 			)), "dsh-tavern: regen body panel");
 		}
-		return Object.freeze({ register: register });
+		return Object.freeze({ register, openProsePanel });
 		}
 		const playControlsFeature = createPlayControlsFeatureModule();
 		const assistantRendererFeature = createTavernAssistantRendererFeatureModule();

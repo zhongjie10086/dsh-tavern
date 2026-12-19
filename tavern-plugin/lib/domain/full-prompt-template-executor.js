@@ -1,7 +1,7 @@
 import {createBackgroundContext,launchBackgroundBrowser,installBackgroundNetworkBoundary,createBackgroundBrowserOwner} from './background-browser.js'
 import { FULL_PROMPT_TEMPLATE_ASSET_PREFIX, readFullPromptTemplateAsset } from './full-prompt-template-assets.js'
 import { TAVERN_RUNTIME_ASSET_PREFIX, readTavernRuntimeAsset } from './tavern-runtime-assets.js'
-import { packTemplateRpcResult, unpackTemplateRpcResult } from './template-rpc-wire.js'
+import { packTemplateRpcResult, unpackTemplateRpcResult, createTemplateStateWriter, createTemplateStateReader } from './template-rpc-wire.js'
 import {installTemplateOperationTimers} from './template-operation-timers.js'
 import { isRenderableHtmlCodeBlock } from './reply-presentation.js'
 import createTavernWorldbookTransfer from '../../src/client/modules/worldbook-transfer.cjs'
@@ -22,9 +22,11 @@ export function createFullPromptTemplateExecutor({ rpc, launch = launchBackgroun
     if (instances.get(instance.sessionId) === instance) instances.delete(instance.sessionId)
     return instance.closePromise=(async()=>{await instance.context?.close().catch(() => {});await instance.browserLease?.release()})()
   }
-  async function instanceFor(sessionId, operationRpc,networkOwner) {
+  async function instanceFor(sessionId, operationRpc,networkOwner,chatId) {
     if (disposed) throw new Error('模板执行器已停止')
     const existing = instances.get(sessionId)
+    // Rebinding a Session must also discard script globals and worldbook caches.
+    if (existing && existing.chatId !== chatId) await close(existing)
     if (existing && !existing.closed) { clearTimeout(existing.idleTimer); existing.operationRpc=operationRpc;existing.networkOwner=networkOwner;existing.epoch++;existing.busy=true;await existing.page.evaluate(epoch=>{window.__dshTemplateEpoch=epoch},existing.epoch); return existing }
     let eviction
     if (instances.size >= maxInstances) {
@@ -32,7 +34,7 @@ export function createFullPromptTemplateExecutor({ rpc, launch = launchBackgroun
       if (!idle) throw new Error('模板执行器正忙，请稍后再试')
       eviction=close(idle)
     }
-    const instance = { sessionId, operationRpc, networkOwner, epoch:1, requests:new Set(), sockets:new Set(), context: null, page: null, busy: true, closed: false, lastUsed: Date.now(), errors: [] }
+    const instance = { sessionId, chatId, operationRpc, networkOwner, epoch:1, requests:new Set(), sockets:new Set(), context: null, page: null, busy: true, closed: false, lastUsed: Date.now(), errors: [] }
     instances.set(sessionId, instance)
     let context
     try {
@@ -50,7 +52,7 @@ export function createFullPromptTemplateExecutor({ rpc, launch = launchBackgroun
         const pathname = new URL(route.request().url()).pathname
         if (pathname === '/') { await route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: documentHtml }); return }
         if (pathname === '/template-rpc-wire.js') {
-          await route.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: 'export '+packTemplateRpcResult.toString()+'\nexport '+unpackTemplateRpcResult.toString() }); return
+          await route.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: [packTemplateRpcResult,unpackTemplateRpcResult,createTemplateStateReader].map(fn=>'export '+fn.toString()).join('\n') }); return
         }
         if (pathname === '/worldbook-transfer.js') {
           await route.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: 'export default ' + createTavernWorldbookTransfer.toString() }); return
@@ -69,18 +71,25 @@ export function createFullPromptTemplateExecutor({ rpc, launch = launchBackgroun
       page.on('requestfailed',request=>instance.requests.delete(request))
       page.on('websocket',socket=>{instance.sockets.add(socket);socket.on('close',()=>instance.sockets.delete(socket))})
       page.on('pageerror', error => { instance.errors.push(error.message); if(instance.errors.length>100)instance.errors.shift() })
-      await page.exposeFunction('__dshTemplateRpc', async (method, wire, epoch) => {
-        const args = unpackTemplateRpcResult(wire)
+      const writer = createTemplateStateWriter()
+      await page.exposeFunction('__dshTemplateRpc', async (method, wire, epoch, cursor) => {
         const operationRpc=instance.operationRpc
         if (instance.closed || instance.signal?.aborted || !operationRpc || epoch!==instance.epoch) throw new Error('模板操作已取消或已结束')
+        const args = method === 'saveFullPromptTemplateState' ? writer.unpackSave(wire) : unpackTemplateRpcResult(wire)
         if (!methods.has(method) || args.sessionId !== sessionId) throw new Error('模板操作超出当前游戏范围')
+        if (method === 'getFullPromptTemplateState' || method === 'saveFullPromptTemplateState') {
+          const value = await operationRpc(method, {...args,readonly:true})
+          // Only the paired reader opts in. Older callers still receive full snapshots.
+          if (typeof cursor === 'string' && Array.isArray(value?.state?.chat)) return writer.pack(value,cursor)
+          return packTemplateRpcResult(value)
+        }
         return packTemplateRpcResult(await operationRpc(method, args))
       })
       await page.goto(ORIGIN, { waitUntil: 'load', timeout: timeoutMs })
       await page.evaluate(epoch=>{window.__dshTemplateEpoch=epoch},instance.epoch)
       await page.evaluate(installTemplateOperationTimers)
       await page.evaluate(async ({ sessionId, prefix, runtime }) => {
-        const { packTemplateRpcResult, unpackTemplateRpcResult } = await import('/template-rpc-wire.js')
+        const { packTemplateRpcResult, unpackTemplateRpcResult, createTemplateStateReader } = await import('/template-rpc-wire.js')
         const { default: createBooks } = await import('/worldbook-transfer.js')
         const { isRenderableHtmlCodeBlock } = await import('/template-code-blocks.js')
         const YAML = await import(runtime + 'yaml/index.mjs')
@@ -92,7 +101,13 @@ export function createFullPromptTemplateExecutor({ rpc, launch = launchBackgroun
         window.SillyTavern = { getContext: () => plugin?.context }
         const escape = value => { const n = document.createElement('div'); n.textContent = String(value ?? ''); return n.innerHTML }
         const services = createTemplateBrowserServices({context:()=>plugin.context, environment:()=>window.__dshEnvironment||{}, command:(...args)=>plugin.commandFromTemplate(...args), reportError:message=>pendingErrors.push(message)})
-        const rawRpc = async (method, args) => unpackTemplateRpcResult(await window.__dshTemplateRpc(method, packTemplateRpcResult(args),window.__dshTemplateEpoch))
+        const reader = createTemplateStateReader()
+        const rawRpc = async (method, args) => {
+          const request = method === 'saveFullPromptTemplateState' ? reader.packSave(args) : packTemplateRpcResult(args)
+          const wire = await window.__dshTemplateRpc(method,request,window.__dshTemplateEpoch,reader.cursor() ?? '')
+          return method === 'getFullPromptTemplateState' || method === 'saveFullPromptTemplateState'
+            ? reader.unpack(wire) : unpackTemplateRpcResult(wire)
+        }
         const books = createBooks({ native: true, call: (_method, args) => rawRpc('loadFullPromptTemplateWorldInfo', { ...args, sessionId }) })
         const templateRpc = (method, args) => method === 'loadFullPromptTemplateWorldInfo' ? books.read(args.name) : rawRpc(method, args)
         plugin = await connectTemplateSession({ sessionId, rpc: templateRpc, services, settingsHtml, libraries: { yaml: YAML } })
@@ -212,13 +227,13 @@ export function createFullPromptTemplateExecutor({ rpc, launch = launchBackgroun
       })
       try {
         return await Promise.race([aborted, (async () => {
-          let initialState=await (operationRpc || rpc)('getFullPromptTemplateState', {sessionId})
+          let initialState=await (operationRpc || rpc)('getFullPromptTemplateState', {sessionId,readonly:true})
           const prefetchedRpc=(method,args)=>{
             if(method==='getFullPromptTemplateState'&&initialState){const value=initialState;initialState=undefined;return value}
             return (operationRpc || rpc)(method,args)
           }
           if(stopped)throw new Error('模板任务已终止')
-          instance = await instanceFor(sessionId, prefetchedRpc,networkOwner); if (stopped) { await close(instance); throw new Error("模板任务已终止") } instance.signal=signal;instance.busy=true
+          instance = await instanceFor(sessionId, prefetchedRpc,networkOwner,initialState?.state?.chatId); if (stopped) { await close(instance); throw new Error("模板任务已终止") } instance.signal=signal;instance.busy=true
           signal?.throwIfAborted()
           const payload = { environment:packTemplateRpcResult(operationContext ?? await serviceContext(sessionId)), operation:packTemplateRpcResult(operation) }
           const result=unpackTemplateRpcResult(await instance.page.evaluate(value => window.__dshExecuteTemplate(value),payload))

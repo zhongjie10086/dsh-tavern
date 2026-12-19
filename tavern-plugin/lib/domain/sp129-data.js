@@ -19,7 +19,7 @@ function rewrite(ctx, fn, action) {
  const edit=(node,text)=>edits.push({start:node.start,end:node.end,text});
  const insert=(offset,text)=>edits.push({start:offset,end:offset,text});
  action(edit,insert);
- if(ctx.version==='1.4.2'){
+ if(ctx.since142){
   // Reconciliation is inlined inside the commit function in this bundle.
   for(const e of edits)ctx.replace(e.start,e.end,e.text)
   return
@@ -32,15 +32,31 @@ function rewrite(ctx, fn, action) {
  ctx.replace(fn,result);
 }
 export function adaptSp129Data(ctx) {
+ // The host's general settings endpoint lists presets. The original first
+ // write guard needs a fresh, durable copy of this extension's own namespace.
+ if(ctx.version==='2.1.9'){
+  const verify=ctx.function('fetchServerAcuSettingsNamespace_ACU')
+  const request=one(find(verify,n=>n.type==='CallExpression'&&n.callee.id?.name==='invokeHostFetch_ACU'),'SP 2.1.9 设置首次写入核对')
+  if(request.arguments[0]?.value!=='/api/settings/get'||request.arguments[1]?.properties?.find(p=>key(p)==='method')?.value?.value!=='POST')
+   throw Error('SP 2.1.9 首写前服务器核对协议改变')
+  ctx.replace(request,'getHostWindow().__dshSpReadSettings()')
+ }
  // DSH has already loaded the durable host namespace before starting the
  // original. Its absent keys are authoritative, even when opaque-frame IDB
  // cannot open. Present values still pass through the original corruption
- // checks; an absent host namespace keeps the original IDB failure behavior.
+ // checks; an absent host root keeps the original IDB failure behavior.
  const storage=ctx.function('getConfigStorage_ACU');
  rewrite(ctx,storage,(_edit,insert)=>{
   const getter=one(find(storage,n=>n.type==='Property'&&key(n)==='getItem'&&n.value.type==='ArrowFunctionExpression'),'配置读取器');
   const direct=one(getter.value.body.body.filter(n=>n.type==='IfStatement'&&n.test.type==='LogicalExpression'&&n.test.operator==='&&'&&n.test.right.type==='CallExpression'&&prop(n.test.right.callee,'call')&&prop(n.test.right.callee.object,'hasOwnProperty')&&n.consequent.type==='ReturnStatement'),'宿主配置读取');
-  insert(direct.end,'if('+ctx.text(direct.test.left)+' && typeof __dshUiStorage !== "undefined" && __dshUiStorage) return null;');
+  let connected=direct.test.left
+  if(ctx.version==='2.1.9'){
+   // The new read path no longer creates a namespace in a fresh profile.
+   const read=one(find(getter,n=>n.type==='VariableDeclarator'&&n.id.name===direct.test.left.name&&call(n.init?.consequent,'readTavernSettingsNamespace_ACU')),'SP 2.1.9 只读设置')
+   connected=read.init.test
+   one(find(storage,n=>n.type==='VariableDeclarator'&&n.id.name===connected.name&&call(n.init?.argument?.argument,'getTavernSettingsRoot_ACU')),'SP 2.1.9 宿主设置连接')
+  }
+  insert(direct.end,'if('+ctx.text(connected)+' && typeof __dshUiStorage !== "undefined" && __dshUiStorage) return null;');
  });
  // Preserve SQL literal bytes while retaining the official parser and serializer.
  for(const name of ['parseDDLColumnInfos_ACU','parseDDLTableConstraints_ACU']) {
@@ -81,7 +97,7 @@ export function adaptSp129Data(ctx) {
  const scopeCommit=ctx.function('commitCurrentFloorTemplateScopeOnly_ACU');
  const comparator=one(find(scopeCommit,n=>n.type==='FunctionExpression'&&n.id?.name==='templatePersistentProjectionMatches_ACU'),'持久化投影比较器');
  const comparatorName='__dshTemplatePersistentProjectionMatches_ACU';
- const reconcile=ctx.version==='1.4.2'
+ const reconcile=ctx.since142
   ? one(find(ctx.function('applyChatTemplateSnapshotWithReconciliationInternal_ACU'),n=>n.type==='FunctionExpression'&&n.id?.name==='reconcileChatTemplate_ACU'),'模板协调入口')
   : ctx.function('reconcileChatTemplate_ACU');
  ctx.insert(ctx.root.start+1,ctx.text(comparator).replace('function '+comparator.id.name+'(', 'function '+comparatorName+'(')+';');
@@ -96,7 +112,7 @@ export function adaptSp129Data(ctx) {
   edit(rebase.left,'('+ctx.text(rebase.left)+' || !__dshTemplatePersistentProjectionMatches_ACU({['+sheetKey+']:'+ctx.text(baseline.id)+'['+sheetKey+']},{['+sheetKey+']:'+sheet+'}))');
   insert(reconcile.body.start+1,'let __dshStrictRetainedSchema=false;');
   const matches=find(reconcile,n=>call(n,'reconcileMatchedSheet_ACU'));
-  if(matches.length!==(ctx.version==='1.4.2'?2:1))throw Error('匹配表协调入口数量改变');
+  if(matches.length!==(ctx.since142?2:1))throw Error('匹配表协调入口数量改变');
   for(const match of matches){
   const previous=ctx.text(match.arguments[0]);
   // Evaluate before reconciliation; failures still follow the official blocker path.
@@ -117,7 +133,7 @@ export function adaptSp129Data(ctx) {
  ctx.insert(projectionWriter.body.start+1,'const __dshHostMessageAlias=Object.prototype.hasOwnProperty.call('+projectionRow+',"message_id")&&'+projectionRow+'.message===readWorldSimulationMessageContent_ACU('+projectionRow+');');
  ctx.insert(projectionWriter.body.end-1,';if(__dshHostMessageAlias)'+projectionRow+'.message='+projectionText+';');
  const finalCommit=one(find(ctx.function('commitWithinQueue_ACU'),node=>node.type==='FunctionExpression'&&node.id?.name==='persistHostFinalCommit_ACU'),'推演联合提交');
- if(ctx.version==='1.4.2'){
+ if(ctx.since142){
   one(find(finalCommit,n=>call(n,'stageWorldSimulationRunWriteProof_ACU')),'推演联合提交写入证明')
  }else{
  const cursorBackups=one(find(finalCommit,node=>node.type==='ArrayExpression'&&ctx.text(node).includes('target:i,key:gl')),'推演联合提交回滚字段');

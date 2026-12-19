@@ -9,13 +9,18 @@ function included(entry, group) {
 }
 
 // Address the original book and UID. Merged UIDs are request-local and may change.
-function describeEntries(book, entries) {
+export function worldBookEntryOwner(book) {
   const owners = new Map()
   for (const row of book?.mergedSources || []) for (const pair of row.entries) {
     owners.set(String(pair.uid), { book: row.name, source: row.source, uid: pair.originalUid })
   }
+  return entry => owners.get(String(entry.sourceUid)) || { book: book?.view?.displayName, source: book?.source, uid: entry.sourceUid }
+}
+
+function describeEntries(book, entries) {
+  const ownerOf = worldBookEntryOwner(book)
   return entries.map(entry => {
-    const owner = owners.get(String(entry.sourceUid)) || { book: book.view.displayName, source: book.source, uid: entry.sourceUid }
+    const owner = ownerOf(entry)
     return { key: JSON.stringify([worldbookSourceKey(owner.source), String(owner.uid)]), ref: entry.ref,
       title: entry.title || entry.comment || entry.ref, book: owner.book, position: entry.position, depth: entry.depth }
   })

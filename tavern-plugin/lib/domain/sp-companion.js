@@ -1,3 +1,4 @@
+import { isMessageHidden } from './message-visibility.js'
 import { generateSpJson } from './sp-model-json.js'
 import { randomUUID, createHash } from 'node:crypto'
 import { mkdir, writeFile, readFile } from 'node:fs/promises'
@@ -194,7 +195,7 @@ export function createSpCompanion({ database, chats, generate, store, dataRoot, 
           system: '你协助文字游戏整理' + definition.name + '。遵守用户要求和所提供资料；对尚未发生的内容明确写成候选建议。只返回 JSON {"title":"标题","text":"可阅读内容","operations":[]}。需要保存记录时可在 operations 中使用 insert/update/delete，sheet 仅使用提供的目标表格，新增 row_id 为 null，update/delete 使用 rowId。不要更改表头。\n' + custom,
           onDelta: state.settings.streamingEnabled ? delta => progress(delta) : undefined,
           messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify({ instruction: text(args.prompt), targetTables: Object.fromEntries(keys.map(k => [k, state.data[k]])),
-            contextTables: state.data, story: (chat.messages || []).slice(-8).map(m => ({ role: m.role, text: m.projectionText || m.sourceText || m.text })) }) }] }] } })
+            contextTables: state.data, story: (chat.messages || []).filter(message => !isMessageHidden(message)).slice(-8).map(m => ({ role: m.role, text: m.projectionText || m.sourceText || m.text })) }) }] }] } })
         companion.drafts[args.page] = { id: randomUUID(), title: text(parsed.title), text: parsed.text, operations: parsed.operations, at: Date.now(), dataHash: createHash('sha256').update(JSON.stringify(state.data)).digest('hex') }
         result = { draft: args.page }
       } else if (args.kind === 'apply-draft') {
@@ -253,7 +254,7 @@ export function createSpCompanion({ database, chats, generate, store, dataRoot, 
       if (operations.length) state.data = applyTableOperations(state.data, operations, state.locks)
       state.companion = companion
       return { state, result, ...(result.presetControls ? { chatPatch: { presetControls: result.presetControls } } : {}) }
-    }, {signal:options.signal})
+    }, {signal:options.signal, expectedChatId:options.expectedChatId})
   }
   async function imageCredentials(sessionId, key) {
     const { companion } = await get(sessionId)
@@ -269,10 +270,11 @@ export function createSpCompanion({ database, chats, generate, store, dataRoot, 
       const feature = config.features[page.id]
       if (!feature.enabled || !feature.auto) continue
       const current = await chats.forSession(chat.sessionId)
-      if (current.timeline?.branchId !== chat.timeline?.branchId || current.timeline?.revision !== chat.timeline?.revision) return
+      if (current?.id !== chat.id || current.timeline?.branchId !== chat.timeline?.branchId || current.timeline?.revision !== chat.timeline?.revision) return
+      if (page.id === 'gallery' && isMessageHidden(chat.messages?.at(-1))) continue
       const prompt = page.id === 'gallery' ? '为这段正文生成一幅场景插图：\n' + text(chat.messages?.at(-1)?.projectionText || chat.messages?.at(-1)?.text) : '根据刚完成的正文更新' + page.name + '候选记录，严格区分事实和设想。'
       signal?.throwIfAborted()
-      const completed = await action(chat.sessionId, page.id === 'gallery' ? { kind: 'image-generate', name: '第 ' + chat.messages?.at(-1)?.turn + ' 轮插图', imageKind: '正文插图', prompt, refine: true } : { kind: 'generate', page: page.id, prompt }, {signal})
+      const completed = await action(chat.sessionId, page.id === 'gallery' ? { kind: 'image-generate', name: '第 ' + chat.messages?.at(-1)?.turn + ' 轮插图', imageKind: '正文插图', prompt, refine: true } : { kind: 'generate', page: page.id, prompt }, {signal, expectedChatId:chat.id})
       if (completed.maintenance?.status !== 'completed') return
     }
   }

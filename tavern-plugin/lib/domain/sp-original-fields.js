@@ -3,3 +3,7 @@ export const originalSpTableFields=Object.freeze(['TavernDB_ACU_IsolatedData','T
 export const originalSp129MaterialFields=Object.freeze(['_qrf_continuation_agent','_qrf_world_simulation_state','_qrf_world_simulation_agent_materials','_qrf_world_simulation_chronicle_archive']);
 export const originalSp129CarrierFields=Object.freeze(['_acu_zero_layer_v1']);
 export const originalSp129RecoveryFields=Object.freeze([...originalSpTableFields,...originalSp129CarrierFields,...originalSp129MaterialFields]);
+// The swipe archive binds a slot and table head to one particular floor.
+// It never moves as a replacement for a deleted table checkpoint.
+export const originalSpSwipeField='TavernDB_ACU_NativeSwipeState'
+export const originalSp219RecoveryFields=Object.freeze([...originalSp129RecoveryFields,originalSpSwipeField])

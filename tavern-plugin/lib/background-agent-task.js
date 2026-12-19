@@ -196,12 +196,11 @@ export function createBackgroundAgentTask(options) {
       function refreshRestriction() {
         const allow = state.input.task === 'image' || ['phone','creative'].includes(state.input.task) ? [] : ['skill', ...(state.input.webSearchEnabled === true ? ['web_search'] : [])]
         const key = allow.join(',')
-        const scope = typeof childCtx.tools.view === 'function' || typeof childCtx.tools.schemas === 'function' ? state.agentScope : undefined
+        const scope = state.agentScope
         if (key === restrictionKey && scope === restrictionScope) return
         releaseRestriction?.()
-        const inherited = childCtx.tools.view?.(scope)?.restrictableNames
-        const registered = inherited ? Array.from(inherited) : childCtx.tools.schemas?.(scope).map(tool => tool.name)
-        releaseRestriction = childCtx.tools.restrict({ allow: registered ? allow.filter(name => registered.includes(name)) : allow })
+        const registered = childCtx.tools.getAll?.(scope)
+        releaseRestriction = childCtx.tools.restrict({ allow: registered ? allow.filter(name => registered.some(tool => tool.name === name)) : allow })
         restrictionKey = key
         restrictionScope = scope
       }

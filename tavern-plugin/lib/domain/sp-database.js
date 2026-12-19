@@ -1,3 +1,4 @@
+import { isMessageHidden } from './message-visibility.js'
 import {retainSpRecoverySnapshots} from './sp-recovery-snapshots.js'
 import {createSpArchiveIndex} from './sp-archive-index.js'
 import {mutableJsonDraft} from './json-draft.js'
@@ -292,8 +293,9 @@ export function createSpDatabase({ chats, generate, books, loadLayer, sqlLimits=
   const jobs = new Map()
   const inspirationJobs = new Map()
   const plotJobs = new Map(), plotActivities = new Map()
-  async function resolve(sessionId) {
+  async function resolve(sessionId, expectedChatId) {
     const chat = await chats.forSession(sessionId)
+    if (expectedChatId && chat?.id !== expectedChatId) throw Object.assign(new Error('聊天已切换，已停止自动处理'), { code: 'SP_CHAT_CHANGED' })
     if (!chat || !['story', 'script'].includes(chat.mode || 'story')) throw new Error('请先进入一局游玩对话。')
     return chat
   }
@@ -310,8 +312,8 @@ export function createSpDatabase({ chats, generate, books, loadLayer, sqlLimits=
     progressTimes.set(chat.id,now());if(progressTimes.size>128)progressTimes.delete(progressTimes.keys().next().value)
     publish(chat.sessionId,{kind:'tavern-state',version:'sp:'+now()+':'+(++signalRevision)})
   }
-  async function read(sessionId) {
-    const chat = await resolve(sessionId)
+  async function read(sessionId, expectedChatId) {
+    const chat = await resolve(sessionId, expectedChatId)
     const state = databaseState(chat)
     if (state.activity?.status === 'running' && !jobs.has(chat.id)) state.activity = { ...state.activity, status: 'interrupted', error: '填表任务已中断，可以重试。' }
     if (state.inspiration?.status === 'running' && !inspirationJobs.has(chat.id)) state.inspiration = { ...state.inspiration, status: 'interrupted', error: '灵感任务已中断，可以重试。' }
@@ -482,11 +484,11 @@ export function createSpDatabase({ chats, generate, books, loadLayer, sqlLimits=
     return changes === undefined ? result : { ...result, changes }
   }
 
-  async function fill(sessionId, { automatic = false, expectedHelperLifecycleRevision } = {}) {
+  async function fill(sessionId, { automatic = false, expectedHelperLifecycleRevision, expectedChatId } = {}) {
     function currentOwner(chat) {
       if (expectedHelperLifecycleRevision !== undefined && Number(chat.tavernHelperLifecycleRevision || 0) !== Number(expectedHelperLifecycleRevision)) throw new Error('脚本生命周期已变化，已丢弃过期填表结果。')
     }
-    const chat = await resolve(sessionId)
+    const chat = await resolve(sessionId, expectedChatId)
     currentOwner(chat)
     if (jobs.has(chat.id)) {
       if (jobs.get(chat.id).maintenance) throw new Error('数据库维护任务正在运行，请等待完成后再填表')
@@ -510,7 +512,7 @@ export function createSpDatabase({ chats, generate, books, loadLayer, sqlLimits=
     const automaticPart=automatic&&selected.length?planManualFill(chat,state,'catch-up',{tables:selected,groupSize:state.settings.fill.batchSize})[0]:null
     if(automaticPart){selected=automaticPart.tables;turns=automaticPart.to}
     const tables = Object.fromEntries(sheetKeys(state.data).filter(key => selected.includes(key)).map(key => [key, state.data[key]]))
-    if (!Object.keys(tables).length) { if (automatic) return await read(sessionId); throw new Error('没有选择可填的表格') }
+    if (!Object.keys(tables).length) { if (automatic) return await read(sessionId, expectedChatId); throw new Error('没有选择可填的表格') }
     const controller = new AbortController()
     const job = { controller, promise: null }
     const timer = deadline(controller)
@@ -583,10 +585,17 @@ export function createSpDatabase({ chats, generate, books, loadLayer, sqlLimits=
           next.activity = { status: 'completed', finishedAt: now(), attempts, model: clone(state.settings.fillModel), changes: result ? result.operations.length : selected.filter(key => !isDeepStrictEqual(state.data[key], candidate[key])).length }
           current.spDatabase = next; return current
         }, { source: 'sp-database.fill-commit' })
-        try{await syncWorldbook(sessionId)}catch{} // Fill remains committed; sync failure is visible and independently retryable.
+        try{await syncWorldbook(sessionId, chat.id)}catch{} // Fill remains committed; sync failure is visible and independently retryable.
       } catch (error) {
         await chats.update(chat.id, current => {
           if (current.timeline?.branchId !== basis.branch || current.timeline?.revision !== basis.revision) return current
+          // A rejected write can follow a durable commit. Keep its receipt intact.
+          if (databaseRevision(current) !== basis.db) {
+            if (current.spDatabase?.lastFilledBody === basis.key && current.spDatabase.activity?.status === 'completed') {
+              throw Object.assign(new Error('填表已保存，请核对同步状态。' + (error.message || text(error)), {cause:error}), {code:'SP_FILL_RECEIPT'})
+            }
+            throw error
+          }
           const next = databaseState(current)
           next.logs = (next.logs || []).concat([{ at: now(), level: controller.signal.aborted ? 'warning' : 'error', task: 'fill', message: error.message || text(error) }]).slice(-200)
           next.activity = { status: controller.signal.aborted ? 'cancelled' : 'failed', error: error.message || text(error), finishedAt: now(), attempts, model: clone(state.settings.fillModel),
@@ -599,7 +608,7 @@ export function createSpDatabase({ chats, generate, books, loadLayer, sqlLimits=
         if (jobs.get(chat.id) === job) jobs.delete(chat.id)
         notify(chat)
       }
-      return await read(sessionId)
+      return await read(sessionId, expectedChatId)
     })()
     return await job.promise
   }
@@ -627,7 +636,7 @@ export function createSpDatabase({ chats, generate, books, loadLayer, sqlLimits=
         system: '你为文字游戏提供剧情建议。根据已发生的剧情和数据库，给出可以选择的下一步。明确这些只是建议，不是已经发生的事实。',
         messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify({
           instruction: text(prompt), tables: databaseState(chat).data,
-          story: (chat.messages || []).slice(-8).map(message => ({ role: message.role, text: message.projectionText || message.sourceText || message.text }))
+          story: (chat.messages || []).filter(message => !isMessageHidden(message)).slice(-8).map(message => ({ role: message.role, text: message.projectionText || message.sourceText || message.text }))
         }) }] }] })
       controller.signal.throwIfAborted()
       await chats.update(chat.id, current => {
@@ -663,15 +672,15 @@ export function createSpDatabase({ chats, generate, books, loadLayer, sqlLimits=
     if (job) job.controller.abort(new Error('用户停止填表'))
     return { cancelled: Boolean(job) }
   }
-  async function beforeTurn(sessionId) {
-    const chat = await resolve(sessionId)
+  async function beforeTurn(sessionId, expectedChatId) {
+    const chat = await resolve(sessionId, expectedChatId)
     if (jobs.has(chat.id)) await jobs.get(chat.id).promise.catch(() => {})
   }
   function afterCommit(chat) {
     const state = databaseState(chat)
     const turns = (chat.messages || []).filter(message => message.role === 'assistant' && !message.greeting).length
     if (!state.settings.autoFill || !state.settings.enabled || !turns) return
-    return fill(chat.sessionId, { automatic: true }).catch(() => {})
+    return fill(chat.sessionId, { automatic: true, expectedChatId: chat.id })
   }
 
   async function preparePlot({ chat, card, userText, worldBookContext = '', signal, operationId, force = false }) {
@@ -720,7 +729,7 @@ export function createSpDatabase({ chats, generate, books, loadLayer, sqlLimits=
     return await runSpSql(state.data, sql, { ...sqlLimits,parameters: parameters || [],tableAliases:archivedSpTableAliases(chat,state.data,state.isolationCode) })
   }
   async function maintenance(sessionId, kind, execute, options = {}) {
-    const chat = await resolve(sessionId), state = databaseState(chat)
+    const chat = await resolve(sessionId, options.expectedChatId), state = databaseState(chat)
     const baseline = clone(state)
     if (jobs.has(chat.id) || plotJobs.has(chat.id)) throw new Error('数据库任务正在运行，请先停止或等待完成')
     if (Object.values(chat.timeline?.operations || {}).some(op => op.kind === 'body' && op.status === 'running')) throw new Error('请等正文生成完成')
@@ -768,8 +777,8 @@ export function createSpDatabase({ chats, generate, books, loadLayer, sqlLimits=
         }, { source: 'sp-advanced.failed' })
         if (!signal.aborted) throw error
       } finally { if (jobs.get(chat.id) === job) jobs.delete(chat.id); notify(chat) }
-      try{await syncWorldbook(sessionId)}catch{}
-      return await read(sessionId)
+      try{await syncWorldbook(sessionId, chat.id)}catch{}
+      return await read(sessionId, options.expectedChatId)
     })()
     return await job.promise
   }

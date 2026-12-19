@@ -50,7 +50,7 @@ export function createFullPromptTemplateCommitter({ execute, rpc, chats, project
     const globals=effect.method==='saveFullPromptTemplateGlobals'
     if(!globals&&effect.method!=='saveFullPromptTemplateSettings')throw new Error('待恢复模板操作不受支持')
     const field=globals?'variables':'settings',expected=globals?'expectedVariables':'expectedSettings'
-    const {environment}=await rpc('getFullPromptTemplateState',{sessionId})
+    const {environment}=await rpc('getFullPromptTemplateState',{sessionId,environmentOnly:true})
     const current=structuredClone(globals?environment.extension_settings.variables.global:environment.extension_settings.EjsTemplate||{})
     const base=effect.args[expected]||{},desired=effect.args[field]
     const keys=[...new Set([...Object.keys(base),...Object.keys(desired)])].filter(key=>!equal(base,desired,key))
@@ -90,16 +90,16 @@ export function createFullPromptTemplateCommitter({ execute, rpc, chats, project
     if(chat.fullPromptTemplateEffects?.some(effect=>effect.status==='blocked'))throw new Error('模板操作已阻塞（blocked），请先处理恢复队列')
     const sessionId=chat.sessionId,storageRevision=chat._storageRevision
     let draft=mutableJsonDraft(immutableJsonSnapshot(chat));draft._storageRevision=Math.max(1,Number(draft._storageRevision)||0)
-    const envelope=providedEnvelope || await rpc('getFullPromptTemplateState',{sessionId})
+    const envelope=providedEnvelope || await rpc('getFullPromptTemplateState',{sessionId,environmentOnly:true})
     const environment=structuredClone(envelope.environment)
     const baselines=new Map([[draft._storageRevision,immutableJsonSnapshot(draft)]]),effects=new Map()
-    const stagedRpc=async(method,args)=>{
+    const stagedRpc=async(method,args={})=>{
       if(method==='loadFullPromptTemplateWorldInfo') {if(!readWorldbook)throw new Error('模板世界书读取器未连接');return readWorldbook(args.name,draft,args.knownVersion)}
-      if(method==='getFullPromptTemplateState')return {state:projectFullPromptTemplateState(draft),environment:structuredClone(environment)}
+      if(method==='getFullPromptTemplateState')return {state:projectFullPromptTemplateState(draft,{readonly:args.readonly}),environment:structuredClone(environment)}
       if(method==='saveFullPromptTemplateState') {
         draft=applyFullPromptTemplateState(draft,baselines.get(args.state.stateRevision),args.state,{allowMessageBodyChanges:new Set(bodyIds)})
         draft._storageRevision++;baselines.set(draft._storageRevision,immutableJsonSnapshot(draft))
-        return {updated:true,state:projectFullPromptTemplateState(draft)}
+        return {updated:true,state:projectFullPromptTemplateState(draft,{readonly:args.readonly})}
       }
       if(method==='saveFullPromptTemplateGlobals'||method==='saveFullPromptTemplateSettings') {
         const field=method==='saveFullPromptTemplateGlobals'?'variables':'settings',expected=field==='variables'?'expectedVariables':'expectedSettings'

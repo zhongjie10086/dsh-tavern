@@ -1,3 +1,4 @@
+import { replayNativeSession } from './native-session-replay.js'
 import { isDeepStrictEqual } from 'node:util'
 import { foldSubagentDescriptor } from '@deepseek-ai/dsh-subagent'
 import { appendTavernEvent, decodeTavernEvent } from './session-message-source.js'
@@ -36,14 +37,14 @@ function marker(record) {
 }
 
 /** Append a known notice through the host's persistence seam, without activating an Agent. */
-export function createNativeBackgroundRetirement({sessions,persistence,agents}) {
+export function createNativeBackgroundRetirement({sessions,persistence,agents,sessionData}) {
   function validated(handle,read) {
     const record={header:handle.header,events:read.events,inheritedEventCount:handle.inheritedEventCount||0}
     // Native replay validates provenance and event structure. Its seed delimiter is
     // only persisted when a new notice is appended, never during a read.
     const live=sessions.get(record.header.id)
     if(live && (!isDeepStrictEqual(live.header,record.header) || !isDeepStrictEqual(live.snapshotEvents().slice(0,record.events.length),record.events)))throw failure('原生持久记录与宿主会话不一致')
-    const session=live || sessions.prepare(record.header.id,{seed:structuredClone(record.events),meta:record.header,inheritedEventCount:record.inheritedEventCount,eventState:'detached'})
+    const session=live || replayNativeSession({...record,eventState:read.eventState},sessionData,sessions.messageProjections)
     return {record,session}
   }
   async function read(id) {

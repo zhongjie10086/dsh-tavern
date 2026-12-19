@@ -98,8 +98,10 @@ export function createConversationInitialization(options) {
     if (chatMode === null || mode === 'play') chatMode = hasScript ? 'script' : 'story'
     if (chatMode === 'script' && !hasScript) throw new Error('该人物卡尚未绑定剧本文件，请先在卡片模式绑定剧本')
     if (chatMode === 'story' && hasScript) chatMode = 'script'
+    let previousChatId
     if (typeof sessionId === 'string' && sessionId !== '') {
       const current = await chats.resolve(sessionId)
+      previousChatId = current?.id
       // 同一大模式（游玩/卡片）内复用当前会话；旧的自由故事会话不会被强行切换成剧本。
       if (current !== undefined && current.cardPath === str(cardPath) && groupOfMode(current.mode) === groupOfMode(chatMode)) {
         await snapshots.ensure(current, card)
@@ -185,6 +187,7 @@ export function createConversationInitialization(options) {
       projectionWarnings: openingProjection.warnings,
       ts: now(),
       greeting: true,
+      openingId: openingChoices[selectedOpeningIndex]?.id,
       turn: 1
     }, usesMvu !== true ? {} : {
       swipeId: selectedOpeningIndex,
@@ -232,8 +235,11 @@ export function createConversationInitialization(options) {
     }
     if (groupOfMode(chat.mode) === 'play' && hasSession && typeof options.prepareOpening === 'function') Object.assign(chat, await options.prepareOpening(chat))
     if (preparation && groupOfMode(chatMode) === 'play') applyOpeningCommand(chat, preparation.startCommand, preparation.messageVariables, now, options.promptLimits)
-    await chats.publish(chat)
+    await chats.publish(chat, {previousChatId})
     if (hasSession) await appendNativeOpening(sessionId, chat, card, openingTarget)
+    // Only a newly published, playable conversation earns the creation event.
+    // If the first projection fails, a later real executor can still claim it.
+    if (hasSession && group === 'play') options.onChatCreated?.({sessionId,chatId:chat.id})
     return await present(chat, card)
   }
 

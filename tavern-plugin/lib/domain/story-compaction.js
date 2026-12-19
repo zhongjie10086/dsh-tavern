@@ -1,3 +1,6 @@
+import { messageVisibilityProjection } from './message-visibility-projection.js'
+import { isMessageHidden } from './message-visibility.js'
+import { estimateTextTokens } from './token-estimate.js'
 import { sessionEvents } from './session-events.js'
 import { decodeTavernSource } from './session-message-source.js'
 
@@ -81,7 +84,7 @@ const lineOf = unit => {
 }
 
 /** How many of the newest rounds fit both the round quota and the token budget. */
-function retentionPlan(history, rounds, { budget = Infinity, estimate = text => Math.ceil(text.length / 4) } = {}) {
+function retentionPlan(history, rounds, { budget = Infinity, estimate = estimateTextTokens } = {}) {
   const units = history.flatMap((message, source) => storyUnits(message).map(unit => ({ ...unit, source })))
   const starts = units.flatMap((unit, index) => unit.player ? [index] : [])
   let fit = 0, used = 0
@@ -160,7 +163,7 @@ export function storySummaryVolumes(history) {
 }
 
 /** Oldest volumes alone merge when carried summaries exceed 15% of the window. */
-export function storyVolumePlan(request, { through, budget = Infinity, estimate = text => Math.ceil(text.length / 4) } = {}) {
+export function storyVolumePlan(request, { through, budget = Infinity, estimate = estimateTextTokens } = {}) {
   const volumes = storySummaryVolumes(Array.isArray(request?.messages) ? request.messages.slice(0, -1) : [])
   const last = volumes.at(-1)
   const from = volumes.length === 0 ? 1 : (Number.isSafeInteger(last.through) ? last.through + 1 : null)
@@ -191,8 +194,10 @@ export function storyVolumeMerge(merge) {
 export async function prepareStoryCompaction(request, { chat, session, retention, instruction, onMergeFailure = () => {} }, summarize) {
   if (!usesStoryCompaction(chat)) return { request }
   const natively = nativelyRetainedRounds(session, request)
+  const project = messageVisibilityProjection(chat, session)
+  if (project) request = { ...request, messages: project(request.messages) }
   const split = retainRecentStoryRounds(request, retention.rounds - natively, retention)
-  const turns = (chat.messages || []).filter(message => message?.role === 'assistant' && Number(message.turn) > 0).map(message => Number(message.turn))
+  const turns = (chat.messages || []).filter(message => message?.role === 'assistant' && !isMessageHidden(message) && Number(message.turn) > 0).map(message => Number(message.turn))
   const volumes = storyVolumePlan(request, { through: turns[turns.length - 1 - (split.kept || 0) - natively], budget: retention.volumeBudget, estimate: retention.estimate })
   const story = createStoryCompactionRequest(split.request, instruction + '\n\n' + volumes.instruction)
   // Unknown explicit producers keep native behavior, including no appended blocks.

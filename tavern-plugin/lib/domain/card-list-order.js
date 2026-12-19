@@ -24,6 +24,7 @@ export async function readTavernCardCatalog({fileResources, readCardWorkspace, c
       return {
         path: cardPath,
         name: card.name,
+        tags: card.tags || [],
         importedAt: Number(workspace && workspace.meta && workspace.meta.importedAt) || 0,
         hasImage,
         script: scriptPath === undefined ? null : { path: scriptPath, title: scriptPath.split('/').pop() }

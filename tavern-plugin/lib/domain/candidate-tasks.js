@@ -10,6 +10,27 @@ export function createCandidateTasks({ chats, generator, backgroundTasks, sessio
   const candidateGenerator = generator
   const runtimeGeneration = sessions.runtimeGeneration
   const candidateTaskJobs = new Map()
+  // A timed-out RPC can be resent after the same window has switched chats.
+  // Remember only its routing. Deduplication and outcomes stay in the chat mailbox.
+  const requestChats = new Map()
+  function requestKey(sessionId, requestId) {
+    const id = str(requestId).trim().slice(0, 160)
+    return id && JSON.stringify([sessionId, id])
+  }
+  function assertBinding(actual, expected) {
+    if (expected && actual !== expected) throw new Error('聊天已切换，请回到原对话查看候选任务')
+  }
+  async function requestChat(sessionId, requestId) {
+    const chat = await chatForSessionReadonly(sessionId)
+    if (!chat) throw new Error('当前会话没有绑定人物卡')
+    const key = requestKey(sessionId, requestId)
+    if (key) {
+      assertBinding(chat.id, requestChats.get(key))
+      requestChats.set(key, chat.id)
+      if (requestChats.size > 256) requestChats.delete(requestChats.keys().next().value)
+    }
+    return chat
+  }
   const taskMailbox = createDurableTaskMailbox({
     store: { readChat, readChatReadonly, writeChat },
     now,
@@ -37,6 +58,7 @@ export function createCandidateTasks({ chats, generator, backgroundTasks, sessio
         await taskMailbox.transition(chatId, taskId, { status: 'running', stage: 'preparing', error: '' })
         const input = task.input || {}
         const prepared = await candidateGenerator.prepare({
+          chatId,
           sessionId: input.sessionId,
           messageId: input.messageId,
           guidance: input.guidance,
@@ -69,14 +91,25 @@ export function createCandidateTasks({ chats, generator, backgroundTasks, sessio
     candidateTaskJobs.set(taskId, job)
   }
 
-  async function sessionSync(sessionId, selector = {}) {
-    const initialChat = await chatForSessionReadonly(sessionId)
+  async function sessionSync(sessionId, selector = {}, expectedChatId) {
+    // Resolve the link first, then read once inside the mailbox's serial lane.
+    // Missing/stale links still go through registry repair. Never use an old
+    // snapshot in place of a pending mailbox transition.
+    sessionId = str(sessionId)
+    expectedChatId ??= requestChats.get(requestKey(sessionId, selector.requestId))
+    const linkedId = sessionId && await chats.linkedId?.(sessionId)
+    if (linkedId) assertBinding(linkedId, expectedChatId)
+    let synced = typeof linkedId === 'string' && linkedId ? await taskMailbox.sync(linkedId, selector, sessionId) : null
+    if (!synced?.chat) {
+      const resolved = await chatForSessionReadonly(sessionId)
+      assertBinding(resolved?.id, expectedChatId)
+      if (resolved && str(resolved.sessionId) === sessionId) synced = await taskMailbox.sync(resolved.id, selector, sessionId)
+    }
+    const chat = synced?.chat
     const liveSession = sessions.isLive(str(sessionId))
-    if (initialChat === undefined) {
+    if (!chat) {
       return { runtimeGeneration, liveSession, projectionRevision: 0, activity: null, mailboxVersion: 0, task: null, tasks: { candidate: null, background: null } }
     }
-    const synced = await taskMailbox.sync(initialChat.id, selector)
-    const chat = synced.chat || await readChatReadonly(initialChat.id) || initialChat
     let task = synced.task
     const latestCandidate = str(selector.kind) === 'candidate' && !str(selector.requestId) && !str(selector.taskId)
     const candidates = chat.regenInProgress ? null : chat.candidates
@@ -123,8 +156,7 @@ export function createCandidateTasks({ chats, generator, backgroundTasks, sessio
 
   async function submitCandidateTask(args = {}) {
     const sessionId = str(args.sessionId)
-    const chat = await chatForSession(sessionId)
-    if (chat === undefined) throw new Error('当前会话没有绑定人物卡')
+    const chat = await requestChat(sessionId, args.requestId)
     const task = await taskMailbox.submit(chat.id, {
       requestId: args.requestId,
       kind: 'candidate',
@@ -136,15 +168,16 @@ export function createCandidateTasks({ chats, generator, backgroundTasks, sessio
       }
     })
     scheduleCandidateTask(chat.id, task)
-    return await sessionSync(sessionId, { requestId: task.requestId, kind: 'candidate' })
+    return await sessionSync(sessionId, { requestId: task.requestId, kind: 'candidate' }, chat.id)
   }
 
   async function startLegacy(args = {}) {
-    const choiceChat = await chatForSession(args && args.sessionId)
-    if (choiceChat === undefined) throw new Error('当前会话没有绑定人物卡')
-    if (!await prepareLegacy(args && args.sessionId)) return { preparing: true }
+    const sessionId = str(args?.sessionId)
+    const choiceChat = await requestChat(sessionId, args?.requestId)
+    if (!await prepareLegacy(sessionId, choiceChat.id)) return { preparing: true }
     const prepared = await candidateGenerator.prepare({
-      sessionId: args && args.sessionId,
+      chatId: choiceChat.id,
+      sessionId,
       messageId: args && args.messageId,
       guidance: args && args.guidance,
       requestId: args && args.requestId

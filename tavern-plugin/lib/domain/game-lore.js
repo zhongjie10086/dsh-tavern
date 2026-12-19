@@ -1,10 +1,38 @@
+import { isDeepStrictEqual } from 'node:util'
+import { decisionRows, nativeDecisions, readWorldBookDecisions, unavailableReason } from './worldbook-decisions.js'
+import { compatibilityTiming, compatibilityUnavailable } from './compatibility-worldbook.js'
+import { isMvuUpdateEntry, isWorldBookTemplateEntry } from './worldbook-recall.js'
 import { injectionOrderRows, reorderPreparedWorldbook } from './worldbook-order.js'
 import { worldbookSourceKey } from './private-worldbooks.js'
 import { researchChange, researchSources, researchStamp } from './research-worldbook.js'
 import { selectCardStyle } from './card-style-selection.js'
 
-export const gameLoreMethods = new Set(['getGameStyle', 'setGameStyle', 'getGameWorldBookOrder', 'setGameWorldBookOrder',
+export const gameLoreMethods = new Set(['getGameWorldBookDecisions', 'getGameStyle', 'setGameStyle', 'getGameWorldBookOrder', 'setGameWorldBookOrder',
   'getGameResearch', 'previewGameResearchWrite', 'applyGameResearchWrite', 'getGameHistoryRecall'])
+
+function currentConditions(chat, book, prepared) {
+  const entries = book?.view?.entries
+  if (!entries?.length) return []
+  const timing = chat.requestMode === 'sillytavern' ? compatibilityTiming(chat) : null
+  return decisionRows(entries, entry => {
+    const blocked = timing ? compatibilityUnavailable(entry) : unavailableReason(entry) || (isMvuUpdateEntry(entry) && 'background')
+    const conditions = [entry.enabled === false ? 'off' : 'on']
+    if (blocked && blocked !== 'disabled') conditions.push(blocked)
+    const template = isWorldBookTemplateEntry(entry) || /^[ \t]*@@/m.test(entry.content)
+    if (template) conditions.push('template-pending')
+    if (blocked) return conditions
+    const gate = timing?.timedGate(entry)
+    if (gate) conditions.push(gate === 'sticky' ? 'sticky-window' : gate)
+    if (!gate && !entry.constant) conditions.push(timing ? 'keyword-pending' : prepared ? 'keyword-scan' : 'no-scan')
+    if (timing && !gate) {
+      if (entry.delayUntilRecursion) conditions.push('recursive-pending')
+      if (entry.probabilityEnabled !== false && entry.probability < 100) conditions.push('probability-pending')
+      if (entry.group?.trim()) conditions.push('group-pending')
+    }
+    if (conditions.length === 1) conditions.push('eligible')
+    return conditions
+  }, book)
+}
 
 export function createGameLore({ foreground, busy, update, books, readCard, readStyle, recall }) {
   async function bound(chat) { return books.bound(chat.cardPath, await readCard(chat), chat) }
@@ -42,6 +70,26 @@ export function createGameLore({ foreground, busy, update, books, readCard, read
     }
     if (method === 'getGameHistoryRecall') return recall({ query: args.query, turn: args.turn, expectedRevision: args.expectedRevision,
       radius: 0, offset: args.offset, order: args.order, chat })
+    if (method === 'getGameWorldBookDecisions') {
+      const receipt = readWorldBookDecisions(chat)
+      if (!args.includeCurrent) return receipt
+      // Keep the original prepared rows separate. The bound source may have
+      // changed since settlement, even for the same displayed name and UID.
+      const dynamic = chat.requestMode !== 'sillytavern' && chat.preparedWorldBook?.revision === chat.timeline?.revision
+        ? nativeDecisions(chat).dynamic : null
+      const prepared = dynamic?.length ? { turn: chat.preparedWorldBook.turn ?? null } : null
+      if (prepared) {
+        // The next settlement can produce identical rows for a different turn.
+        const basedOn = receipt && chat.timeline.operations[chat.lastWorldBookDecisions.operationId].basedOn
+        if (basedOn?.revision === chat.preparedWorldBook.revision && isDeepStrictEqual(dynamic, receipt?.groups?.dynamic)) prepared.sameAsBuild = true
+        else prepared.rows = dynamic
+      }
+      const result = { receipt, prepared }
+      let book
+      try { book = await bound(chat) }
+      catch (error) { return { ...result, sourceError: error.message } }
+      return { ...result, current: currentConditions(chat, book, prepared) }
+    }
     if (method === 'getGameWorldBookOrder') return orderState(chat, args.group)
     if (method === 'getGameResearch') {
       const diagnostics = [], sources = researchSources(chat, diagnostics)

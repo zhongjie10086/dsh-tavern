@@ -36,8 +36,23 @@ function sameSummary(left, right) {
  */
 export function createTavernConversationRegistry(options = {}) {
   const store = options.store || {}
-  for (const method of ['readLinks', 'updateLinks', 'readIndex', 'writeIndex', 'readChat', 'writeChat', 'removeChat']) {
+  for (const method of ['readLinks', 'updateLinks', 'readIndex', 'readChat', 'writeChat', 'removeChat']) {
     if (typeof store[method] !== 'function') throw new Error('Tavern Conversation Registry 缺少 store.' + method)
+  }
+
+  if (!store.updateIndex && !store.writeIndex) throw new Error('Tavern Conversation Registry 缺少索引写入接口')
+
+  // The profile store serializes read/modify/write across publishers. Older
+  // in-memory adapters expose only writeIndex, so serialize those here too.
+  let tail = Promise.resolve()
+  function updateIndex(mutate) {
+    if (store.updateIndex) return store.updateIndex(mutate)
+    const task = tail.then(async () => {
+      const next = mutate(await store.readIndex())
+      if (next !== undefined) await store.writeIndex(next)
+    })
+    tail = task.catch(() => {})
+    return task
   }
 
   async function links() {
@@ -79,50 +94,83 @@ export function createTavernConversationRegistry(options = {}) {
     return found
   }
 
-  async function publish(chat) {
+  async function confirmStored(chat) {
+    const saved = await store.readChat(chat.id)
+    if (!saved || saved.id !== chat.id || saved.sessionId !== chat.sessionId ||
+        saved._storageRevision !== chat._storageRevision) throw Error('发布目标存档或版本已变化，请重新读取')
+    return saved
+  }
+
+  async function repairPublication(chat) {
+    const saved = await confirmStored(chat)
+    if (saved.sessionId && (await links())[saved.sessionId] !== saved.id) throw Error('目标 Session 映射已变化')
+    await sync(saved)
+    return saved
+  }
+
+  async function publish(chat, {alreadyWritten = false, previousChatId} = {}) {
     if (!chat || str(chat.id) === '') throw new Error('不能发布没有 id 的 Tavern Chat')
     const sessionId = str(chat.sessionId)
     let chatWritten = false
     let linked = false
     try {
-      await store.writeChat(chat, { source: 'chat.create' })
+      if (alreadyWritten) await confirmStored(chat)
+      else await store.writeChat(chat, { source: 'chat.create' })
       chatWritten = true
       if (sessionId !== '') {
         await store.updateLinks(function (value) {
           const current = Object.assign({}, normalizeLinks(value))
           if (current[sessionId] === chat.id) return undefined
+          if (current[sessionId] !== previousChatId) throw Error('目标 Session 已关联其他对话或关联已变化')
           current[sessionId] = chat.id
           return current
         })
         linked = true
       }
-      const index = await store.readIndex()
-      const rows = chatRows(index).filter(function (item) { return item.id !== chat.id })
-      rows.push(chatSummary(chat))
-      await store.writeIndex(Object.assign({}, index || {}, { chats: rows }))
+      await sync(chat)
       return chat
     } catch (error) {
+      // A rejected promise may follow a successful durable write. Only
+      // compensate our own unchanged target after checking both publications.
+      if (chatWritten) {
+        const saved = await store.readChat(chat.id)
+        if (saved?.id !== chat.id || saved.sessionId !== chat.sessionId || saved._storageRevision !== chat._storageRevision) throw error
+        const mapped = (await links())[sessionId]
+        const indexed = chatRows(await store.readIndex()).find(row => row.id === chat.id)
+        if (indexed && (!sessionId || mapped === chat.id) && sameSummary(indexed, chatSummary(saved,indexed.lastOpenedAt))) return chat
+        if (indexed || alreadyWritten) throw error
+        linked = Boolean(sessionId && mapped === chat.id)
+      }
       if (linked) {
         await store.updateLinks(function (value) {
           const current = Object.assign({}, normalizeLinks(value))
           if (current[sessionId] !== chat.id) return undefined
-          delete current[sessionId]
+          if (previousChatId) current[sessionId] = previousChatId
+          else delete current[sessionId]
           return current
-        }).catch(function () {})
+        })
       }
-      if (chatWritten) await store.removeChat(chat.id).catch(function () {})
+      if (chatWritten) {
+        const saved = await store.readChat(chat.id)
+        if (saved?.sessionId === chat.sessionId && saved._storageRevision === chat._storageRevision) await store.removeChat(chat.id)
+      }
       throw error
     }
   }
 
   async function sync(chat) {
     if (!chat || str(chat.id) === '') throw new Error('不能同步没有 id 的 Tavern Chat 摘要')
-    const index = await store.readIndex()
-    const rows = chatRows(index)
-    const current = rows.find(function (item) { return item && item.id === str(chat.id) })
-    const summary = chatSummary(chat, current && current.lastOpenedAt)
-    if (sameSummary(current, summary)) return summary
-    await store.writeIndex(Object.assign({}, index || {}, { chats: rows.filter(function (item) { return !item || item.id !== summary.id }).concat([summary]) }))
+    let summary
+    function matches(index) {
+      const current = chatRows(index).find(item => item && item.id === str(chat.id))
+      summary = chatSummary(chat, current && current.lastOpenedAt)
+      return sameSummary(current, summary)
+    }
+    if (!matches(await store.readIndex())) await updateIndex(index => {
+      // Recheck the locked row (including any concurrent touch) before copying.
+      if (matches(index)) return undefined
+      return {...index, chats:chatRows(index).filter(item => !item || item.id !== summary.id).concat([summary])}
+    })
     return summary
   }
 
@@ -148,25 +196,33 @@ export function createTavernConversationRegistry(options = {}) {
     const currentLinks = await links()
     const chatId = str(currentLinks[id])
     if (chatId === '') return { touched: false }
-    const index = await store.readIndex()
-    const rows = chatRows(index)
-    const position = rows.findIndex(function (item) { return item && str(item.id) === chatId })
-    if (position < 0) return { touched: false }
-    const stamp = Math.max(0, Number(openedAt) || 0)
-    const previous = Math.max(0, Number(rows[position].lastOpenedAt) || 0)
-    if (stamp <= previous) return { touched: false, lastOpenedAt: previous }
-    const nextRows = rows.slice()
-    nextRows[position] = Object.assign({}, rows[position], { lastOpenedAt: stamp })
-    await store.writeIndex(Object.assign({}, index || {}, { chats: nextRows }))
-    return { touched: true, lastOpenedAt: stamp }
+    let result = { touched:false }
+    await updateIndex(index => {
+      const rows = chatRows(index)
+      const position = rows.findIndex(item => item && str(item.id) === chatId)
+      if (position < 0) return
+      const stamp = Math.max(0, Number(openedAt) || 0)
+      const previous = Math.max(0, Number(rows[position].lastOpenedAt) || 0)
+      if (stamp <= previous) {
+        result = {touched:false, lastOpenedAt:previous}
+        return
+      }
+      const nextRows = rows.slice()
+      nextRows[position] = {...rows[position], lastOpenedAt:stamp}
+      result = {touched:true,lastOpenedAt:stamp}
+      return {...index, chats:nextRows}
+    })
+    return result
   }
 
   async function remove(chatId) {
     const id = str(chatId)
     if (id === '') return { deleted: false }
-    const index = await store.readIndex()
-    const nextRows = chatRows(index).filter(function (item) { return item.id !== id })
-    if (nextRows.length !== chatRows(index).length) await store.writeIndex(Object.assign({}, index || {}, { chats: nextRows }))
+    await updateIndex(index => {
+      const rows = chatRows(index)
+      const next = rows.filter(item => item.id !== id)
+      if (next.length !== rows.length) return {...index, chats:next}
+    })
     await store.updateLinks(function (value) {
       const current = Object.assign({}, normalizeLinks(value))
       let changed = false
@@ -192,5 +248,5 @@ export function createTavernConversationRegistry(options = {}) {
     }
     return undefined
   }
-  return { links, resolve, publish, sync, list, touch, remove, findByName }
+  return { links, resolve, publish, repairPublication, sync, list, touch, remove, findByName }
 }

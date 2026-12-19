@@ -1,3 +1,4 @@
+import { isMessageHidden } from './message-visibility.js'
 import { createHash } from 'node:crypto'
 import { CHARACTER_DESIGN_READ_TOOL, CHARACTER_DESIGN_SAVE_TOOL, CHARACTER_DESIGN_SAVE_TOOL_NAME } from './character-design-document.js'
 
@@ -65,7 +66,7 @@ export function createManualCharacterDesign({ store, tasks, runAgent, selection,
       // before any turn); the shared background agent is created under it.
       await ensureSession(sessionId)
       const card = await store.readCard(chat)
-      const recent = (chat.messages || []).filter(message => message.role === 'user' || message.role === 'assistant').slice(-12)
+      const recent = (chat.messages || []).filter(message => !isMessageHidden(message) && (message.role === 'user' || message.role === 'assistant')).slice(-12)
         .map(message => ({ role: message.role, text: str(message.sourceText || message.text) }))
       const participantRequest = taskRun.participantRequest || {}
       run = await runAgent({

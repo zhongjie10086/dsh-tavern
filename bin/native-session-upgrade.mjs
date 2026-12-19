@@ -1,3 +1,4 @@
+import {createRequire} from 'node:module'
 import {isDeepStrictEqual} from 'node:util'
 import {randomUUID} from 'node:crypto'
 import {cp,mkdir,mkdtemp,open,readFile,readdir,rm,unlink,writeFile} from 'node:fs/promises'
@@ -5,7 +6,7 @@ import path from 'node:path'
 import {zstdDecompressSync} from 'node:zlib'
 import {pathToFileURL} from 'node:url'
 import {decodeZstdFrames} from './session-prefix-migration.mjs'
-import {migrateTavernV0} from './tavern-session-migration.mjs'
+import {migrateTavernV0,upgradeTavernV3} from './tavern-session-migration.mjs'
 import {promoteNativeSessionDirectory,sessionDirectoryFingerprint} from './native-session-promotion.mjs'
 import {createDurableFilePromotion} from '../tavern-plugin/lib/durable-file-promotion.js'
 import {processBirth,processOwnerIsLive} from '../tavern-plugin/lib/process-identity.js'
@@ -77,14 +78,13 @@ async function sessionHeader(file){
  const header=JSON.parse(text.slice(0,end));if(header.type!=='session'||typeof header.id!=='string'||!header.id)throw new Error('会话头无效')
  return header
 }
-async function runtimeModules(entry){
- let dir=path.dirname(path.resolve(entry))
- for(let index=0;index<8;index++,dir=path.dirname(dir)){
-  try{if(JSON.parse(await readFile(path.join(dir,'package.json'),'utf8')).name==='@deepseek-ai/dsh')return path.join(dir,'node_modules','@deepseek-ai')}catch{}
- }
- throw new Error('找不到隔离 DSH 内核依赖，无法验证旧会话')
+function runtimeModules(entry) {
+ const require=createRequire(path.resolve(entry))
+ if(require('@deepseek-ai/dsh/package.json').version !== require('@deepseek-ai/dsh-session-store/package.json').version)throw Error('旧会话验证需要同版本 DSH 内核和会话存储')
+ const url=name=>pathToFileURL(require.resolve('@deepseek-ai/'+name)).href
+ return {url,load:name=>import(url(name))}
 }
-/** Run before starting the service. Existing v3 games take only a header scan. */
+/** Run before starting the service. Only unversioned legacy filenames require a header scan. */
 export async function cleanupAbandonedNativeValidation(root){
  root=path.resolve(root)
  let names;try{names=await readdir(root)}catch(error){if(error.code==='ENOENT')return;throw error}
@@ -114,11 +114,13 @@ export async function upgradeNativeTavernSessions({root,cwd,dshEntry,checkpoint}
   const header=await sessionHeader(file)
   if(ids.has(header.id))throw new Error('会话存在重复的存储文件：'+header.id);ids.add(header.id)
   if(header.version===0)legacy.push({file,artifact:readLegacyTavernArtifact(await readFile(file),file.endsWith('.zstd'))})
-  else if(header.version!==3)throw new Error('不支持自动升级的会话版本：'+header.version)
+  else if(header.version!==3&&header.version!==4)throw new Error('不支持自动升级的会话版本：'+header.version)
  }
  if(!legacy.length)return {upgraded:0}
- const before=await sessionDirectoryFingerprint(active),base=await runtimeModules(typeof dshEntry==='function'?await dshEntry():dshEntry)
- const [{boot},{Session},{AssistantStreamAccumulator}]=await Promise.all(['dsh-app-boot','dsh-session','dsh-llm'].map(name=>import(pathToFileURL(path.join(base,name,'lib','index.js')))))
+ const before=await sessionDirectoryFingerprint(active),{url,load}=runtimeModules(typeof dshEntry==='function'?await dshEntry():dshEntry)
+ const [{boot},{Session},{AssistantStreamAccumulator},{checkSessionLog,KNOWN_SESSION_EVENT_TYPES},{ArraySessionData},format]=await Promise.all([
+  'dsh-app-boot','dsh-session-store','dsh-llm','dsh-session','dsh-session-data','dsh-session-format-v3-to-v4'
+ ].map(load))
  const staging=await mkdtemp(path.join(root,'sessions-v3-staging-'))
  const config=path.join(root,'native-session-upgrade-validation-'+randomUUID()+'.yml')
  const ownerFile=path.join(root,'native-session-validation-owner-'+randomUUID()+'.json')
@@ -127,26 +129,37 @@ export async function upgradeNativeTavernSessions({root,cwd,dshEntry,checkpoint}
  await files.write(ownerFile,JSON.stringify({version:1,pid:process.pid,birth:processBirth(),createdAt:Date.now(),staging,config,original:before}))
  for(const name of await readdir(active))await cp(path.join(active,name),path.join(staging,name),{recursive:true,errorOnExist:true,force:false})
  for(const item of legacy)await unlink(path.join(staging,path.relative(active,item.file)))
- await writeFile(config,JSON.stringify([{name:pathToFileURL(path.join(base,'dsh-session','lib','index.js')).href},{name:pathToFileURL(path.join(base,'dsh-session-persistence-jsonl','lib','index.js')).href,config:{root:staging}}]))
+ await writeFile(config,JSON.stringify([{name:url('dsh-session-store')},{name:url('dsh-session-data-persisted')},{name:url('dsh-session-persistence-jsonl'),config:{root:staging}}]))
  await checkpoint?.('validation-prepared')
  ctx=await boot('tavern-native-upgrade',config)
  const sessions={},reports=[]
  const transcript=session=>session.deriveMessages().filter(m=>m.role!=='system'&&m.content?.length).map(m=>({role:m.role,content:m.content}))
  try{
-  for(const {artifact} of legacy){
-   const next=migrateTavernV0(artifact,{cwd:cwd||artifact.meta.cwd,Session,AssistantStreamAccumulator})
-   const native=Session.fromRestore(next.header.id,next.events,next.header,next.inheritedEventCount,'detached')
+  const restore=(id,events,header,cut)=>Session.fromData(new ArraySessionData(checkSessionLog(id,header,events,cut,'detached'),ctx.sessionData),{mode:'restore'})
+  const children=new Map()
+  for(const item of legacy) {
+   item.v3=migrateTavernV0(item.artifact,{cwd:cwd||item.artifact.meta.cwd,AssistantStreamAccumulator})
+   const {parentSession,origin}=item.v3.header
+   if(origin==='subagent'&&parentSession){
+    if(!children.has(parentSession))children.set(parentSession,[])
+    children.get(parentSession).push(format.historicalChildCatalogSource(item.v3))
+   }
+  }
+  for(const {artifact,v3} of legacy){
+   const next=upgradeTavernV3(v3,format,children.get(v3.header.id)||[])
+   format.restoreReleasedV4Artifact(next,KNOWN_SESSION_EVENT_TYPES)
+   const native=restore(next.header.id,next.events,next.header,next.inheritedEventCount)
    if(!isDeepStrictEqual(transcript(native),legacyTavernTranscript(artifact)))throw new Error('升级改变了模型可见历史：'+next.header.id)
    const writer=await ctx.sessionPersistence.create(next.header,{inheritedEventCount:next.inheritedEventCount})
    try{await writer.append(next.events);await writer.flush()}finally{await writer.close()}
    const reader=await ctx.sessionPersistence.open(next.header.id,'read')
-   try{const stored=await reader.read();const restored=Session.fromRestore(reader.id,stored.events,reader.header,reader.inheritedEventCount,'detached');if(stored.events.length!==next.events.length||!isDeepStrictEqual(transcript(restored),transcript(native)))throw new Error('原生存储往返校验失败：'+next.header.id)}finally{await reader.close()}
+   try{const stored=await reader.read();const restored=restore(reader.id,stored.events,reader.header,reader.inheritedEventCount);if(stored.events.length!==next.events.length||!isDeepStrictEqual(transcript(restored),transcript(native)))throw new Error('原生存储往返校验失败：'+next.header.id)}finally{await reader.close()}
    sessions[next.header.id]={seqMap:next.seqMap,eventCount:next.events.length};reports.push({id:next.header.id,before:artifact.events.length,after:next.events.length})
   }
  }finally{await ctx.fiber.dispose();ctx=null;await unlink(config).catch(()=>{})}
  if(await sessionDirectoryFingerprint(active)!==before)throw new Error('原会话在升级验证期间发生变化；未覆盖原目录，可重新验证')
  const previousBytes=await files.read(path.join(root,'data','native-session-upgrade.json'))
- const receipt={id:'tavern-native-v3-'+randomUUID(),version:3,previous:previousBytes?JSON.parse(previousBytes.toString()):undefined,sessions}
+ const receipt={id:'tavern-native-v4-'+randomUUID(),version:4,previous:previousBytes?JSON.parse(previousBytes.toString()):undefined,sessions}
  const promotion=await promoteNativeSessionDirectory({root,staging,receipt,checkpoint})
  return {upgraded:legacy.length,backup:promotion.backup,reports}
  } finally {

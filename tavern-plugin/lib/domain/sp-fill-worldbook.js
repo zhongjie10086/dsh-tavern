@@ -28,8 +28,8 @@ export function removeSpWorldbookMirror(document,owner){
 }
 export function createSpFillWorldbook({chats,worldBooks,readCard,stateOf}) {
  const tails=new Map()
- async function execute(sessionId){
-  const chat=await chats.forSession(sessionId);if(!chat)throw new Error('当前聊天不存在');const state=stateOf(chat),target=state.settings.fill.injectionTarget
+ async function execute(sessionId,chat){
+  const state=stateOf(chat),target=state.settings.fill.injectionTarget
   if(target==='chat')return {synced:false,reason:'本局直接使用数据库记忆'}
   await worldBooks.migrateChat(chat)
   const record=target==='bound'?await worldBooks.boundCard(chat.cardPath,await readCard(chat),chat):await worldBooks.getForChat(chat,{kind:'standalone',path:target})
@@ -37,6 +37,7 @@ export function createSpFillWorldbook({chats,worldBooks,readCard,stateOf}) {
   const source=record.source,key=chat.id+':'+worldbookSourceKey(source),previous=tails.get(key)||Promise.resolve()
   const task=previous.catch(()=>{}).then(async()=>{
    const latest=await chats.forSession(sessionId)
+   if(latest?.id!==chat.id)return {synced:false,reason:'聊天已切换'}
    if(stateOf(latest).revision!==state.revision||stateOf(latest).settings.fill.injectionTarget!==target)throw new Error('表格或写入目标已变化，请重新同步')
    await chats.update(chat.id,async current=>{const next=stateOf(current);if(next.revision!==state.revision)throw Error('表格已变化，请重新同步')
     await worldBooks.migrateChat(current);await worldBooks.ensurePrivateBase(current,source)
@@ -46,6 +47,14 @@ export function createSpFillWorldbook({chats,worldBooks,readCard,stateOf}) {
    return {synced:true,target,name:record.view.displayName}
   });tails.set(key,task);try{return await task}finally{if(tails.get(key)===task)tails.delete(key)}
  }
- async function sync(sessionId){try{return await execute(sessionId)}catch(error){const chat=await chats.forSession(sessionId);if(chat)await chats.update(chat.id,current=>{const state=stateOf(current);state.worldbookSync={at:Date.now(),status:'failed',error:error.message};current.spDatabase=state;return current},{source:'sp-worldbook.sync-failed'});throw error}}
+ async function sync(sessionId,expectedChatId){
+  const chat=await chats.forSession(sessionId)
+  if(expectedChatId&&chat?.id!==expectedChatId)return {synced:false,reason:'聊天已切换'}
+  if(!chat)throw new Error('当前聊天不存在')
+  try{return await execute(sessionId,chat)}catch(error){
+   await chats.update(chat.id,current=>{const state=stateOf(current);state.worldbookSync={at:Date.now(),status:'failed',error:error.message};current.spDatabase=state;return current},{source:'sp-worldbook.sync-failed'})
+   throw error
+  }
+ }
  return {sync}
 }

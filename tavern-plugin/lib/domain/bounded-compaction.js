@@ -1,3 +1,4 @@
+import { estimateTextTokens, estimateTavernMessage } from './token-estimate.js'
 const isOverflow = failure => failure?.code === 'CONTEXT_WINDOW_EXCEEDED' || /maximum context length|context (?:length|window) (?:exceeded|limit exceeded)/i.test(failure?.message || '')
 
 // Oversized restored histories cannot be sent to the summarizer in one request.
@@ -36,9 +37,9 @@ export async function* boundedCompaction(ctx, request, stream) {
   const capacity = info?.context?.contextWindow
   const reserve = request.maxTokens ?? info?.defaultMaxTokens ?? 8192
   const estimate = messages => Math.max(
-    Math.ceil(JSON.stringify({ messages, tools: request.tools, system: request.system }).length / 4),
-    messages.reduce((sum, message) => sum + (ctx.tokenMeter?.estimateMessage(message) || 0), 0)
-      + Math.ceil(JSON.stringify(request.tools || []).length / 4)
+    estimateTextTokens(JSON.stringify({ messages, tools: request.tools, system: request.system })),
+    messages.reduce((sum, message) => sum + estimateTavernMessage(message, ctx.tokenMeter), 0)
+      + estimateTextTokens(JSON.stringify(request.tools || [])) + estimateTextTokens(request.system || '')
   )
   // Leave room for tokenizer/provider framing differences. This is an estimate,
   // not a claim that all providers tokenize text identically.

@@ -1,7 +1,7 @@
 import path from 'node:path'
 import {createHash,randomUUID} from 'node:crypto'
 import {readFile,rename,mkdir} from 'node:fs/promises'
-import {createB5ShadowPageStore} from './b5-shadow-page-store.js'
+import {createB5ShadowPageStore,HISTORY_PAGE_SIZE} from './b5-shadow-page-store.js'
 import {createBufferedJsonRecords} from './b5-buffered-json-records.js'
 import {createIncrementalJsonState} from './b5-incremental-json-state.js'
 import {createChatResourceCodec} from './chat-resource-codec.js'
@@ -15,6 +15,21 @@ export const pageDigest=value=>createHash('sha256').update(value).digest('hex')
 const failure=(message,code='DSH_TAVERN_PAGE_CORRUPT')=>Object.assign(Error(message),{code})
 const own=(object,key,value)=>Object.defineProperty(object,key,{value,enumerable:true,writable:true,configurable:true})
 const clone=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value))
+const summaryPageLimit=256,summaryRecordLimit=32768
+// Both trees here are storage-owned JSON. Unlike a structural equality
+// check, this also verifies the order used by JSON serialization.
+function sameOrderedJson(left,right){
+ if(left===right)return true
+ if(!left||!right||typeof left!=='object'||typeof right!=='object'||Array.isArray(left)!==Array.isArray(right))return false
+ if(Array.isArray(left)&&left.length!==right.length)return false
+ const keys=Object.keys(left),expected=Object.keys(right)
+ if(keys.length!==expected.length)return false
+ for(let i=0;i<keys.length;i++){
+  const key=keys[i]
+  if(key!==expected[i]||!sameOrderedJson(left[key],right[key]))return false
+ }
+ return true
+}
 export async function writePageAuthority(files,target,value){
  const bytes=Buffer.from(JSON.stringify(value)+'\n'),result=await files.write(target,bytes)
  if(result.status!=='promoted'){
@@ -44,7 +59,18 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
   for(const [revision,ref]of Object.entries(value.revisionRoots))if(!/^\d+$/.test(revision)||!Number.isSafeInteger(Number(revision))||!/^([a-f0-9]{64})$/.test(ref))throw failure('Invalid page revision map')
   return value
  }
- const tree=id=>{const records=new Map();return createIncrementalJsonState({read:ref=>{if(!records.has(ref))records.set(ref,store.readRecord(id,ref));return records.get(ref)},write:()=>{throw Error('Readonly page tree')}})}
+ function tree(id){
+  const records=new Map()
+  function read(ref){
+   if(!records.has(ref))records.set(ref,store.readRecord(id,ref))
+   return records.get(ref)
+  }
+  const project=observe=>createIncrementalJsonState({
+   read:ref=>{observe?.(ref);return read(ref)},
+   write:()=>{throw Error('Readonly page tree')}
+  })
+  return {get:project().get,read,project}
+ }
  async function pin(chatId,snapshotId){
   const id=canonicalChatId(chatId),head=await store.readHead(id,{snapshotId})
   if(!head||head.metadata?.kind!=='tavern-chat-records-v1'||head.metadata.chatId!==id||!Number.isSafeInteger(head.metadata.storageRevision)||!Array.isArray(head.metadata.keys))throw failure('Missing or invalid selected Chat root')
@@ -58,19 +84,48 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
  }
  function wrapped(pinned,body){return pinned.head.metadata.resourceEncoding===3?{$dshVersionedChat:1,_storageRevision:pinned.storageRevision,value:body}:body}
  async function decode(pinned,body){const value=wrapped(pinned,body);return codec?codec.decodeChat(value):body}
+ // Summaries belong to a verified snapshot, never to a mutable route. They
+ // describe the exact ordered roots and all records visited by that page.
+ // Check every dependency again through this read's record reader before
+ // reusing the JSON. External resources still go through the full decoder.
+ async function readHistory(reader,refs,messages,prior){
+  const summaries=[]
+  let remaining=summaryRecordLimit,reusedPages=0,reusedMessages=0
+  for(let start=0;start<refs.length;start+=HISTORY_PAGE_SIZE){
+   const end=Math.min(refs.length,start+HISTORY_PAGE_SIZE),page=start/HISTORY_PAGE_SIZE
+   const track=resourceCodec===undefined&&page<summaryPageLimit&&remaining>0
+   const digest=track&&pageDigest(JSON.stringify(refs.slice(start,end)))
+   const previous=track&&prior?.summaries[page]
+   if(previous&&previous.digest===digest&&previous.records.length<=remaining){
+    for(const ref of previous.records)await reader.read(ref)
+    for(let index=start;index<end;index++)messages.push(prior.body.messages[index])
+    reusedPages++;reusedMessages+=end-start
+    summaries[page]=previous;remaining-=previous.records.length
+   }else{
+    const records=track?new Set():undefined
+    const source=track?reader.project(ref=>{if(records.size<=remaining)records.add(ref)}):reader
+    for(let index=start;index<end;index++)messages.push(await source.get(refs[index]))
+    if(records&&records.size<=remaining){
+     summaries[page]={digest,records:[...records]};remaining-=records.size
+    }
+   }
+  }
+  onMetric?.({kind:'history-pages',reusedPages,reusedMessages,decodedMessages:refs.length-reusedMessages})
+  return summaries
+ }
  async function readSnapshot(chatId,snapshotId,baseSnapshot){
   const pinned=await pin(chatId,snapshotId),reader=tree(pinned.id),header=await reader.get(pinned.head.state.headerRef),refs=await messageRefs(pinned),messages=[]
-  for(const ref of refs)messages.push(await reader.get(ref))
+  const source=resourceCodec===undefined?snapshotProofs.get(baseSnapshot):undefined
+  const prior=source?.id===pinned.id&&source.encoding===pinned.head.metadata.resourceEncoding&&
+    baseSnapshot.timeline?.branchId===header.timeline?.branchId?source:undefined
+  const summaries=await readHistory(reader,refs,messages,prior)
   const body={};for(const key of pinned.head.metadata.keys)own(body,key,key==='messages'?messages:header[key])
   const encoded=wrapped(pinned,body)
   if(pageDigest(JSON.stringify(encoded))!==pinned.head.metadata.encodedSha256)throw failure('Encoded Chat closure hash mismatch')
   const chat=await decode(pinned,body);requiredChatStorageContract(chat)
   if(chat?._storageRevision!==pinned.storageRevision||canonicalChatId(chat.id)!==pinned.id)throw failure('Decoded Chat identity mismatch')
   let snapshot=freezeJson(chat)
-  // Full graph/resource verification above is always independent of identity
-  // reuse. Only the builtin decoder has this path-local JSON tree contract.
-  const prior=resourceCodec===undefined?snapshotProofs.get(baseSnapshot):undefined
-  if(prior?.id===pinned.id&&prior.encoding===pinned.head.metadata.resourceEncoding&&Array.isArray(snapshot.messages)&&Array.isArray(baseSnapshot.messages)){
+  if(prior&&Array.isArray(snapshot.messages)&&Array.isArray(baseSnapshot.messages)){
    let reusedMessageCount=0
    const retainedMessages=snapshot.messages.map((message,index)=>{
     if(prior.messages[index]?.ref!==refs[index])return message
@@ -81,12 +136,30 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
     snapshot=freezeJson({...snapshot,messages:sameList?baseSnapshot.messages:retainedMessages})
    }
   }
-  snapshotProofs.set(snapshot,{id:pinned.id,snapshotId:pinned.snapshotId,encoding:pinned.head.metadata.resourceEncoding,headerRef:pinned.head.state.headerRef,body,messages:messages.map((message,index)=>prior?.id===pinned.id&&prior.messages[index]?.ref===refs[index]?prior.messages[index]:{digest:pageDigest(JSON.stringify(message)),ref:refs[index]})})
+  snapshotProofs.set(snapshot,{id:pinned.id,snapshotId:pinned.snapshotId,encoding:pinned.head.metadata.resourceEncoding,headerRef:pinned.head.state.headerRef,body,summaries,messages:messages.map((message,index)=>prior?.messages[index]?.ref===refs[index]?prior.messages[index]:{digest:pageDigest(JSON.stringify(message)),ref:refs[index]})})
   return snapshot
  }
  function captureChanges(baseSnapshot,value){
   if(!snapshotProofs.has(baseSnapshot))return undefined
   const token={};changeProofs.set(token,{baseSnapshot,value:immutableJsonSnapshot(value)});return token
+ }
+ function captureUpdate(baseSnapshot,input){
+  const changes=captureChanges(baseSnapshot,input)
+  if(!changes||resourceCodec!==undefined)return {changes,value:clone(input)}
+  // A complete, untouched array from the verified base already has the
+  // on-disk JSON shape. Keep its key position when normalizing new fields.
+  const share=Array.isArray(baseSnapshot.messages)&&input&&typeof input==='object'&&!Array.isArray(input)&&
+   !('toJSON' in input)&&Object.getOwnPropertyDescriptor(input,'messages')?.value===baseSnapshot.messages&&
+   Object.prototype.propertyIsEnumerable.call(input,'messages')
+  const value=clone(share?{...input,messages:null}:input)
+  if(share)value.messages=baseSnapshot.messages
+  changeProofs.get(changes).normalized=freezeJson(value)
+  return {changes,value}
+ }
+ function sameLogical(snapshot,value,captured){
+  if(captured?.normalized===value)return sameOrderedJson(snapshot,codec.logical(value))
+  const expected=codec?.serializeLogical?codec.serializeLogical(value):JSON.stringify(codec?codec.logical(value):value)
+  return JSON.stringify(snapshot)===expected
  }
  async function prepare(chatId,value,{beforePublish,baseSnapshot,baseSnapshotId,changes}={}){
   const id=canonicalChatId(chatId);requiredChatStorageContract(value)
@@ -124,8 +197,7 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
   const metadata={kind:'tavern-chat-records-v1',chatId:id,storageRevision:value._storageRevision,keys,resourceEncoding:codec?3:0,encodedSha256:pageDigest(JSON.stringify(encoded))}
   const previous=await store.readHead(id),verifyBeforePublish=async snapshotId=>{
    const restored=await readSnapshot(id,snapshotId,reuse?baseSnapshot:undefined)
-   const expected=codec?.serializeLogical?codec.serializeLogical(value):JSON.stringify(codec?codec.logical(value):value)
-   if(JSON.stringify(restored)!==expected)throw failure('Page Chat roundtrip differs')
+   if(!sameLogical(restored,value,captured))throw failure('Page Chat roundtrip differs')
    await beforePublish?.({snapshotId})
   }
   let result
@@ -137,8 +209,7 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
   }
   // A construction head is not authoritative until the caller publishes route.
   const snapshot=await readSnapshot(id,result.snapshotId,reuse?baseSnapshot:undefined)
-  const expected=codec?.serializeLogical?codec.serializeLogical(value):JSON.stringify(codec?codec.logical(value):value)
-  if(JSON.stringify(snapshot)!==expected)throw failure('Page Chat final roundtrip differs')
+  if(!sameLogical(snapshot,value,captured))throw failure('Page Chat final roundtrip differs')
   return Object.defineProperty({...result,storageRevision:value._storageRevision},'snapshot',{value:snapshot})
  }
  async function publish(chatId,value){await mkdir(path.dirname(routePath(chatId)),{recursive:true});await writePageAuthority(files,routePath(chatId),value)}
@@ -152,15 +223,24 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
   return value
  }
  async function readMessages(pinned,indices){
-  const rows=[]
-  for(const index of indices){const page=await store.readHistoryPage(pinned.id,{cursor:{snapshotId:pinned.snapshotId,before:index+1},limit:1}),row=page.messages[0]
-   if(row?.position!==index)throw failure('Selected message position mismatch')
-   const raw=await tree(pinned.id).get(row.message.ref),decoded=await decode(pinned,{id:pinned.id,_storageRevision:pinned.storageRevision,messages:[raw]})
-   rows.push({message_id:index,message:decoded.messages[0]})
+  const rows=[],reader=tree(pinned.id)
+  // Pin one contiguous window at a time. Sparse slices keep their original
+  // order and never require the intervening pages or their resources.
+  for(let from=0;from<indices.length;){
+   let end=from+1
+   while(end<indices.length&&end-from<500&&indices[end]===indices[end-1]+1)end++
+   const page=await store.readHistoryPage(pinned.id,{cursor:{snapshotId:pinned.snapshotId,before:indices[end-1]+1},limit:end-from})
+   for(let offset=from;offset<end;offset++){
+    const index=indices[offset],row=page.messages[offset-from]
+    if(row?.position!==index)throw failure('Selected message position mismatch')
+    const raw=await reader.get(row.message.ref),decoded=await decode(pinned,{id:pinned.id,_storageRevision:pinned.storageRevision,messages:[raw]})
+    rows.push({message_id:index,message:decoded.messages[0]})
+   }
+   from=end
   }
   return rows
  }
- const api={root,route,routePath,pin,prepare,captureChanges,publish,readSnapshot,readField,readMessages,store}
+ const api={root,route,routePath,pin,prepare,captureChanges,captureUpdate,publish,readSnapshot,readField,readMessages,store}
  for(const name of ['route','pin','readSnapshot','readField','readMessages']){const operation=api[name];api[name]=(...args)=>store.withRead(async()=>{if(name==='readField'||name==='readMessages')await store.readHead(args[0].id,{snapshotId:args[0].snapshotId});return operation(...args)})}
  api.publish=(...args)=>store.withMutation(()=>publish(...args))
  api.prepare=(...args)=>store.withMutation(async()=>{const result=await store.captureCreated(()=>prepare(...args));return Object.defineProperty(result.value,'createdBlocks',{value:result.refs})})

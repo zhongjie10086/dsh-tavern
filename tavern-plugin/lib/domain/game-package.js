@@ -1,3 +1,4 @@
+import { storyRevisionReferences, checkpointCompletionRevisions, omitExpiredAncestorReferences } from './story-checkpoint-revisions.js'
 import {randomUUID} from 'node:crypto'
 import {createContentResourceStore} from './content-resource-store.js'
 import {normalizeResourcePath} from './file-resources.js'
@@ -46,12 +47,24 @@ export async function decodeGamePackage(document) {
   for (const row of payload.dependencies) {validateGameDependency(row); const key = row.kind + ':' + row.path; if (paths.has(key)) throw Error('整局包依赖路径重复'); paths.add(key)}
   const ids = new Set()
   for (const record of payload.sessions) {
-    if (!record?.header?.id || record.header.version !== 3 || !Array.isArray(record.events) || ids.has(record.header.id)) throw Error('整局包原生 Session 无效或重复')
+    if (typeof record?.header?.id !== 'string' || !record.header.id || ![3,4].includes(record.header.version) || !Array.isArray(record.events) || ids.has(record.header.id)) throw Error('整局包原生 Session 无效或重复')
     ids.add(record.header.id)
     for (const [index, event] of record.events.entries()) if (event.seq !== index || typeof event.type !== 'string') throw Error('整局包原生事件序号不连续')
   }
   if (!ids.has(payload.chat.sessionId)) throw Error('整局包缺少正文 Session')
   for (const [revision, chat] of Object.entries(payload.revisions)) if (!/^[1-9][0-9]*$/.test(revision) || chat.id !== payload.chat.id || chat._storageRevision !== Number(revision)) throw Error('整局包历史存档标识不一致')
+  // Verify the whole graph before writing any resources. A completion may
+  // reference its own snapshot, but a rollback must point strictly backwards.
+  for (const state of [payload.chat, ...Object.values(payload.revisions)]) {
+    if (state !== payload.chat && state._storageRevision >= payload.chat._storageRevision) throw Error('整局包历史版本超出当前进度')
+    for (const revision of storyRevisionReferences(state.timeline, new Set(), { checkpointsOnly: true })) {
+      if (!revision || revision === state._storageRevision) continue
+      if (revision > state._storageRevision || !Object.hasOwn(payload.revisions, revision)) throw Error('整局包缺少历史版本 ' + revision)
+    }
+    for (const row of state.timeline?.checkpoints || []) {
+      if (row.beforeRevision && row.beforeRevision >= state._storageRevision) throw Error('整局包回退版本无效')
+    }
+  }
   return payload
 }
 export function gamePackageDependency(kind, path, value, encoding = 'json') {return validateGameDependency({kind, path, encoding, value, sha256: hash(value)})}
@@ -63,16 +76,40 @@ export function createGamePackageService({store, chats, native, resources, isBus
     const source = await chats.forSession(sessionId)
     if (!source || isBusy(source)) throw Error('请等待当前生成和结算完成后导出整局包')
     const chat = clone(source), revisions = {}, required = new Set()
-    const inspectCheckpoints = value => {for (const row of value.timeline?.checkpoints || []) if (row.beforeRevision) required.add(Number(row.beforeRevision))}
+    const protectedRoots = storyRevisionReferences(chat.timeline)
+    const expired = new Set()
+    const inspectCheckpoints = value => storyRevisionReferences(value.timeline, required, { checkpointsOnly: true })
     inspectCheckpoints(chat)
     for (const revision of required) {
-      const before = await chats.readRevision(chat.id, revision)
-      if (!before) throw Error('整局包缺少回退历史版本 ' + revision)
+      if (!revision || revision === chat._storageRevision) continue
+      let before
+      try { before = await chats.readRevision(chat.id, revision) }
+      catch (error) {
+        // A retained ancestor may itself name an older, reclaimed revision.
+        // Missing/corrupt documents and any current protection stay fatal.
+        if (error?.code !== 'DSH_TAVERN_REVISION_EXPIRED' || protectedRoots.has(revision)) throw error
+        expired.add(revision)
+        continue
+      }
+      if (before?.id !== chat.id || before._storageRevision !== revision) throw Error('整局包缺少回退历史版本 ' + revision)
       revisions[revision] = clone(before); inspectCheckpoints(before)
     }
+    if (expired.size) {
+      for (const prior of Object.values(revisions)) omitExpiredAncestorReferences(prior.timeline, expired)
+    }
     const ids = new Set([source.sessionId])
-    for (const value of [chat, ...Object.values(revisions)]) for (const row of Object.values(value.timeline?.participants || {})) if (row.sessionId) ids.add(row.sessionId)
+    function includeParticipants(record) {
+      for (const row of Object.values(record?.participants || {})) if (row.sessionId) ids.add(row.sessionId)
+      for (const checkpoint of record?.checkpoints || []) {
+        includeParticipants(checkpoint)
+        includeParticipants(checkpoint.before)
+        includeParticipants(checkpoint.before?.timeline)
+      }
+    }
+    for (const value of [chat, ...Object.values(revisions)]) includeParticipants(value.timeline)
     const sessions = [], missing = []
+    if (expired.size) missing.push({kind:'expired-history',source:[...expired].sort((a,b)=>a-b).join(','),
+      action:'较早历史中已回收的版本无法迁移，当前回退记录已保留'})
     for (const id of ids) {
       const record = await native.capture(id)
       if (record) sessions.push(record)
@@ -80,7 +117,8 @@ export function createGamePackageService({store, chats, native, resources, isBus
       else missing.push({kind: 'background-session', source: id, action: '导入后重建后台上下文'})
     }
     const collected = await resources.collect(chat, revisions, sessions)
-    if (isBusy(await chats.forSession(sessionId)) || (await chats.forSession(sessionId))._storageRevision !== source._storageRevision) throw Error('导出期间游戏状态已变化，请重试')
+    const latest = await chats.forSession(sessionId)
+    if (latest?.id !== source.id || isBusy(latest) || latest._storageRevision !== source._storageRevision) throw Error('导出期间游戏状态已变化，请重试')
     const payload = {chat, revisions, sessions, dependencies: collected.dependencies}
     const manifest = {
       createdAt: Date.now(), title: String(source.title || source.cardName || '游戏'), messages: chat.messages.length,
@@ -101,56 +139,115 @@ export function createGamePackageService({store, chats, native, resources, isBus
     const payload = await decodeGamePackage(document), file = 'game-package-imports/' + operationId + '.json'
     let journal = await store.readJson(file)
     if (journal && (journal.digest !== document.sha256 || journal.mode !== mode || journal.trustResources !== trustResources)) throw Error('同一次整局导入不能更换内容或选项')
-    if (journal?.status === 'ready') return journal.result
+    if (journal?.status === 'ready' && !chats.repairPublication) return journal.result
     if (!journal) {
       const mappings = await resources.prepare(payload, {mode, trustResources})
       journal = {version: 1, digest: document.sha256, mode, trustResources, status: 'prepared', chatId: 'chat-' + randomUUID(), sessions: Object.fromEntries(payload.sessions.map(row => [row.header.id, 'session-' + randomUUID()])), mappings, revisionMap: {}}
       journal.mappings.targetChatId=journal.chatId
       await store.writeJson(file, journal)
     }
+    const targetSessionId = journal.sessions[payload.chat.sessionId]
+    if (!targetSessionId) throw Error('整局导入缺少正文目标')
+    const owns = chat => chat?.id === journal.chatId && chat.sessionId === targetSessionId &&
+      chat.gamePackageImport?.operationId === operationId && chat.gamePackageImport.digest === document.sha256
+    async function finish() {
+      const result = {chatId: journal.chatId, sessionId: targetSessionId, mode: payload.chat.mode || 'story', warnings: document.manifest.missing || []}
+      await store.writeJson(file, {...journal, status: 'ready', result})
+      return result
+    }
     try {
+      const existing = await chats.forSession(targetSessionId)
+      if (existing) {
+        if (!owns(existing) || existing.gamePackageImport.sourceRevision !== (payload.chat._storageRevision || 0)) throw Error('整局目标已被另一游戏占用')
+        await chats.repairPublication?.(existing)
+        return journal.status === 'ready' ? journal.result : await finish()
+      }
+      if (journal.status === 'ready') throw Error('已导入的目标会话不存在，请重新创建导入操作')
+      const head = await chats.read?.(journal.chatId)
+      if (head && !owns(head)) throw Error('整局导入历史目标已变化')
+      // A failed registry publish can remove the entire provisional chat.
+      // Never reuse its journal mappings once the underlying revisions are gone.
+      if (!head && chats.read) journal.revisionMap = {}
       await fault('prepared')
-      await native.validate?.(payload.sessions, journal.sessions)
-      await resources.install(payload, journal.mappings, {mode, trustResources})
-      const targetSessionId = journal.sessions[payload.chat.sessionId]
-      if (!targetSessionId) throw Error('整局导入缺少正文目标')
+      await native.validate?.(payload, journal.sessions)
+      if (!journal.resourcesInstalled) {
+        await resources.install(payload, journal.mappings, {mode, trustResources})
+        journal.resourcesInstalled = true
+        await store.writeJson(file, journal)
+      }
       for (const row of payload.sessions) await native.restore(row, journal.sessions, journal.mappings)
       await fault('native-written')
+      let revision = 0
       function prepareChat(value) {
         const chat = resources.remap(clone(value), journal.mappings, {mode})
         chat.id = journal.chatId; chat.sessionId = targetSessionId
-        chat._storageRevision = 0; chat.gamePackageImport = {operationId, digest: document.sha256, sourceChatId: payload.chat.id,sourceRevision:value._storageRevision||0}
+        chat._storageRevision = revision
+        chat.gamePackageImport = {operationId, digest: document.sha256, sourceChatId: payload.chat.id, sourceRevision: value._storageRevision || 0}
+        // Imported chats must not resolve parents from an unrelated Home.
+        if (chat.forkedFrom) {
+          chat.gamePackageImport.forkedFrom = chat.forkedFrom
+          delete chat.forkedFrom
+        }
         delete chat.taskMailbox; delete chat.candidateAgent; delete chat.pendingSurfaceRollback; delete chat.pendingRegeneration; delete chat.regenInProgress
-        if (chat.timeline) {
-          for (const row of chat.timeline.checkpoints || []) if (row.beforeRevision) {const revision = journal.revisionMap[row.beforeRevision]; if (!revision) throw Error('整局回退版本尚未写入'); row.beforeRevision = revision}
-          for (const participants of [chat.timeline.participants, ...(chat.timeline.checkpoints || []).map(row => row.participants)]) for (const row of Object.values(participants || {})) {
-            if (row.sessionId && journal.sessions[row.sessionId]) row.sessionId = journal.sessions[row.sessionId]
+        function remapParticipants(record) {
+          for (const row of Object.values(record?.participants || {})) {
+            if (row.sessionId && Object.hasOwn(journal.sessions, row.sessionId)) row.sessionId = journal.sessions[row.sessionId]
             else if (row.sessionId) {row.sessionId = ''; row.status = 'needs-session'; row.boundary = null}
           }
-          chat.timeline.operations = {}
         }
+        function remapTimeline(timeline) {
+          if (!timeline) return
+          remapParticipants(timeline)
+          for (const row of timeline.checkpoints || []) {
+            const [completion] = checkpointCompletionRevisions(timeline, row)
+            if (completion && completion !== row.afterRevision) row.settledRevision = completion
+            for (const key of ['beforeRevision','afterRevision','settledRevision']) {
+              if (!row[key]) continue
+              const mapped = row[key] === value._storageRevision && key !== 'beforeRevision' ? revision + 1 : journal.revisionMap[row[key]]
+              if (!mapped) throw Error('整局回退版本尚未写入')
+              row[key] = mapped
+            }
+            delete row.operationId
+            remapParticipants(row)
+            remapParticipants(row.before)
+            remapTimeline(row.before?.timeline)
+          }
+          timeline.operations = {}
+        }
+        remapTimeline(chat.timeline)
         return chat
       }
-      for (const revision of Object.keys(payload.revisions).map(Number).sort((a, b) => a - b)) {
-        if (journal.revisionMap[revision]) continue
-        const chat = prepareChat(payload.revisions[revision])
-        const previous=await chats.read?.(journal.chatId)
-        const saved=previous?.gamePackageImport?.operationId===operationId&&previous.gamePackageImport.sourceRevision===revision?previous:await chats.write(chat,{source:'game-package.history'})
+      const history = Object.keys(payload.revisions).map(Number).sort((a, b) => a - b)
+      if (head && (head._storageRevision > history.length + 1 ||
+          head.gamePackageImport.sourceRevision !== (history[head._storageRevision - 1] ?? payload.chat._storageRevision))) throw Error('整局导入历史目标已变化')
+      for (const original of history) {
+        const next = revision + 1
+        if (journal.revisionMap[original] === next && (!head || head._storageRevision > next)) {
+          revision = next
+          continue
+        }
+        const saved = head?._storageRevision === next ? head : await chats.write(prepareChat(payload.revisions[original]), {source:'game-package.history'})
+        if (!owns(saved) || saved._storageRevision !== next || saved.gamePackageImport.sourceRevision !== original) throw Error('整局导入历史回执不一致')
         await fault('history-row-written')
-        journal.revisionMap[revision] = saved._storageRevision; await store.writeJson(file, journal)
+        journal.revisionMap[original] = revision = next
+        await store.writeJson(file, journal)
       }
       await fault('history-written')
-      const existing = await chats.forSession(targetSessionId)
-      if (existing && existing.gamePackageImport?.digest !== document.sha256) throw Error('整局目标已被另一游戏占用')
-      await native.attach?.(targetSessionId)
-      if (!existing) await chats.publish(prepareChat(payload.chat))
+      if (!journal.attached && native.attach) {
+        await native.attach(targetSessionId)
+        journal.attached = true
+        await store.writeJson(file, journal)
+      }
+      const alreadyWritten = head?._storageRevision === revision + 1
+      await chats.publish(alreadyWritten ? head : prepareChat(payload.chat), {alreadyWritten})
       await fault('published')
-      journal = {...journal, status: 'ready', result: {chatId: journal.chatId, sessionId: targetSessionId, mode: payload.chat.mode || 'story', warnings: document.manifest.missing || []}}
-      await store.writeJson(file, journal)
-      return journal.result
+      return await finish()
     } catch(error) {
       // Preserve the allocated IDs and completed revision mappings so retrying
       // this operation resumes its existing import rather than creating a copy.
+      const persisted = await store.readJson(file)
+      if (journal.status === 'ready') throw error
+      if (persisted?.status === 'ready' && persisted.digest === document.sha256 && persisted.chatId === journal.chatId) return persisted.result
       await store.writeJson(file,{...journal,status:'failed'})
       throw error
     }

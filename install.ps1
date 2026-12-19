@@ -147,16 +147,18 @@ try {
   $env:npm_config_registry = if ($env:DSH_TAVERN_NPM_REGISTRY) { $env:DSH_TAVERN_NPM_REGISTRY } else { 'https://registry.npmmirror.com' }
   # pnpm 11 reads pnpm_config_* instead of npm_config_*.
   $env:pnpm_config_registry = $env:npm_config_registry
-  $MinimumNode = if ($InstallHost -eq 'cli') { '24.9.0' } else { '22.19.0' }
+  $MinimumNode = if ($InstallHost -eq 'cli') { '24.22.3 至 24.x 或 26.13.1 及以上' } else { '22.19.0 及以上' }
   if (-not (Test-Command 'node')) {
     Start-Process 'https://nodejs.org/'
-    throw "未找到 Node.js。请安装 Node.js $MinimumNode 或更高版本，然后重新运行本命令。"
+    throw "未找到 Node.js。请安装 Node.js $MinimumNode，然后重新运行本命令。"
   }
 
   $NodeVersionText = (& node --version).Trim()
-  $NodeVersion = [version]$NodeVersionText.TrimStart('v')
-  if ($NodeVersion -lt [version]$MinimumNode) {
-    throw "Node.js 版本过低，需要 $MinimumNode 或更高版本（当前：$NodeVersionText）。"
+  if ($InstallHost -eq 'cli') {
+    & node -e 'process.exit((v => { const m = /^(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z.-]+)?$/.exec(v); if (!m) return false; const [a,b,c] = m.slice(1).map(Number); return (a === 24 && (b > 22 || b === 22 && c >= 3)) || a > 26 || (a === 26 && (b > 13 || b === 13 && c >= 1)); })(process.versions.node) ? 0 : 1)'
+    if ($LASTEXITCODE -ne 0) { throw "CLI 需要 Node.js ^24.22.3 或 >=26.13.1（当前：$NodeVersionText）。" }
+  } elseif ([version]$NodeVersionText.TrimStart('v') -lt [version]'22.19.0') {
+    throw "Node.js 版本过低，需要 $MinimumNode（当前：$NodeVersionText）。"
   }
   $GitCommand = Resolve-Command 'git'
   $NpmCommand = Resolve-Command 'npm'
@@ -285,16 +287,60 @@ import path from 'node:path'
 
 const commitPattern = /^[0-9a-f]{40}$/i
 function json(file) { return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : null }
-function metadata(root) {
-  const value = json(path.join(root, 'dsh-tavern-runtime.json'))
-  if (!value || !commitPattern.test(value.revision) || !Number.isSafeInteger(value.releaseSequence) || !value.files?.length) return null
-  for (const file of value.files) {
-    const relative = path.relative(root, path.resolve(root, file.path))
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null
-    try { if (createHash('sha256').update(readFileSync(path.join(root, file.path))).digest('hex') !== file.sha256) return null }
-    catch { return null }
+function metadata(root, { targetCommit, requestedCommit, sourceKind, sourceCache, runtimePaths } = {}) {
+  const filename = path.join(root, 'dsh-tavern-runtime.json')
+  if (!existsSync(filename)) {
+    if (targetCommit && !requestedCommit) throw Error('下载内容缺少运行清单')
+    if (targetCommit) console.warn('安装源未提供运行清单，无法校验清单文件。')
+    return null
   }
+  const value = json(filename)
+  if (!commitPattern.test(value?.revision) || !Number.isSafeInteger(value.releaseSequence) || value.releaseSequence < 1 || !Array.isArray(value.files) || !value.files.length) {
+    if (targetCommit) throw Error('下载的运行清单无效')
+    return null
+  }
+  if (sourceKind === 'cdn' && value.revision.toLowerCase() !== targetCommit.toLowerCase()) throw Error('备用源运行清单与目标提交不同')
+  let checkedPackage = false
+  for (const file of value.files) {
+    const name = file?.path
+    const safe = typeof name === 'string' && !path.isAbsolute(name) && !name.includes(':') && !name.split(/[\\/]/).some(part => !part || part === '.' || part === '..')
+    // CDN downloads only the runtime allowlist. Keep the original manifest on disk.
+    if (sourceKind === 'cdn' && (!safe || !runtimePaths.some(entry => name === entry || name.startsWith(entry + '/')))) continue
+    if (!safe || !/^[0-9a-f]{64}$/i.test(file.sha256)) {
+      if (targetCommit) throw Error('下载的运行清单文件项无效')
+      return null
+    }
+    const filePath = path.join(root, name)
+    try {
+      const contents = readFileSync(filePath)
+      if ((file.size === undefined || contents.length === file.size) && createHash('sha256').update(contents).digest('hex') === file.sha256.toLowerCase()) {
+        if (name === 'package.json') checkedPackage = true
+        continue
+      }
+    } catch (error) {
+      if (targetCommit && error.code !== 'ENOENT') throw error
+    }
+    if (!targetCommit) return null
+    // A pinned content commit precedes its manifest-only child and still carries
+    // the previous release's manifest. Never use that stale sequence as verified.
+    if (requestedCommit && mayHavePreviousManifest(sourceKind, sourceCache, targetCommit, value.revision.toLowerCase())) {
+      console.warn('指定提交与随附运行清单不匹配，未通过清单文件校验；按已指定的提交继续安装。')
+      return null
+    }
+    throw Error('下载文件与运行清单不符：' + name)
+  }
+  if (targetCommit && !checkedPackage) throw Error('运行清单未包含 package.json')
   return value
+}
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8', windowsHide: true, timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+function mayHavePreviousManifest(sourceKind, sourceCache, targetCommit, revision) {
+  if (revision === targetCommit.toLowerCase()) return false
+  if (sourceKind === 'archive') return true // ZIP/tar has no local Git ancestry.
+  if (sourceKind !== 'git') return false
+  // Read the actual parent even when the installer's cache is shallow.
+  const commit = git('--git-dir=' + sourceCache, 'cat-file', 'commit', targetCommit)
+  const parent = commit.match(/^parent ([0-9a-f]{40})$/m)?.[1]
+  return parent && parent !== revision
 }
 function versionOrder(left, right) {
   const parse = value => String(value).split('-')[0].split('.').map(Number)
@@ -304,23 +350,23 @@ function versionOrder(left, right) {
   return 0
 }
 
-export function verifyInstallSource({ appDir, sourceDir, targetCommit, requestedCommit = '', sourceCache = '' }) {
+export function verifyInstallSource({ appDir, sourceDir, targetCommit, requestedCommit = '', sourceCache = '', sourceKind = '', runtimePaths = [] }) {
   if (!commitPattern.test(targetCommit)) throw Error('下载结果缺少可验证提交号，未覆盖现有安装')
   if (requestedCommit && targetCommit.toLowerCase() !== requestedCommit.toLowerCase()) throw Error('备用下载源提交与已确认目标不同，拒绝安装缓存的旧版本')
   const candidate = json(path.join(sourceDir, 'package.json'))
   if (!candidate) throw Error('下载内容不完整')
+  const nextMetadata = metadata(sourceDir, { targetCommit, requestedCommit, sourceKind, sourceCache, runtimePaths })
   const current = json(path.join(appDir, 'package.json'))
   if (!current) return
   const order = versionOrder(candidate.version, current.version)
   if (order < 0) throw Error('下载版本低于当前安装，拒绝降级')
-  const oldMetadata = metadata(appDir), nextMetadata = metadata(sourceDir)
+  const oldMetadata = metadata(appDir)
   if (oldMetadata && nextMetadata) {
     if (nextMetadata.releaseSequence < oldMetadata.releaseSequence || (nextMetadata.releaseSequence === oldMetadata.releaseSequence && nextMetadata.revision !== oldMetadata.revision)) throw Error('备用源发布序号较旧或冲突，拒绝覆盖')
     return
   }
   const release = json(path.join(appDir, '.dsh-tavern-release.json'))
   let currentCommit = oldMetadata?.revision || release?.commit || ''
-  const git = (...args) => execFileSync('git', args, { encoding: 'utf8', windowsHide: true, timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
   if (!currentCommit && existsSync(path.join(appDir, '.git'))) {
     try { currentCommit = git('-C', appDir, 'rev-parse', 'HEAD') } catch {}
   }
@@ -336,11 +382,16 @@ export function verifyInstallSource({ appDir, sourceDir, targetCommit, requested
   throw Error('无法确认下载内容比当前构建更新；请先在酒馆检查更新后重试，现有安装未覆盖')
 }
 
-verifyInstallSource({appDir:process.argv[2],sourceDir:process.argv[3],targetCommit:process.argv[4],requestedCommit:process.argv[5] === '-' ? '' : process.argv[5],sourceCache:process.argv[6]})
+verifyInstallSource({appDir:process.argv[2],sourceDir:process.argv[3],targetCommit:process.argv[4],requestedCommit:process.argv[5] === '-' ? '' : process.argv[5],sourceCache:process.argv[6],sourceKind:process.argv[7],runtimePaths:process.argv.slice(8)})
 '@
   $GuardRequestedCommit = if ($RequestedCommit) { $RequestedCommit } else { '-' }
-  $ReleaseGuard | & node --input-type=module - $AppDir $SourceDir.FullName $TargetCommit $GuardRequestedCommit $SourceCache
-  Assert-LastCommand '下载构建未通过防降级校验，现有安装未覆盖。'
+  $SourceKind = if ($UsedGit) { 'git' } elseif ($UsedCdn) { 'cdn' } else { 'archive' }
+  $SavedOutputEncoding = $OutputEncoding
+  try {
+    $OutputEncoding = New-Object Text.UTF8Encoding($false)
+    $ReleaseGuard | & node --input-type=module - $AppDir $SourceDir.FullName $TargetCommit $GuardRequestedCommit $SourceCache $SourceKind @RuntimePaths
+    Assert-LastCommand '下载构建未通过运行清单或防降级校验，现有安装未覆盖。'
+  } finally { $OutputEncoding = $SavedOutputEncoding }
   # END INSTALL SOURCE VERIFICATION
 
   # Read compatibility from the downloaded release before installing missing tools.
@@ -423,7 +474,7 @@ verifyInstallSource({appDir:process.argv[2],sourceDir:process.argv[3],targetComm
     & node (Join-Path $AppDir 'bin\dsh-tavern.mjs') start
     Assert-LastCommand 'DSH Tavern 启动失败。'
     Write-Host 'DSH Tavern 安装完成。请使用上方完整访问地址，或运行 dsh-tavern open 打开网页。'
-    Write-Host '以后可以使用：dsh-tavern start、open、stop、restart、status、update（新 PowerShell 生效）'
+    Write-Host '新开 PowerShell 后可用 dsh-tavern start、open、stop、restart、status。更新请重新执行本分支 README 里的安装命令。'
   }
 }
 catch {

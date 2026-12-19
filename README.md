@@ -1,12 +1,12 @@
 # DSH Tavern · 社区修复版
 
-基于 DSH 的文字游戏项目，支持导入 SillyTavern 人物卡、世界书、预设、正则和已兼容的脚本。此分支提供安装与游玩所需的代码和资源，适配的 DSH 内核为 **0.2.2-rc.5**。
+基于 DSH 的文字游戏项目，支持导入 SillyTavern 人物卡、世界书、预设、正则和已兼容的脚本。此分支提供安装与游玩所需的代码和资源，适配的 DSH 内核为 **0.3.0-rc.4**。
 
-本分支维护于 [zhongjie10086/dsh-tavern](https://github.com/zhongjie10086/dsh-tavern/tree/release-r15-clean)，源自 [flizzywine/dsh-tavern](https://github.com/flizzywine/dsh-tavern)。第三方组件保留各自的来源和许可证。
+本分支维护于 [zhongjie10086/dsh-tavern](https://github.com/zhongjie10086/dsh-tavern/tree/release-r15-clean)，源自 [flizzywine/dsh-tavern](https://github.com/flizzywine/dsh-tavern)。项目采用 [GNU AGPL-3.0](LICENSE)。[客户端源码](tavern-plugin/src/client)和[构建入口](bin/build-tavern-client.mjs)随分支提供。捆绑组件保留各自的[出处和许可](tavern-plugin/lib/vendor/THIRD-PARTY-NOTICES.md)。
 
 ## 安装
 
-命令行安装需要 Node.js 24.9 或更新版本。安装器会准备独立的 DSH 运行环境，无需更改全局 DSH。当前修复版主要在 Windows 命令行环境验证；macOS、Linux、Desktop 与手机端未完成本轮实机验收。
+命令行安装需要 Node.js 24.22.3 至 24.x，或 26.13.1 及更高版本。安装器会准备独立的 DSH 运行环境，无需更改全局 DSH。当前修复版主要在 Windows 命令行环境验证；macOS、Linux、Desktop 与手机端未完成本轮实机验收。
 
 Windows PowerShell：
 
@@ -65,11 +65,18 @@ node bin/migrate-page-storage.mjs --recover-data <data-copy> --migration-id <uui
 
 `presets/tavern` 和 `presets/tavern-background` 是启动正文 Agent、后台结算和内置技能的程序配置，属于项目运行依赖，与用户导入的游玩预设不同。请保留这些目录。
 
+## 游玩时常用的操作
+
+- 选卡时可以切换画廊与列表，叠加标签筛选。在当前浏览器里，选卡页和卡库会分别记住筛选条件。常用对话可以加星收藏。
+- 在「更多」中选择「查找本局附件」，按关键词定位可见文本附件的行号。用「隐藏或恢复楼层」可以让指定消息退出后续模型历史及附件检索。原文、剧情和已经发生的变量变化仍保留。要撤销剧情请用回退。授权脚本仍可读取完整历史。
+- 在世界书中查看当前条件及本分支实际的提示词构建记录。动态模板和随机条件要到构建时才能确定。查看记录不会再次运行这些步骤。
+- 编辑身份库后，选择应用到本局才会切换已有对话的身份。打开「任务状态」可分别查看正文、结算与插件进度。
+
 ## 找到新玩法和扩展入口
 
 - 在游玩侧栏的「剧情玩法」中预览路线和人物设计，或给本局设置导演与行动检定。精修可先对比句子，再选择采用和撤销。随卡文风也可按局选择。
 - 打开「连续朗读正文」选择本机中文声音。首次使用互动舞台可以只运行一次，也可以信任该卡。发行目录 `examples/lighthouse-stage` 的《灯塔值班》提供可导入的示例及一个更新版本。
-- 在「脚本管理」中选择导入作用域。使用已适配的原版前端扩展时，可用以下命令把本机安装目录打包为 JSON，随后从「导入 JSON / JavaScript」打开，查看预览后保存。原版数据库 1.4.2 生成的是数据库包，请在数据库扩展管理中导入。酒馆助手的宿主接口与完整提示词模板随程序提供。LittleWhiteBox 的离线变量和任务工具使用同一命令并附加 `--whitebox-offline-tools`。原版全局 Helper 脚本和全局正则分别从脚本管理和迁移设置导入。
+- 在「脚本管理」中选择导入作用域。使用已适配的原版前端扩展时，可用以下命令把本机安装目录打包为 JSON，随后从「导入 JSON / JavaScript」打开，查看预览后保存。已适配的原版数据库 1.4.2 和 2.1.9 打包后生成数据库包，请在数据库扩展管理中导入。酒馆助手的宿主接口与完整提示词模板随程序提供。LittleWhiteBox 的离线变量和任务工具使用同一命令并附加 `--whitebox-offline-tools`。原版全局 Helper 脚本和全局正则分别从脚本管理和迁移设置导入。
 
 ```sh
 node bin/pack-st-extension.mjs "/path/to/installed-extension" "/path/to/extension.json"
@@ -79,7 +86,7 @@ node bin/pack-st-extension.mjs "/path/to/installed-extension" "/path/to/extensio
 
 用户导入的资源、存档和配置由本地安装的数据目录保存，不属于 Git 发布内容。搬家或更新前请备份自己的数据。
 
-本修复版保留应用内更新保护，避免被其他分支覆盖。需要手动更新时使用本分支的安装命令；安装器会校验版本及发布清单。不要混用上游 `main` 的安装命令，也不要直接升级到尚未适配的 DSH 内核。
+本分支已关闭应用内更新。更新时，请先备份并重新运行上方的安装命令。默认安装会核对版本和发布清单。指定旧提交安装时，旧版清单可能缺失或不适用。不要混用上游 `main` 的安装命令，也不要单独更换 DSH 内核。
 
 ## 发布内容
 

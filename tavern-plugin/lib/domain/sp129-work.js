@@ -32,7 +32,7 @@ export function adaptSp129Work(ctx){
 
  const timerScopes=[named('handleContentOptimizationEvent_ACU'),named('mainInitialize_ACU')]
  const main=timerScopes[1]
- const modern=ctx.version==='1.4.2'
+ const modern=ctx.since142
  const mutationRound=modern?'startMutationRound_ACU':'runMutationRound_ACU'
  if(modern)timerScopes.push(named('scheduleChatMutationRefresh_ACU'))
  // Startup has its own finite completion boundary. It is deliberately separate

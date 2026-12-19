@@ -20,6 +20,9 @@ function installTavernScriptLibraryBridge(options) {
     if (!['global', 'preset', 'character', 'chat'].includes(scope)) throw new TypeError('脚本作用域无效');
     return scope;
   }
+  // All admitted scopes are non-worldbook scripts. A bound book or an
+  // imported script's metadata cannot establish its execution origin.
+  win.getScriptWorldbookName = () => null;
   win.getScriptTrees = option => copy(context().scriptTrees?.[scopeOf(option)] || []);
   win.replaceScriptTrees = (trees, option) => {
     if (!Array.isArray(trees)) throw new TypeError('脚本集合必须是数组');

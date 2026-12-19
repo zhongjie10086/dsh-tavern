@@ -78,7 +78,11 @@ async function installTavernScriptComposer(win, call, token, options={}) {
   if(doc.getElementById('send_textarea'))return;
   const controls=doc.createElement('div'),area=doc.createElement('textarea'),button=doc.createElement('button');
   controls.hidden=true;controls.dataset.dshScriptComposer='true';area.id='send_textarea';button.id='send_but';button.type='button';
-  controls.append(area,button);doc.body.append(controls);
+  controls.id='send_form';
+  const right=doc.createElement('div'),stop=doc.createElement('button');
+  right.id='rightSendForm';stop.id='mes_stop';stop.type='button';stop.textContent='停止';
+  stop.addEventListener('click',()=>win.__dshStopTavernComposer().catch(report));
+  right.append(button,stop);controls.append(area,right);doc.body.append(controls);
   let latest={draft:'',revision:-1,composerEpoch:0},optimistic='',pending=0,tail=Promise.resolve(),sending=false,disposed=false,writeError=null,previewIntent=false,attached=options.owned!==true;
   let resolveReady;
   const ready=options.owned===true?new Promise(resolve=>{resolveReady=resolve}):Promise.resolve();

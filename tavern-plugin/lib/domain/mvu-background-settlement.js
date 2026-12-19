@@ -396,6 +396,52 @@ export function createMvuBackgroundTaskFrame(input = {}) {
   })
 }
 
+// Group only byte-identical sibling schemas. Explicit false, absent flags,
+// extension fields and template payloads are distinct in imported schemas.
+// Never interpret properties inside templates or arbitrary extension data.
+function groupSchema(node) {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return node
+  if (Object.hasOwn(node, '$group')) return null
+  const result = { ...node }
+  if (node.type === 'array' && node.elementType) {
+    result.elementType = groupSchema(node.elementType)
+    if (result.elementType === null) return null
+  }
+  const fields = node.properties
+  if (node.type !== 'object' || !fields || typeof fields !== 'object' || Array.isArray(fields)) return result
+  const groups = new Map()
+  const properties = Object.create(null)
+  for (const [key, field] of Object.entries(fields)) {
+    const schema = groupSchema(field)
+    if (schema === null) return null
+    properties[key] = schema
+    const signature = JSON.stringify(schema)
+    if (!groups.has(signature)) groups.set(signature, { keys: [], schema })
+    groups.get(signature).keys.push(key)
+  }
+  const shared = []
+  for (const [signature, group] of groups) {
+    if (group.keys.length < 2 || (group.keys.length - 1) * signature.length <= 24) continue
+    shared.push(group)
+    for (const key of group.keys) delete properties[key]
+  }
+  result.properties = properties
+  if (shared.length) result.$group = shared
+  return result
+}
+
+function promptSchema(schema) {
+  const original = JSON.stringify(schema)
+  if (original.length < 120) return original
+  const grouped = groupSchema(schema)
+  if (!grouped) return original
+  const compressed = JSON.stringify({
+    说明: '结构中每组 $group 的 keys 都是本层 properties 下的独立字段，各自完整采用该组 schema 的类型、模板和全部约束。$group 不属于变量路径。',
+    结构: grouped
+  })
+  return compressed.length < original.length ? compressed : original
+}
+
 /** Stable, isolated input for one background provider request. */
 export function projectMvuBackgroundRequest(frame) {
   if (!frame || frame.taskType !== 'mvu-variable-settlement') throw new Error('不是 MVU 变量结算 Frame')
@@ -416,7 +462,7 @@ export function projectMvuBackgroundRequest(frame) {
       '【当前变量快照】',
       JSON.stringify(promptVariables(state.currentVariables)),
       '【变量结构】',
-      JSON.stringify(state.variableSchema || {}),
+      promptSchema(state.variableSchema || {}),
       ...(tasks.ledger?[ledgerContext(state.ledger)]:[]),
       ...(updateRules.length === 0 ? [] : ['【人物卡变量更新规则】', updateRules.join('\n\n')]),
       ...(tasks.characterDesign ? ['【人物设计（按需）】',
@@ -448,6 +494,7 @@ export function createMvuSettlementModule(options = {}) {
   async function applySubmission(input, frame, submission, diagnosticId) {
     const applied = await options.runtime.settleMvuUpdate({
       receipt: 'target-variables',
+      expectedBaseline: input.currentVariables,
       operationId: input.operationId,
       chatId: input.chatId, branchId: input.branchId, basedOnRevision: input.basedOnRevision,
       sessionId: input.sessionId, messageId: input.messageId, swipeId: input.swipeId,

@@ -1,3 +1,5 @@
+import { isMessageHidden } from './message-visibility.js'
+import {compatibilityDecisions} from './worldbook-decisions.js'
 import {orderAdmittedEntries} from './worldbook-order.js'
 import {createHash} from 'node:crypto'
 import {regexFromString} from './tavern-regex-display.js'
@@ -26,22 +28,50 @@ export function compatibilityKeywordMatch(entry,source,settings={}) {
   return [()=>hits.some(Boolean),()=>!hits.every(Boolean),()=>!hits.some(Boolean),()=>hits.every(Boolean)][integer(entry.selectiveLogic)]?.()??false
 }
 
-/** Pure request selection. Timed effects use only traces belonging to committed
- * messages, so aborted requests and rolled-back branches cannot consume them. */
-export function selectCompatibilityWorldInfo({chat,entries,input,worldBook,settings={},book={},countTokens=value=>Array.from(value).length}) {
-  const diagnostics=[],active=[],chosen=new Set(),failedProbability=new Set(),occupiedGroups=new Set()
-  const available=(entries||[]).filter(entry=>entry?.enabled!==false&&text(entry.content).trim()&&!text(entry.comment).startsWith('[InitialVariables]')&&!/^(?:@@[^\r\n]*\r?\n)*@@initial_variables(?:\s|$)/m.test(text(entry.content))).filter(entry=>{
-    if (['before','before_char','after','after_char'].includes(entry.position)||[0,1,2,3,4,5,6].includes(entry.position)) return true
-    diagnostics.push({code:'worldbook-position',ref:entry.ref,message:'世界书位置不受支持，未混入其他位置。'});return false
-  })
-  const digests=new Map(available.map(entry=>[entry,digest(entry)]))
-  const history=(chat.messages||[]).filter(message=>['user','assistant'].includes(message.role)&&message.is_system!==true)
+export function compatibilityUnavailable(entry) {
+  if (!entry || entry.enabled===false) return 'disabled'
+  if (!text(entry.content).trim()) return 'empty'
+  if (text(entry.comment).startsWith('[InitialVariables]') || /^(?:@@[^\r\n]*\r?\n)*@@initial_variables(?:\s|$)/m.test(entry.content)) return 'initial'
+  if (!['before','before_char','after','after_char',0,1,2,3,4,5,6].includes(entry.position)) return 'position'
+}
+
+// Use only committed visible rounds. Inspection never needs a request seed,
+// projected template output, keyword scan or group draw.
+export function compatibilityTiming(chat) {
+  const history=(chat.messages||[]).filter(message=>['user','assistant'].includes(message.role)&&message.is_system!==true&&!isMessageHidden(message))
   const pastTurns=[...new Set(history.filter(m=>m.role==='assistant'&&Number.isSafeInteger(m.turn)).map(m=>m.turn))]
   const round=pastTurns.length,activation=new Map()
   for(const [index,turn] of pastTurns.entries()) {
     for(const event of chat.compatibilityTraces?.[String(turn)]?.worldBookActivations||[]) {
       if(event&&typeof event.ref==='string')activation.set(event.ref,{...event,round:index})
     }
+  }
+  function timedGate(entry, entryDigest) {
+    const prior=activation.get(entry.ref)
+    const age=prior && prior.digest===(entryDigest ?? digest(entry)) ? round-prior.round : Infinity
+    const sticky=age<integer(prior?.sticky)
+    if (!sticky && age<integer(prior?.sticky)+integer(prior?.cooldown)) return 'cooldown'
+    if (round<integer(entry.delay)) return 'delay'
+    if (sticky) return 'sticky'
+  }
+  return {history,timedGate}
+}
+
+export function selectCompatibilityWorldInfo({chat,entries,input,worldBook,settings={},book={},captureDecisions=false,countTokens=value=>Array.from(value).length}) {
+  const diagnostics=[],active=[],chosen=new Set(),failedProbability=new Set(),occupiedGroups=new Set()
+  const reasons=captureDecisions?new Map():null
+  const reject=(entry,reason)=>{reasons?.set(entry,reason);return false}
+  const available=(entries||[]).filter(entry=>{
+    const reason=compatibilityUnavailable(entry)
+    if (reason!=='position') return !reason
+    diagnostics.push({code:'worldbook-position',ref:entry.ref,message:'世界书位置不受支持，未混入其他位置。'});return reject(entry,reason)
+  })
+  const {history,timedGate}=compatibilityTiming(chat)
+  const digests=new Map(),timing=new Map()
+  for (const entry of available) {
+    const entryDigest=digest(entry),gate=timedGate(entry,entryDigest)
+    digests.set(entry,entryDigest)
+    if (gate) timing.set(entry,gate)
   }
   const seed=digest([chat.id,history.map(m=>[m.turn,m.role,m.sourceText||m.text]),input])
   const depth=integer(settings.world_info_depth,integer(book.scan_depth,2))
@@ -53,17 +83,14 @@ export function selectCompatibilityWorldInfo({chat,entries,input,worldBook,setti
   for(let pass=0;pass<maxPasses;pass++) {
     const candidates=available.filter(entry=>{
       if(chosen.has(entry.ref)||failedProbability.has(entry.ref))return false
-      const prior=activation.get(entry.ref),age=prior?round-prior.round:Infinity
-      const sticky=prior&&prior.digest===digests.get(entry)&&age<integer(prior.sticky)
-      if(!sticky&&prior&&prior.digest===digests.get(entry)&&age<integer(prior.sticky)+integer(prior.cooldown))return false
-      if(round<integer(entry.delay))return false
-      if(sticky)return true
-      if(pass===0&&entry.delayUntilRecursion)return false
-      if(pass>0&&(entry.excludeRecursion||integer(entry.delayUntilRecursion)>pass))return false
+      const gate=timing.get(entry)
+      if(gate)return gate==='sticky'||reject(entry,gate)
+      if(pass===0&&entry.delayUntilRecursion)return reject(entry,'recursion')
+      if(pass>0&&(entry.excludeRecursion||integer(entry.delayUntilRecursion)>pass))return reasons?.has(entry)?false:reject(entry,'recursion')
       const scanDepth=integer(entry.scanDepth,depth)
       const scan=[...history.map(m=>text(m.sourceText||m.text)),text(input)].slice(-scanDepth||Infinity).join('\n')
-      if(!compatibilityKeywordMatch(entry,scan+(pass?'\n'+recursiveText:''),settings))return false
-      if(entry.probabilityEnabled!==false&&draw([seed,entry.ref,digests.get(entry)])*100>=Math.min(100,integer(entry.probability,100))) {failedProbability.add(entry.ref);return false}
+      if(!compatibilityKeywordMatch(entry,scan+(pass?'\n'+recursiveText:''),settings))return reject(entry,'miss')
+      if(entry.probabilityEnabled!==false&&draw([seed,entry.ref,digests.get(entry)])*100>=Math.min(100,integer(entry.probability,100))) {failedProbability.add(entry.ref);return reject(entry,'probability')}
       return true
     }).sort(order)
     // A group chooses one weighted candidate. Fixed request seed prevents a
@@ -72,7 +99,7 @@ export function selectCompatibilityWorldInfo({chat,entries,input,worldBook,setti
     for(const entry of candidates)for(const group of groups(entry)) {
       if(winners.has(group))continue
       const members=candidates.filter(row=>groups(row).includes(group)),overrides=members.filter(row=>row.rawEntry?.groupOverride)
-      const sticky=members.find(row=>{const prior=activation.get(row.ref);return prior?.digest===digests.get(row)&&round-prior.round<integer(prior.sticky)})
+      const sticky=members.find(row=>timing.get(row)==='sticky')
       if(sticky){winners.set(group,sticky);continue}
       if(overrides.length){winners.set(group,overrides[0]);continue}
       const total=members.reduce((sum,row)=>sum+Math.max(1,integer(row.rawEntry?.groupWeight,100)),0)
@@ -81,12 +108,13 @@ export function selectCompatibilityWorldInfo({chat,entries,input,worldBook,setti
     }
     const accepted=[]
     for(const entry of candidates) {
-      if(groups(entry).some(group=>occupiedGroups.has(group)||winners.get(group)!==entry))continue
+      if(groups(entry).some(group=>occupiedGroups.has(group)||winners.get(group)!==entry)){reject(entry,'group');continue}
       const size=Math.max(0,countTokens(text(entry.content)))
-      if(used+size>budget&&entry.rawEntry?.ignoreBudget!==true){diagnostics.push({code:'worldbook-budget',ref:entry.ref,message:'世界书预算不足，未注入此条目。'});continue}
+      if(used+size>budget&&entry.rawEntry?.ignoreBudget!==true){reject(entry,'budget');diagnostics.push({code:'worldbook-budget',ref:entry.ref,message:'世界书预算不足，未注入此条目。'});continue}
       used+=size;chosen.add(entry.ref);active.push(entry);accepted.push(entry)
       groups(entry).forEach(group=>occupiedGroups.add(group))
-      const prior=activation.get(entry.ref),same=prior&&prior.digest===digests.get(entry)&&round-prior.round<integer(prior.sticky)
+      const same=timing.get(entry)==='sticky'
+      reasons?.set(entry,same?'sticky':entry.constant?'resident':pass?'recursive-hit':'keyword-hit')
       if(!same)activations.push({ref:entry.ref,digest:digests.get(entry),sticky:Math.max(1,integer(entry.sticky)),cooldown:integer(entry.cooldown)})
     }
     if(!recursive||!accepted.length)break
@@ -110,5 +138,6 @@ export function selectCompatibilityWorldInfo({chat,entries,input,worldBook,setti
   }
   const note=[...noteTop,text(chat.tavernChatMetadata?.note_prompt||settings.author_note),...noteBottom].filter(Boolean).join('\n\n')
   if(note)atDepth.push({content:note,depth:integer(chat.tavernChatMetadata?.note_depth,integer(settings.author_note_depth,4)),role:'system',ref:'author-note'})
-  return {before:before.join('\n\n'),after:after.join('\n\n'),depth:atDepth,examplesBefore,examplesAfter,refs:delivery.map(entry=>entry.ref),activations,diagnostics,tokens:used,budget}
+  return {before:before.join('\n\n'),after:after.join('\n\n'),depth:atDepth,examplesBefore,examplesAfter,refs:delivery.map(entry=>entry.ref),activations,diagnostics,tokens:used,budget,
+    ...(captureDecisions?{decisions:compatibilityDecisions(worldBook,entries,reasons)}: {})}
 }

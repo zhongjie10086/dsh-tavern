@@ -1,3 +1,5 @@
+import { isExcludedVariableRow } from './tavern-helper-context.js'
+import { inheritMessageVisibility } from './message-visibility.js'
 function clone(value) {
   return value === undefined ? undefined : structuredClone(value)
 }
@@ -69,22 +71,24 @@ export function forkConversationChat(source, options = {}) {
     operations: {},
     updatedAt: now
   }
+  if (options.visibilitySource !== source.messages) inheritMessageVisibility(chat, options.visibilitySource)
   return chat
 }
 
 export function assertConversationForkable(chat, options = {}) {
   if (!chat) throw new Error('找不到要分叉的对话')
   if (!['story', 'script'].includes(str(chat.mode) || 'story')) throw new Error('只有游玩对话可以分叉')
-  if (options.agentRunning === true || chat.regenInProgress === true) throw new Error('当前正文仍在生成，请等待完成后再分叉')
+  const transient = message => Object.assign(Error(message), { forkTransient: true })
+  if (options.agentRunning === true || chat.regenInProgress === true || chat.pendingRegeneration || chat.pendingSurfaceRollback) throw transient('当前正文仍在生成，请等待完成后再分叉')
   const timeline = object(chat.timeline)
   const unfinished = Object.values(object(timeline.operations)).find(function (operation) {
     return operation && (operation.status === 'running' || (operation.kind === 'body' && operation.status === 'completed' &&
       ['pending', 'running'].includes(str(object(operation.background).phase))))
   })
-  if (unfinished) throw new Error('当前轮次尚未完成生成或状态结算，请等待完成后再分叉')
-  if (['pending', 'running'].includes(str(chat.settleStatus))) throw new Error('当前轮次尚未完成状态结算，请等待完成后再分叉')
+  if (unfinished) throw transient('当前轮次尚未完成生成或状态结算，请等待完成后再分叉')
+  if (['pending', 'running', 'waiting-runtime'].includes(str(chat.settleStatus)) || chat.messages?.findLast(row => row?.role === 'assistant' && !isExcludedVariableRow(row))?.mvu?.pending) throw transient('当前轮次尚未完成状态结算，请等待完成后再分叉')
   if (chat.mvu?.enabled === true && chat.mvu?.openingInitialization?.status === 'pending') {
-    throw new Error('MVU 开局状态尚未初始化完成，请等待完成后再分叉')
+    throw transient('MVU 开局状态尚未初始化完成，请等待完成后再分叉')
   }
   const messages = Array.isArray(chat.messages) ? chat.messages : []
   const last = messages[messages.length - 1]

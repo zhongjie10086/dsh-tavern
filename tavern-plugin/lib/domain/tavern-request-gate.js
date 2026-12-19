@@ -24,7 +24,38 @@ export function tavernResourceHeaders(mediaType) {
 
 /** One gate for the production HTTP route; never derive host trust from the Host header. */
 export function createTavernRequestGate(options = {}) {
-  function check(req) {
+  function resourceAccess(req, method) {
+    // Shipped immutable dependencies remain usable by card frames, including opaque origins.
+    const publicAsset = req.method === 'GET' && /^(?:client-assets\/|vendor\/runtime-assets\/|vendor\/st-prompt-template\/|vendor\/magvarupdate\/bundle\.js$)/.test(method)
+    const frameAsset = method.startsWith('frame-assets/') && options.frameResources?.accepts(req) === true
+    const frameUnload=options.frameUnloads?.accepts(req)===true
+    return {publicAsset, frameAsset, frameUnload}
+  }
+
+  function auth(request) {
+    const { url, method } = request
+    if (url.pathname === '/version' && (method === 'GET' || method === 'HEAD')) return 'anonymous'
+    if (!url.pathname.startsWith(PREFIX)) return 'required'
+    let path
+    try { path = decodeURIComponent(url.pathname).slice(PREFIX.length) } catch { return 'deny' }
+    const headers = request.headers instanceof Headers ? Object.fromEntries(request.headers) : request.headers
+    const access = resourceAccess({method, headers, url: url.pathname + url.search, socket: request.socket}, path)
+    return access.publicAsset || access.frameAsset || access.frameUnload ? 'anonymous' : 'required'
+  }
+
+  // A scoped decision for opaque frame reads and token-bound unload votes only.
+  // Every other route, transport and origin stays under Connection's policy.
+  function authorize(request, policy) {
+    if (policy !== 'anonymous' || request.transport !== 'http') return
+    const headers = request.headers instanceof Headers ? Object.fromEntries(request.headers) : request.headers
+    if (headers.origin !== 'null' && !(headers.origin === undefined && headers['sec-fetch-site'] === 'cross-site')) return
+    if (auth(request) !== 'anonymous') return
+    try { checkedAuthority({ headers, socket: request.socket }) }
+    catch { return { kind: 'deny', status: 403 } }
+    return { kind: 'allow' }
+  }
+
+  function checkedAuthority(req) {
     const binding = options.address?.() || {}
     const port = Number(binding.port || req.socket?.localPort)
     const hosts = new Set(['localhost', '127.0.0.1', '::1'])
@@ -36,21 +67,23 @@ export function createTavernRequestGate(options = {}) {
     let authority
     try { authority = new URL(protocol + '//' + req.headers.host) } catch { reject(403, 'forbidden host') }
     if (typeof req.headers.host !== 'string' || authority.username || authority.password || authority.pathname !== '/' || authority.search || authority.hash || !hosts.has(ipName(authority.hostname)) || Number(authority.port || (protocol === 'https:' ? 443 : 80)) !== port) reject(403, 'forbidden host')
+    return authority
+  }
+
+  function check(req, peer) {
+    const authority = checkedAuthority(req)
     let pathname
     try { pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname) } catch { reject(400, 'bad URL') }
     const method = pathname.slice(PREFIX.length)
     const remoteAsset = method === 'static-assets' || method.startsWith('remote-assets/')
-    // Shipped immutable dependencies remain usable by card frames, including opaque origins.
-    const publicAsset = req.method === 'GET' && /^(?:client-assets\/|vendor\/runtime-assets\/|vendor\/st-prompt-template\/|vendor\/magvarupdate\/bundle\.js$)/.test(method)
-    const frameAsset = method.startsWith('frame-assets/') && options.frameResources?.accepts(req) === true
-    const frameUnload=options.frameUnloads?.accepts(req)===true
+    const {publicAsset, frameAsset, frameUnload} = resourceAccess(req, method)
     if(frameUnload){if(!/^text\/plain(?:\s*;|$)/i.test(String(req.headers['content-type']||'')))reject(415,'Unsupported unload content type');if(Number(req.headers['content-length'])>0)reject(413,'Unload request must be empty');return {pathname,frameUnload:true,limit:0,message:'Unload request must be empty'};}
     const origin = req.headers.origin
     if (!publicAsset && !frameAsset && origin !== undefined && origin !== '' && origin !== authority.origin) reject(403, 'forbidden origin')
     if (remoteAsset && (req.headers['sec-fetch-mode'] === 'navigate' || ['document', 'iframe', 'frame', 'object', 'embed'].includes(req.headers['sec-fetch-dest']))) reject(403, 'resource navigation forbidden')
     if (!publicAsset && !frameAsset) {
       if (typeof options.requestRejection !== 'function') reject(503, 'host authentication unavailable')
-      const status = options.requestRejection(req)
+      const status = options.requestRejection(req, peer)
       if (status !== undefined) reject(status === 401 || status === 403 ? status : 503, status === 401 ? 'unauthorized' : status === 403 ? 'forbidden' : 'host authentication unavailable')
     }
     const original = RULES.find(rule => rule.matches(method))
@@ -76,5 +109,5 @@ export function createTavernRequestGate(options = {}) {
     return Buffer.concat(chunks, size).toString('utf8')
   }
 
-  return Object.freeze({ check, readBody, assetHeaders:tavernResourceHeaders })
+  return Object.freeze({ auth, authorize, check, readBody, assetHeaders:tavernResourceHeaders })
 }

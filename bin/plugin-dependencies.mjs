@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { parseDocument } from 'yaml'
 
 const REQUIRED_HOST_EXPORTS = {
+  '@deepseek-ai/dsh-session-store': 'appendPluginRecord',
   '@deepseek-ai/dsh-skill-filesystem': 'FileSystemSkillProvider',
   '@deepseek-ai/dsh-agent': 'agentEvents',
   '@deepseek-ai/dsh-tools': 'defineTool',

@@ -1,3 +1,4 @@
+import { storyRevisionReferences } from './story-checkpoint-revisions.js'
 import {createStorageFormat} from './storage-format.js'
 import assert from 'node:assert/strict'
 import path from 'node:path'
@@ -37,11 +38,6 @@ export async function verifyPageSpClosure(chat,{dataRoot}){
  async function walk(value){if(value.spDatabase)await hydrate(value.spDatabase);for(const row of value.timeline?.checkpoints||[])if(row.before)await walk(row.before)}
  try{await walk(chat);return {layers,vectors}}finally{await sp.close()}
 }
-function revisionReferences(chat,result=new Set()){
- for(const row of chat.timeline?.checkpoints||[]){if(row.beforeRevision!==undefined){assert(Number.isSafeInteger(row.beforeRevision)&&row.beforeRevision>=0,'Invalid checkpoint revision');result.add(row.beforeRevision)}if(row.before)revisionReferences(row.before,result)}
- for(const row of Object.values(chat.timeline?.operations||{}))if(row.status==='running'&&row.beforeRevision!==undefined){assert(Number.isSafeInteger(row.beforeRevision)&&row.beforeRevision>=0,'Invalid pending operation revision');result.add(row.beforeRevision)}
- return result
-}
 function assertIdle(chat){
  assert(!chat.regenInProgress&&chat.settleStatus!=='running','Offline migration requires no running settlement')
  assert(!Object.values(chat.timeline?.operations||{}).some(row=>row.status==='running'),'Offline migration requires no active operation')
@@ -72,7 +68,7 @@ export async function preparePageMigration({dataRoot,offlineCopy=false,oldProces
   const references=new Set(protections.get(id)||[])
   for(const revision of revisions){
    const value=await legacy.readRevision(id,revision);assert(value&&value._storageRevision===revision,'Inexact historical revision')
-   revisionReferences(value,references)
+   storyRevisionReferences(value.timeline,references)
    const sp=await verifyPageSpClosure(value,{dataRoot});await verifyChat(value,{chatId:id,revision,phase:'source'})
    const result=await pages.prepare(id,value);roots[String(revision)]=result.snapshotId
    proofs.push({chatId:id,revision,snapshotId:result.snapshotId,logicalSha256:pageDigest(JSON.stringify(codec.logical(value))),sp})

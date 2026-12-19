@@ -1,3 +1,5 @@
+import { hasMvuSnapshot, inheritMvuSchema } from './mvu-snapshot.js'
+import { isMessageHidden } from './message-visibility.js'
 import { projectAgentContent } from './runtime-content-projection.js'
 import { freezeJson, isFrozenJson } from './readonly-json.js'
 import { immutableJsonSnapshot, mutableJsonDraft, finishJsonDraft } from './json-draft.js'
@@ -37,29 +39,66 @@ function normalizeMessageId(messages, value) {
   return messageId
 }
 
-/** Read the selected variable snapshot from the latest message that has one. */
-export function lastTavernHelperVariables(messages) {
-  const source = Array.isArray(messages) ? messages : []
-  for (let messageId = source.length - 1; messageId >= 0; messageId--) {
-    const message = source[messageId]
-    if (message && message.role === 'tavern-helper') continue
-    if (!message || !Array.isArray(message.variables) || message.variables.length === 0) continue
-    const swipeId = selectedSwipe(message)
-    const variables = message.variables[swipeId]
-    if (variables !== undefined) return clone(variables)
+export { hasMvuSnapshot }
+
+// A manually hidden floor still owns its settled state. Legacy hidden rows,
+// deleted regenerations and display placeholders do not own a snapshot.
+export function isExcludedVariableRow(message) {
+  return !message || message.stub === true || message.regenerationDiscarded === true ||
+    message.placeholder === true || message.hidden === true || message.is_hidden === true
+}
+
+export function tavernMessageVariableSnapshot(message) {
+  if (!Array.isArray(message?.variables)) return undefined
+  const swipe = selectedSwipe(message)
+  const variables = message.variables[swipe]
+  if (!variables || typeof variables !== 'object' || Array.isArray(variables)) return undefined
+  // A Helper-created player floor can hold MVU state. Other Helper floors
+  // often carry private UI data unrelated to the game's variable snapshot.
+  if (message.role === 'tavern-helper' && (message.tavernRole !== 'user' || !hasMvuSnapshot(variables))) return undefined
+  return { swipe, variables }
+}
+
+export function latestTavernMessageVariableSnapshot(messages, { before, statData = false, mvu = false } = {}) {
+  const end = Math.min(before ?? Infinity, messages?.length ?? 0)
+  for (let index = end - 1; index >= 0; index--) {
+    const message = messages[index]
+    if (isExcludedVariableRow(message)) continue
+    const snapshot = tavernMessageVariableSnapshot(message)
+    if (snapshot && (!mvu || hasMvuSnapshot(snapshot.variables)) && (!statData || (snapshot.variables.stat_data && typeof snapshot.variables.stat_data === 'object' && !Array.isArray(snapshot.variables.stat_data)))) {
+      return { ...snapshot, index, message }
+    }
   }
   return undefined
 }
 
-/** Match the official updater's prior-floor scan and the host's current-floor fallback. */
-export function mvuSettlementBaseline(messages, messageId) {
-  for (let id = messageId - 1; id >= 0; id--) {
-    const row = messages[id]
-    const value = row?.variables?.[selectedSwipe(row)]
-    if (value?.stat_data !== undefined && value.schema !== undefined) return clone(value)
+/** Detached variables for Helper/script callers. */
+export function lastTavernHelperVariables(messages, chatVariables, options) {
+  const snapshot = latestTavernMessageVariableSnapshot(messages, options)
+  if (snapshot) return clone(snapshot.variables)
+  // A zero-message opening stores its MVU baseline in the existing chat scope.
+  if (hasMvuSnapshot(chatVariables)) return clone(chatVariables)
+  return undefined
+}
+
+// The runtime and the validation pass must choose the same floor and swipe.
+export function selectMvuSettlementBaseline(messages, messageId, chatVariables) {
+  const prior = latestTavernMessageVariableSnapshot(messages, { before: messageId, statData: true })
+  if (prior) {
+    const reference = hasMvuSnapshot(prior.variables) ? undefined :
+      latestTavernMessageVariableSnapshot(messages, {before:prior.index, mvu:true})?.variables || chatVariables
+    return { index: prior.index, swipe: prior.swipe, variables:inheritMvuSchema(prior.variables,reference) }
   }
   const target = messages[messageId]
-  return clone(target?.variables?.[selectedSwipe(target)] || {})
+  const snapshot = isExcludedVariableRow(target) ? null : tavernMessageVariableSnapshot(target)
+  if (snapshot?.variables?.stat_data === undefined && hasMvuSnapshot(chatVariables)) {
+    return { index: -1, swipe: 0, variables: chatVariables }
+  }
+  return { index: messageId, swipe: selectedSwipe(target), variables:inheritMvuSchema(snapshot?.variables,chatVariables) || {} }
+}
+
+export function mvuSettlementBaseline(messages, messageId, chatVariables) {
+  return clone(selectMvuSettlementBaseline(messages, messageId, chatVariables).variables)
 }
 
 /** Read one projected floor without projecting unrelated message payloads. */
@@ -123,7 +162,7 @@ export function projectTavernHelperContext(chat,{readonly=false}={}) {
       ...(source.tavernLegacyId?{id:source.tavernLegacyId}:{}),
       ...(source.tavernSendDate?{send_date:copy(source.tavernSendDate)}:{}),
       name: str(source.name || (tavernRole === 'assistant' ? chat.cardName : tavernRole === 'user' ? chat.macroState?.userName : '')),
-      is_hidden: source.tavernHidden === true,
+      is_hidden: isMessageHidden(source),
       extra: copy(source.tavernExtra || {}),
       swipes_info: copy(source.tavernSwipesInfo || []),
       message_id: messageId,
@@ -135,7 +174,6 @@ export function projectTavernHelperContext(chat,{readonly=false}={}) {
       variables: copy(variables[swipeId] || {})
     }
     if (source.role === 'tavern-helper') {
-      projected.is_hidden = source.tavernHidden === true
       if (str(source.name) !== '') projected.name = str(source.name)
     }
     if(readonly&&isFrozenJson(source)){
@@ -160,6 +198,7 @@ export function projectTavernHelperContext(chat,{readonly=false}={}) {
     version: 1,
     serverEvents:chat?.tavernHelperServerEvents===true,
     chatId: str(chat && chat.id),
+    branchId: str(chat?.timeline?.branchId),
     nativeInput: chat?.fullPromptTemplatePendingInput && chat.timeline?.operations?.[chat.fullPromptTemplatePendingInput.operationId]?.status === 'running' && chat.fullPromptTemplatePendingInput.lifecycleRevision === (Number(chat.tavernHelperLifecycleRevision)||0) && chat.fullPromptTemplatePendingInput.branchId === chat.timeline?.branchId ? {operationId:chat.fullPromptTemplatePendingInput.operationId,floor:chat.fullPromptTemplatePendingInput.floor,branchId:chat.timeline?.branchId||''} : null,
     databaseInitialized: !!chat?.spDatabase,
     legacyChatFileName: str(chat?.legacyChatFileName),
@@ -301,7 +340,7 @@ export function replaceTavernHelperMessages(chat, patches) {
     )
     const swipeId = Object.prototype.hasOwnProperty.call(patch, 'swipe_id')
       ? Math.max(0, Math.min(count - 1, Number(patch.swipe_id) || 0))
-      : previousSwipeId
+      : Math.min(previousSwipeId, count - 1)
     const writesText = Object.prototype.hasOwnProperty.call(patch, 'message')
     if (writesText) {
       const text = str(patch.message)

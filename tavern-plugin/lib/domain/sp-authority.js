@@ -1,4 +1,4 @@
-import {originalSpTableFields,originalSp129MaterialFields,originalSp129CarrierFields,originalSp129RecoveryFields} from './sp-original-fields.js'
+import {originalSpTableFields,originalSp129MaterialFields,originalSp129CarrierFields,originalSp129RecoveryFields,originalSp219RecoveryFields,originalSpSwipeField} from './sp-original-fields.js'
 import {createHash,randomUUID} from 'node:crypto'
 import {publicSpTables,validateTableData} from './sp-database.js'
 import {finishJsonDraft} from './json-draft.js'
@@ -27,23 +27,24 @@ export function originalSpRollbackNeedsMaterialization(chat){
  return Object.values(slots).some(slot=>slot?.storageFrame?.version!==2||slot.storageFrame.checkpoint?.kind!=='full'||!slot.storageFrame.checkpoint.data||typeof slot.storageFrame.checkpoint.data!=='object'||Array.isArray(slot.storageFrame.checkpoint.data)||!Array.isArray(slot.storageFrame.logEntries))
 }
 export function captureOriginalSpPersistence(chat){
- return {messages:(chat.messages||[]).map(message=>({id:message.id,role:message.role,turn:message.turn,greeting:message.greeting,fields:select(message.tavernPluginData,[...originalSp129RecoveryFields,...scopeFields])})),metadata:select(chat.tavernPluginMetadata,metadataFields),extension:clone(chat.tavernPluginMetadata?.dsh_original_extensions?.['sp-database'])}
+ return {messages:(chat.messages||[]).map(message=>({id:message.id,role:message.role,turn:message.turn,greeting:message.greeting,fields:select(message.tavernPluginData,[...originalSpFloorFields,...scopeFields])})),metadata:select(chat.tavernPluginMetadata,metadataFields),extension:clone(chat.tavernPluginMetadata?.dsh_original_extensions?.['sp-database'])}
 }
 // Same canonical form as the original's rollback-deletion receipt (key order free).
 export const originalSpFieldsDigest=value=>JSON.stringify(value,(key,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.keys(item).sort().map(name=>[name,item[name]])):item)
-export const originalSpFloorFields=originalSp129RecoveryFields
-export function originalSpFloorCarries(message){return [...tableFields.slice(0,4),...originalSp129MaterialFields,...originalSp129CarrierFields].some(key=>Object.hasOwn(message?.tavernPluginData||{},key))}
+export const originalSpFloorFields=originalSp219RecoveryFields
+export function originalSpFloorCarries(message){return [...tableFields.slice(0,4),...originalSp129MaterialFields,...originalSp129CarrierFields,originalSpSwipeField].some(key=>Object.hasOwn(message?.tavernPluginData||{},key))}
 export function restoreOriginalSpPersistence(chat,saved,{deletion}={}){
  const receiptFields=deletion?.receipt?.fieldNames
- if(receiptFields!==undefined&&JSON.stringify(receiptFields)!==JSON.stringify(originalSp129RecoveryFields))throw Error('SP 原包删楼字段契约无效，未回退')
- const deletionFields=receiptFields===undefined?tableFields:originalSp129RecoveryFields
+ const deletionFields=receiptFields===undefined?tableFields:[originalSp129RecoveryFields,originalSp219RecoveryFields].find(keys=>JSON.stringify(keys)===JSON.stringify(receiptFields))
+ if(!deletionFields)throw Error('SP 原包删楼字段契约无效，未回退')
  const matched=new Set()
  for(const [index,message]of (chat.messages||[]).entries()){
   const previous=saved.messages.find(row=>row.id&&message.id===row.id)||saved.messages[index]
   if(!previous||previous.role!==message.role||previous.turn!==message.turn||Boolean(previous.greeting)!==Boolean(message.greeting))continue
+  if(previous.id&&message.id&&previous.id!==message.id&&Object.hasOwn(previous.fields,originalSpSwipeField))throw Error('SP Swipe 存档与回退楼层身份不一致，未回退')
   matched.add(previous)
   const fields={...(message.tavernPluginData||{})}
-  for(const key of [...originalSp129RecoveryFields,...scopeFields])delete fields[key]
+  for(const key of [...originalSpFloorFields,...scopeFields])delete fields[key]
   Object.assign(fields,clone(previous.fields));if(Object.keys(fields).length)message.tavernPluginData=fields;else delete message.tavernPluginData
  }
  if(deletion){

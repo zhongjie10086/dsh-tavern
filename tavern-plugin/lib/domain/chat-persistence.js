@@ -224,17 +224,21 @@ export function createChatPersistence(options = {}) {
     for(const [key]of baselines)if(key.startsWith(id+':'))revisions.push(Number(key.slice(id.length+1)))
     return revisions
   })
-  let lastSaved
-  function remember(chat, rawSource = lastSaved) {
-    lastSaved = undefined
-    if (!chat || typeof chat !== 'object') return chat
+  // Storage runs the mutation against the current revision under its lock.
+  // Compare its actual result with that revision, never with a stale caller
+  // draft or the mutation's return value (which can be an unchanged Chat).
+  function committed(rawSource, before) {
+    if (rawSource === undefined) return { changed: false, chat: undefined }
+    let chat = normalizedViews.get(rawSource) ?? normalize(clone(rawSource))
     const revision = Math.max(0, Number(chat[STORAGE_REVISION]) || 0)
     if(chat[STORAGE_REVISION]!==revision)chat={...chat,[STORAGE_REVISION]:revision}
     const snapshot=immutableJsonSnapshot(chat)
     cacheBaseline(snapshot.id + ':' + revision, snapshot)
     if (rawSource && Object.isFrozen(rawSource)) normalizedViews.set(rawSource, snapshot)
-    return track(mutableJsonDraft(snapshot))
+    return { changed: revision !== before, chat: snapshot }
   }
+
+  function editable(snapshot) { return track(mutableJsonDraft(snapshot)) }
 
   async function read(chatId) {
     const value = await readReadonly(chatId)
@@ -251,7 +255,7 @@ export function createChatPersistence(options = {}) {
     return result
   }
 
-  async function write(input, metadata = {}) {
+  async function writeCommit(input, metadata = {}) {
     metadata.signal?.throwIfAborted()
     if (!input || typeof input !== 'object' || String(input.id || '') === '') throw new Error('不能保存没有 id 的 Tavern Chat')
     const desired = clone(input)
@@ -259,9 +263,10 @@ export function createChatPersistence(options = {}) {
     const touchUpdatedAt = metadata.touchUpdatedAt !== false
     const basedOn = Math.max(0, Number(desired[STORAGE_REVISION]) || 0)
     let baseline = baselines.get(chatId + ':' + basedOn)?.value
-    let merged
+    let merged, before
     const saved = await records.update(chatId, async function (stored) {
       merged = undefined
+      before = Math.max(0, Number(stored?.[STORAGE_REVISION]) || 0)
       metadata.signal?.throwIfAborted()
       if (stored === undefined) {
         if (basedOn !== 0) throw conflict(chatId, '<deleted>')
@@ -292,21 +297,22 @@ export function createChatPersistence(options = {}) {
         : Math.max(Number(latest.updatedAt) || 0, Number(desired.updatedAt) || 0)
       return next
     }, {...metadata,readonlyResult:true})
-    lastSaved = saved
-    const normalized = remember(normalize(clone(saved)))
+    const result = committed(saved, before)
     if (merged !== undefined) refreshDraft(input, desired, merged)
-    input[STORAGE_REVISION] = normalized[STORAGE_REVISION]
-    input.updatedAt = normalized.updatedAt
-    return normalized
+    input[STORAGE_REVISION] = result.chat[STORAGE_REVISION]
+    input.updatedAt = result.chat.updatedAt
+    return result
   }
 
-  async function update(chatId, mutation, metadata = {}) {
+  async function updateCommit(chatId, mutation, metadata = {}) {
     metadata.signal?.throwIfAborted()
     if (typeof mutation !== 'function') throw new Error('Chat Persistence 缺少 mutation')
     const touchUpdatedAt = metadata.touchUpdatedAt !== false
+    let before
     const saved = await records.update(chatId, async function (stored) {
       metadata.signal?.throwIfAborted()
       if (stored === undefined) return undefined
+      before = Math.max(0, Number(stored[STORAGE_REVISION]) || 0)
       const latest = normalize(clone(stored))
       const currentRevision = Math.max(0, Number(latest[STORAGE_REVISION]) || 0)
       const result = await mutation(latest)
@@ -318,9 +324,11 @@ export function createChatPersistence(options = {}) {
       next.updatedAt = touchUpdatedAt ? Math.max(Number(next.updatedAt) || 0, now()) : Math.max(0, Number(next.updatedAt) || 0)
       return next
     }, {...metadata,readonlyResult:true})
-    lastSaved = saved
-    return saved === undefined ? undefined : remember(normalize(clone(saved)))
+    return committed(saved, before)
   }
+
+  async function write(input, metadata) { return editable((await writeCommit(input, metadata)).chat) }
+  async function update(id, mutation, metadata) { return editable((await updateCommit(id, mutation, metadata)).chat) }
 
   async function readRevision(chatId, revision) {
     if (typeof records.readRevision !== 'function') throw new Error('当前 Chat Store 不支持按 revision 读取')
@@ -337,5 +345,5 @@ export function createChatPersistence(options = {}) {
     await records.remove(chatId)
   }
 
-  return Object.freeze({ read, readReadonly, readRevision, write, update, version, remove, retainedRevisions: id => [...baselines.keys()].filter(key=>key.startsWith(id+':')).map(key=>Number(key.slice(id.length+1))), cacheStats: () => ({ entries: baselines.size, bytes: baselineBytes, byteLimit: baselineByteLimit, entryLimit: baselineEntryLimit }) })
+  return Object.freeze({ read, readReadonly, readRevision, write, update, writeCommit, updateCommit, editable, version, remove, retainedRevisions: id => [...baselines.keys()].filter(key=>key.startsWith(id+':')).map(key=>Number(key.slice(id.length+1))), cacheStats: () => ({ entries: baselines.size, bytes: baselineBytes, byteLimit: baselineByteLimit, entryLimit: baselineEntryLimit }) })
 }

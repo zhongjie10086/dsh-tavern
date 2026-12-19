@@ -1,16 +1,12 @@
 import { isDeepStrictEqual } from 'node:util'
-import { readTavernHelperVariables } from './tavern-helper-context.js'
+import { latestTavernMessageVariableSnapshot } from './tavern-helper-context.js'
 
 export function currentMvuEditSnapshot(chat) {
   if(!chat||typeof chat!=='object')throw Error('当前会话没有绑定游戏')
-  for (let index = (chat.messages || []).length - 1; index >= 0; index--) {
-    if (chat.messages[index]?.role === 'tavern-helper') continue
-    const option = {type:'message',message_id:index}
-    const variables = readTavernHelperVariables(chat,option)
-    if (variables.stat_data && typeof variables.stat_data === 'object' && !Array.isArray(variables.stat_data)) {
-      const message=chat.messages[index], count=Math.max(message.variables?.length||0,message.swipes?.length||0,1)
-      return {option:{...option,swipe_id:Math.max(0,Math.min(count-1,Number(message.swipeId)||0))},variables,lifecycleRevision:Number(chat.tavernHelperLifecycleRevision)||0}
-    }
+  const snapshot = latestTavernMessageVariableSnapshot(chat.messages, {statData:true})
+  if (snapshot) {
+    const option = {type:'message',message_id:snapshot.index,swipe_id:snapshot.swipe}
+    return {option,variables:structuredClone(snapshot.variables),lifecycleRevision:Number(chat.tavernHelperLifecycleRevision)||0}
   }
   throw Error('当前对话尚无可编辑的 MVU stat_data')
 }

@@ -5,8 +5,15 @@ export const SP_TEMPLATE_STORAGE_KEY='shujuku_v120_templatePresets_v1'
 const settingsFile='tavern-extension-settings.json',manifestFile='sp-template-migration.json'
 const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value
 const digest=value=>createHash('sha256').update(JSON.stringify(stable(value))).digest('hex')
+function settingsNamespace(settings) {
+ const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)
+ if((settings!=null&&!object(settings))||(settings?.__userscripts!=null&&!object(settings.__userscripts)))throw Error('SP 设置存储结构异常，已停止首写')
+ const namespace=settings?.__userscripts?.[SP_TEMPLATE_NAMESPACE]
+ if(namespace!=null&&!object(namespace))throw Error('SP 设置命名空间损坏，已停止首写')
+ return namespace
+}
 function catalog(settings) {
- const raw=settings?.__userscripts?.[SP_TEMPLATE_NAMESPACE]?.[SP_TEMPLATE_STORAGE_KEY]
+ const raw=settingsNamespace(settings)?.[SP_TEMPLATE_STORAGE_KEY]
  const value=raw?JSON.parse(raw):{version:1,presets:{}}
  if(value?.version!==1||!value.presets||typeof value.presets!=='object'||Array.isArray(value.presets))throw Error('原版 SP 模板目录格式不受支持，原件已保留')
  for(const row of Object.values(value.presets))if(typeof row?.templateStr!=='string'||!JSON.parse(row.templateStr))throw Error('原版 SP 模板内容损坏，原件已保留')
@@ -20,11 +27,16 @@ function catalog(settings) {
 export function createOriginalSpCatalog({store,legacy,status,fault=async()=>{}}) {
  let migrationError=''
  const owns=()=>status()?.installed?.source==='sillytavern'
+ async function readSettingsNamespace(){
+  if(status()?.installed?.version!=='2.1.9')throw Error('此 SP 版本不使用首写核对')
+  const namespace=settingsNamespace(await store.readJson(settingsFile))
+  return {__userscripts:namespace==null?{}:{[SP_TEMPLATE_NAMESPACE]:structuredClone(namespace)}}
+ }
  async function list(){if(migrationError)throw Error(migrationError);const current=catalog(await store.readJson(settingsFile));return Object.entries(current.presets).map(([name,row])=>({id:name,name,data:JSON.parse(row.templateStr),updatedAt:row.updatedAt,owner:'original',selected:false}))}
  async function migrate() {
   if(!owns())return null
   const version=status().installed.version
-  if(!['9.2.4','9.2.5','1.2.9','1.4.2'].includes(version))throw Error('原版 SP '+version+' 模板存储尚未验证，已保留旧库并停止迁移')
+  if(!['9.2.4','9.2.5','1.2.9','1.4.2','2.1.9'].includes(version))throw Error('原版 SP '+version+' 模板存储尚未验证，已保留旧库并停止迁移')
   let manifest=await store.readJson(manifestFile)
   if(manifest?.status==='completed')return manifest
   if(!manifest){
@@ -65,5 +77,5 @@ export function createOriginalSpCatalog({store,legacy,status,fault=async()=>{}})
  async function acknowledgeDefault(name){await store.updateJson(manifestFile,current=>{if(current?.status!=='completed'||current.defaultName!==name)throw Error('模板迁移默认选择已变化');return {...current,defaultStatus:'applied'}})}
  function assertAvailable(sessionId){const installed=status()?.installed;if(!installed?.enabled)throw Error('原版 SP 已停用，不能切换到旧模板库');if(installed.scopeSessionId&&installed.scopeSessionId!==sessionId)throw Error('原版 SP 不适用于此会话，请调整扩展启用范围');if(migrationError)throw Error(migrationError)}
  function assertBackend(sessionId,chat){if(owns())assertAvailable(sessionId);else if(chat?.tavernPluginMetadata?.dsh_original_extensions?.['sp-database']?.synchronization?.owner==='original')throw Error('此会话表格归原版 SP 管理，请恢复该扩展后操作，不能自动切换数据库后端')}
- return {owns,list,migrate,initialize,migrationStatus,acknowledgeDefault,assertAvailable,assertBackend}
+ return {owns,list,migrate,initialize,migrationStatus,acknowledgeDefault,assertAvailable,assertBackend,readSettingsNamespace}
 }

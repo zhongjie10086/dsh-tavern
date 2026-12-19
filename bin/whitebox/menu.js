@@ -8,13 +8,42 @@ export async function installSettingsMenu(panel, field, editTemplate) {
   if (!response.ok) throw Error('无法读取小白X原版设置页')
   const source = document.createElement('template')
   source.innerHTML = await response.text()
-  const grid = source.content.querySelector('.littlewhitebox.settings-grid')
-  const tabs = Array.from(grid.querySelectorAll('.menu-tab'))
-  const sections = new Map(tabs.map(tab=>[tab.dataset.target,grid.querySelector('.settings-section.'+tab.dataset.target)]))
+  // 3.4 wraps its inputs in labels inside details. Both packages supply
+  // the same controls. Only mount supported ones in our offline navigation.
+  const grid = document.createElement('div')
+  grid.className = 'littlewhitebox settings-grid'
+  const nav = document.createElement('div')
+  nav.className = 'settings-menu-vertical'
+  nav.setAttribute('role','tablist')
+  grid.append(nav)
+  const sections = new Map()
+  const tabs = Object.entries({'js-memory':'渲染交互',task:'循环任务',template:'数据互动',wallhaven:'辅助工具'}).map(([target,title])=>{
+    const tab = document.createElement('button'), section = document.createElement('section')
+    tab.type='button'
+    tab.textContent=title
+    tab.dataset.target=target
+    tab.className='menu-tab'
+    section.className='settings-section '+target
+    nav.append(tab)
+    grid.append(section)
+    sections.set(target,section)
+    return tab
+  })
+  function control(id){
+    const element=source.content.getElementById(id)
+    if(!element)throw Error('原装小白X设置缺少控件 '+id)
+    return element
+  }
+  function labelFor(id){
+    const label=source.content.querySelector('label[for="'+id+'"]')||control(id).closest('label')
+    if(!label)throw Error('原装小白X设置缺少标签 '+id)
+    label.htmlFor=id
+    return label
+  }
   const ctx = getContext()
   const settings = ctx.extensionSettings.LittleWhiteBox ||= {}
-  const master = grid.querySelector('#xiaobaix_enabled')
-  const editorButton = grid.querySelector('#open_template_editor')
+  const master = control('xiaobaix_enabled')
+  const editorButton = control('open_template_editor')
   const switches = [
     ['variablesCore','xiaobaix_variables_core_enabled','template','变量 2.0（手动写入）'],
     ['storySummary','xiaobaix_story_summary_enabled','template','读取已有剧情总结'],
@@ -22,16 +51,15 @@ export async function installSettingsMenu(panel, field, editTemplate) {
     ['templateEditor','xiaobaix_template_enabled','js-memory','角色模板编辑']
   ]
   const controls = switches.map(([key,id,section,caption])=>{
-    const box = grid.querySelector('#'+id)
-    const label = grid.querySelector('label[for="'+id+'"]')
+    const box = control(id)
+    const label = labelFor(id)
     label.textContent = caption
     label.removeAttribute('data-tooltip')
     return {key,box,label,section,body:panel.querySelector('[data-feature="'+key+'"]')}
   })
-  const masterLabel = grid.querySelector('label[for="xiaobaix_enabled"]')
+  const masterLabel = labelFor('xiaobaix_enabled')
   const guides = field('guides')
   const audio = field('audio')
-  for (const section of sections.values()) section.replaceChildren()
   sections.get('js-memory').append(master,masterLabel)
   for (const control of controls) {
     const row = document.createElement('p')
@@ -44,7 +72,7 @@ export async function installSettingsMenu(panel, field, editTemplate) {
   sections.get('wallhaven').append(audio,guides)
   const notes = {
     'js-memory':'原版 iframe 楼层渲染和流式替换需要聊天渲染宿主。',
-    task:'自动调度、全局和预设任务、TaskJS 需要原版任务运行时。',
+    task:'角色卡自带的自动任务和 TaskJS 由脚本管理中的“小白X 角色任务”控制。此处的修改仅供当前聊天手动运行。',
     template:'剧情总结与召回需要生成拦截、索引和模型服务。',
     wallhaven:'生成记录、回复进度、绘图及语音服务尚未接入。'
   }

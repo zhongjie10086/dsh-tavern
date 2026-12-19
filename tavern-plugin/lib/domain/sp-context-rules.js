@@ -1,3 +1,4 @@
+import { isMessageHidden } from './message-visibility.js'
 // Boundary semantics follow SP's helpers-context-tags; no script or regex execution.
 const text = value => String(value ?? '')
 export function normalizeContextRules(value, legacyTags = '') {
@@ -51,7 +52,7 @@ export function filterContext(value, { extractRules = [], excludeRules = [] } = 
   return excluded.length ? result.replace(/\n{3,}/g, '\n\n').trim() : result
 }
 export function contextForFill(messages, settings) {
-  return (messages || []).filter(message => ['user', 'assistant'].includes(message.role)).slice(-settings.contextTurns * 2)
+  return (messages || []).filter(message => !isMessageHidden(message) && ['user', 'assistant'].includes(message.role)).slice(-settings.contextTurns * 2)
     .map(message => ({ role: message.role, text: message.role === 'assistant'
       ? filterContext(message.projectionText || message.sourceText || message.text, { extractRules: settings.tableContextExtractRules, excludeRules: settings.tableContextExcludeRules })
       : text(message.sourceText || message.text) }))

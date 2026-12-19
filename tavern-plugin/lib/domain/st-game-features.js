@@ -1,3 +1,4 @@
+import { isMessageHidden } from './message-visibility.js'
 import {createHash} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import { nativeRegexScriptsOf, regexScriptsOf } from './preset-reading.js'
@@ -81,7 +82,7 @@ export function effectiveGamePreset(chat) {
 }
 
 export function resolveGamePreset(chat, userText, options={}) {
-  const last = [...(chat.messages || [])].reverse().find(message => message.role === 'assistant')
+  const last = [...(chat.messages || [])].reverse().find(message => message.role === 'assistant' && !isMessageHidden(message))
   return resolveRuntimePresetMacros(effectiveGamePreset(chat), { ...options,charName: chat.cardName, macroState: chat.macroState,
     lastUserMessage: str(userText), lastCharMessage: str(last?.sourceText ?? last?.text) })
 }

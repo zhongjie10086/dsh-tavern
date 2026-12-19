@@ -1,3 +1,4 @@
+import { isMessageHidden } from './message-visibility.js'
 import { readToolPage, TOOL_READ_PAGE_SCHEMA } from './tool-read-page.js'
 
 function str(value) {
@@ -94,7 +95,7 @@ function committedRounds(chat) {
     if (message === null || typeof message !== 'object') continue
     if (message.role === 'user') {
       const text = str(message.text).trim()
-      if (text !== '') pendingUsers.push({ role: 'user', text })
+      if (!isMessageHidden(message) && text !== '') pendingUsers.push({ role: 'user', text })
       inferredTurn++
       continue
     }
@@ -102,10 +103,8 @@ function committedRounds(chat) {
     const text = str(message.text).trim()
     if (text === '') continue
     const turn = Math.max(1, Number(message.turn) || (message.greeting === true ? 1 : inferredTurn))
-    rounds.push({
-      turn,
-      messages: pendingUsers.concat([{ role: 'assistant', text }])
-    })
+    if (!isMessageHidden(message)) pendingUsers.push({ role: 'assistant', text })
+    if (pendingUsers.length) rounds.push({ turn, messages: pendingUsers })
     pendingUsers = []
   }
   return rounds

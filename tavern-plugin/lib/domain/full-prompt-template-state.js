@@ -3,29 +3,47 @@ import {randomUUID} from 'node:crypto'
 import { projectTavernHelperContext } from './tavern-helper-context.js'
 import { assertPluginJson } from './tavern-chat-plugin-data.js'
 import { immutableJsonSnapshot, mutableJsonDraft, finishJsonDraft } from './json-draft.js'
+import { freezeJson, isFrozenJson } from './readonly-json.js'
 
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
 const fixedMessageFields = ['mes', 'is_user', 'is_system', 'name', 'swipe_id', 'swipes']
 const protectedPluginFields = new Set(['message_id','message','role','send_date','swipes_data','pluginData','original_avatar','force_avatar'])
 const pluginFields = row => Object.fromEntries(Object.entries(row || {}).filter(([key])=>![...fixedMessageFields,'variables','__dsh_message_key'].includes(key) && !protectedPluginFields.has(key)))
 
-/** Detached upstream-shaped state, not a second authoritative chat history. */
-export function projectFullPromptTemplateState(chat) {
+// The Helper projection already accounts for floor, character and player name.
+// A shared Helper row can still belong to a different chat or native identity.
+const templateRows = new WeakMap()
+function projectRow(chat, message, index, readonly) {
+  const source = chat.messages[index]
+  const key = source.tavernTemplateKey || [chat.id,index,source.tavernNativeMessageId||source.turn||0].join(':')
+  const cached = readonly && templateRows.get(message)
+  if (cached && cached.__dsh_message_key === key) return cached
+  // Archived swipes can share a storage object. Give each writable swipe its own copy.
+  const copy = readonly ? value=>value : structuredClone
+  const row = {
+    __dsh_message_key:key,
+    mes:message.message, is_user:message.role === 'user', is_system:message.role === 'system',
+    name:message.name || '', swipe_id:message.swipe_id, swipes:copy(message.swipes),
+    variables:message.swipes_data.map(value => value && typeof value === 'object' && !Array.isArray(value) ? copy(value) : {}),
+    ...copy(pluginFields(message.pluginData))
+  }
+  if (!readonly) return row
+  if (isFrozenJson(message)) templateRows.set(message,row)
+  return freezeJson(row)
+}
+
+/** Only internal readers may share frozen rows. Plugin callers always get a writable copy. */
+export function projectFullPromptTemplateState(chat, {readonly=false}={}) {
   chat=finishJsonDraft(chat)
-  const helper = projectTavernHelperContext(chat)
-  const metadata=structuredClone(helper.chatMetadata);delete metadata.world_info
+  const helper = projectTavernHelperContext(chat,{readonly:true})
+  const metadata={...helper.chatMetadata};delete metadata.world_info
   if(chat.tavernChatWorldbook)metadata.world_info=chat.tavernChatWorldbook.name
   return {
     chatId: chat.id, sessionId: chat.sessionId, messageIdentityVersion:1,
     stateRevision: helper.stateRevision, lifecycleRevision: helper.lifecycleRevision,
-    chat: helper.messages.map((message,index) => ({
-      __dsh_message_key:chat.messages[index].tavernTemplateKey||[chat.id,index,chat.messages[index].tavernNativeMessageId||chat.messages[index].turn||0].join(':'),
-      mes: message.message, is_user: message.role === 'user', is_system: message.role === 'system',
-      name: message.name || '', swipe_id: message.swipe_id, swipes: structuredClone(message.swipes),
-      variables: message.swipes_data.map(value => value && typeof value === 'object' && !Array.isArray(value) ? structuredClone(value) : {}),
-      ...structuredClone(pluginFields(message.pluginData))
-    })),
-    chat_metadata: { ...metadata, variables: structuredClone(helper.chatVariables) }
+    chat:helper.messages.map((message,index) => projectRow(chat,message,index,readonly)),
+    chat_metadata: readonly ? {...metadata,variables:helper.chatVariables} :
+      {...structuredClone(metadata),variables:structuredClone(helper.chatVariables)}
   }
 }
 
@@ -66,21 +84,23 @@ export function validateFullPromptTemplateSave(request) {
 }
 
 /** Merge only changed template state against an authoritative persisted baseline. */
-export function applyFullPromptTemplateState(current, baseline, request, { allowMessageBodyChanges = new Set() } = {}) {
+export function applyFullPromptTemplateState(current, baseline, request, { allowMessageBodyChanges = new Set(), baseState } = {}) {
   validateFullPromptTemplateSave(request)
   if (!baseline || baseline.id !== request.chatId || baseline._storageRevision !== request.stateRevision
     || current.id !== request.chatId || current.sessionId !== baseline.sessionId
     || request.sessionId !== current.sessionId
     || (current.tavernHelperLifecycleRevision || 0) !== request.lifecycleRevision
     || (baseline.tavernHelperLifecycleRevision || 0) !== request.lifecycleRevision) conflict('模板读取版本已过期或聊天已切换')
-  const base = projectFullPromptTemplateState(baseline), latest = projectFullPromptTemplateState(current)
+  const base = baseState || projectFullPromptTemplateState(baseline,{readonly:true})
+  const latest = projectFullPromptTemplateState(current,{readonly:true})
   // A later append is outside this draft. Keep those rows, while validating the
   // entire original prefix before publishing any of its changes.
   if (request.chat.length !== base.chat.length || latest.chat.length < base.chat.length) conflict('聊天楼层已变化，模板存档未保存')
   const next = mutableJsonDraft(immutableJsonSnapshot(current))
   for (let index=0; index<base.chat.length; index++) {
     const before=base.chat[index], now=latest.chat[index], desired=request.chat[index]
-    if (before.__dsh_message_key !== now.__dsh_message_key || !isDeepStrictEqual(identity(before),identity(now))) conflict('聊天正文或 swipe 已变化，模板存档未保存')
+    if (before !== now && (before.__dsh_message_key !== now.__dsh_message_key || !isDeepStrictEqual(identity(before),identity(now)))) conflict('聊天正文或 swipe 已变化，模板存档未保存')
+    if (isDeepStrictEqual(before,desired)) continue
     if (!isDeepStrictEqual(identity(before),identity(desired))) {
       const permitted = allowMessageBodyChanges.has(index) && typeof desired.mes === 'string'
         && isDeepStrictEqual({ ...identity(before), mes: desired.mes }, identity(desired))
@@ -94,12 +114,15 @@ export function applyFullPromptTemplateState(current, baseline, request, { allow
     }
     const count=Math.max(before.variables.length,now.variables.length,1)
     if (desired.variables.length > Math.max(count,before.swipes.length)) conflict('模板变量指向不存在的 swipe')
-    const variables=structuredClone(now.variables)
+    let variables
     for(let swipe=0;swipe<Math.max(before.variables.length,desired.variables.length);swipe++) {
       const b=before.variables[swipe] || {}, d=desired.variables[swipe] || {}, n=now.variables[swipe] || {}
-      if (!isDeepStrictEqual(b,d)) variables[swipe]=merge(b,n,d,'消息变量')
+      if (!isDeepStrictEqual(b,d)) {
+        variables ??= structuredClone(now.variables)
+        variables[swipe]=merge(b,n,d,'消息变量')
+      }
     }
-    if (!isDeepStrictEqual(variables,now.variables)) next.messages[index].variables=variables
+    if (variables && !isDeepStrictEqual(variables,now.variables)) next.messages[index].variables=variables
     const fields = pluginFields
     const merged=merge(fields(before),fields(now),fields(desired),'模板消息标记')
     if (!isDeepStrictEqual(merged,fields(now))) {
@@ -122,10 +145,10 @@ export function applyFullPromptTemplateState(current, baseline, request, { allow
 export function fullPromptTemplateHistoryChanged(base,request){
  return !base||base.chat.length!==request.chat.length||request.chat.some((row,i)=>row.__dsh_message_key!==base.chat[i].__dsh_message_key||!isDeepStrictEqual(identity(row),identity(base.chat[i])))
 }
-export function applyFullPromptTemplateHistoryState(current,baseline,request){
+export function applyFullPromptTemplateHistoryState(current,baseline,request,baseState){
  validateFullPromptTemplateSave(request)
  if(!baseline||current._storageRevision!==baseline._storageRevision)conflict('聊天历史已变化，请重新读取后保存')
- const base=projectFullPromptTemplateState(baseline),neutral={...request,chat:base.chat},next=applyFullPromptTemplateState(current,baseline,neutral)
+ const base=baseState||projectFullPromptTemplateState(baseline,{readonly:true}),neutral={...request,chat:base.chat},next=applyFullPromptTemplateState(current,baseline,neutral,{baseState:base})
  const keyed=new Map(base.chat.map((row,i)=>[row.__dsh_message_key,i])),seen=new Set(),rows=[]
  for(const [position,desired]of request.chat.entries()){
   const key=desired.__dsh_message_key,index=key===undefined?undefined:keyed.get(key)

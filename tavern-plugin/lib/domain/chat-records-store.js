@@ -1,3 +1,4 @@
+import { storyRevisionReferences } from './story-checkpoint-revisions.js'
 import {createMaintenanceGate} from './maintenance-gate.js'
 import {retainPageRevisions,expiredPageRevision} from './page-retention.js'
 import path from 'node:path'
@@ -17,8 +18,10 @@ const ordinarySources=new Set(['sp-database.settings','sp-database.locks','sp-da
 const fail=(message,code='DSH_TAVERN_PAGE_CORRUPT')=>Object.assign(Error(message),{code})
 const missing=()=>fail('Exact Chat revision not found','DSH_TAVERN_REVISION_NOT_FOUND')
 const own=(value,key)=>Object.hasOwn(value,key)
-const clone=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value))
 const allowedKind=value=>!['chat-fields','chat-window','chat-slice'].includes(value?.kind)
+// Only these scalar fields are independent of resources in the built-in
+// codec. Custom projections and external references must still be decoded.
+const inlineHeaderPaths=new Set(['/sessionId','/mode','/contextCompaction/operation/status'])
 function pointerParts(pointer){if(typeof pointer!=='string'||!pointer.startsWith('/')||/~(?![01])/.test(pointer))throw Error('Explicit valid JSON field pointer required');const parts=pointer.slice(1).split('/').map(part=>part.replace(/~1/g,'/').replace(/~0/g,'~'));if(parts[0]==='messages')throw Error('History requires window/slice');return parts}
 function lookup(value,parts){for(const key of parts){if(value===null||typeof value!=='object'||!own(value,key))return undefined;value=value[key]}return value}
 
@@ -34,6 +37,7 @@ export async function readChatRouteManifest(dataRoot,marker){
  * explicitly published format4 marker selects page authority. SP wraps this,
  * and chatPersistence still owns merging/logical revisions and draft refresh. */
 export function createChatRecordsStore(options={}){
+ const builtinCodec=options.resourceCodec===undefined
  const dataRoot=path.resolve(options.dataRoot||''),legacy=createChatJournalStore(options),pages=createPageChatRecords(options),format=createStorageFormat(dataRoot,{maximumVersion:5}),protectors=sharedProtectors(dataRoot),cache=new Map(),inflight=new Map(),legacySnapshotIds=new WeakMap()
  if(!leases.has(rootKey(dataRoot)))leases.set(rootKey(dataRoot),createMaintenanceGate())
  const lease=leases.get(rootKey(dataRoot))
@@ -58,7 +62,12 @@ export function createChatRecordsStore(options={}){
   if(cache.has(key)){const value=checked(cache.get(key),id,revision);remember(key,value);return value}
   let pending=inflight.get(key)
   if(!pending){
-   pending=pages.readSnapshot(id,snapshotId)
+   // A different writer may have advanced the route. Only offer a verified
+   // base from the same Chat and migration, never an unpublished prepare.
+   let base
+   const migration=selection.marker.migrationId+':',canonical=canonicalChatId(id)
+   for(const [cached,value] of cache)if(cached.startsWith(migration)&&canonicalChatId(value.id)===canonical)base=value
+   pending=pages.readSnapshot(id,snapshotId,base)
    // Coalesce only a bounded number of exact immutable reads in this store.
    if(inflight.size<8){inflight.set(key,pending);pending.finally(()=>{if(inflight.get(key)===pending)inflight.delete(key)}).catch(()=>{})}
   }
@@ -89,8 +98,8 @@ export function createChatRecordsStore(options={}){
    if(produced===undefined)return metadata.readonlyResult?stored:mutableJsonDraft(stored)
    if(!allowedKind(produced))throw Error('Partial Chat projection cannot be written')
    if(stored?.tavernCardMvuContract===1&&produced.tavernCardMvuContract===undefined)produced={...produced,tavernCardMvuContract:1}
-   const changes=pages.captureChanges(stored,produced)
-   produced=clone(produced)
+   const {changes,value}=pages.captureUpdate(stored,produced)
+   produced=value
    requiredChatStorageContract(produced)
    if(stored&&isDeepStrictEqual(stored,produced))return metadata.readonlyResult?stored:mutableJsonDraft(stored)
    if(stored&&produced._storageRevision!==stored._storageRevision+1)throw Error('Page Chat logical revision must be consecutive')
@@ -115,8 +124,7 @@ export function createChatRecordsStore(options={}){
  async function retentionInputs(id){
   const current=await mode();if(current.format===3)return legacy.retentionInputs(id)
   const selectedRoute=await selected(id,current),plot=new Set()
-  function capture(value){for(const row of value?.checkpoints||[]){if(Number.isSafeInteger(row.beforeRevision))plot.add(row.beforeRevision);if(row.before?.timeline)capture(row.before.timeline)}for(const row of Object.values(value?.operations||{}))for(const revision of [row.beforeRevision,row.afterRevision])if(Number.isSafeInteger(revision))plot.add(revision)}
-  if(selectedRoute&&!selectedRoute.deleted){const pinned=await pages.pin(id,selectedRoute.snapshotId);capture(await pages.readField(pinned,'/timeline'))}
+  if(selectedRoute&&!selectedRoute.deleted){const pinned=await pages.pin(id,selectedRoute.snapshotId);storyRevisionReferences(await pages.readField(pinned,'/timeline'),plot)}
   const chat=options.protectedRevisions&&options.protectedRevisionsUsesChat!==false?await readReadonly(id):undefined
   return {id,protectedRevisions:[...plot,...[...protectors].flatMap(fn=>fn(id)),...await options.protectedRevisions?.(id,chat)||[]]}
  }
@@ -142,7 +150,11 @@ export function createChatRecordsStore(options={}){
   const revision=options.pinnedRevision??route.storageRevision,snapshotId=route.revisionRoots[String(revision)]
   if(!snapshotId){if(route.expiredRevisions?.includes(Number(revision)))throw expiredPageRevision();throw missing()};if(options.snapshotId!==undefined&&options.snapshotId!==snapshotId)throw fail('Pinned page snapshot mismatch')
   const pinned=await pages.pin(id,snapshotId);if(pinned.storageRevision!==revision)throw fail('Pinned logical revision mismatch')
-  return {chatId:canonical,storageRevision:revision,snapshotId,messageCount:pinned.head.messageCount,field:path=>pages.readField(pinned,path),messages:indices=>pages.readMessages(pinned,indices)}
+  // Check the current route, revision eligibility and immutable head even on
+  // a hit. A cold field request never populates the full-snapshot cache.
+  const cached=builtinCodec&&options.paths&&cache.get(snapshotKey(id,current,snapshotId))
+  const field=path=>cached&&inlineHeaderPaths.has(path)?lookup(cached,pointerParts(path)):pages.readField(pinned,path)
+  return {chatId:canonical,storageRevision:revision,snapshotId,messageCount:pinned.head.messageCount,field,messages:indices=>pages.readMessages(pinned,indices)}
  }
  const identity=p=>({chatId:p.chatId,storageRevision:p.storageRevision,snapshotId:p.snapshotId})
  async function fieldsAt(p,paths=[]){if(!Array.isArray(paths)||new Set(paths).size!==paths.length)throw Error('Unique field paths required');const rows=[];for(const path of paths){pointerParts(path);const value=await p.field(path);rows.push({path,found:value!==undefined,...value===undefined?{}:{value}})}return rows}

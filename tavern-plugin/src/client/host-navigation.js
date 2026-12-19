@@ -37,7 +37,7 @@ function createTavernHostNavigation({ sessions, uiWorkspace, workspaces }) {
         }
         if (!retained) return { sessionId: typeof target === 'string' ? target : target.childSessionId,
             binding: sessions.binding(typeof target === 'string' ? target : target.childSessionId), release() {} };
-        const native = sessions.retain(target, { source: 'controllerOperation', signal });
+        const native = sessions.retain(target, { source: 'controllerOperation', facets: { conversation: true }, signal });
         let released = false;
         const lease = { sessionId: native.sessionId,
             get binding() { return native.binding; },

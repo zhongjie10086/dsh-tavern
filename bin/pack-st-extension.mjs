@@ -4,7 +4,7 @@ import path from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {SP_EXTENSION_PACKAGE} from '../tavern-plugin/lib/domain/tavern-extension-runtime.js'
 import {SP_ORIGINAL_REPOSITORY} from '../tavern-plugin/lib/domain/tavern-original-extension.js'
-import {SP142_COMMIT,SP142_SOURCE_SHA256} from '../tavern-plugin/lib/domain/tavern-original-extension-129.js'
+import {installedSpPin} from '../tavern-plugin/lib/domain/tavern-original-extension-129.js'
 import {collectFrontendGraph} from '../tavern-plugin/lib/domain/frontend-module-graph.js'
 import {frontendEntryPath,frontendScriptContent,ST_FRONTEND_MODULES} from '../tavern-plugin/lib/domain/tavern-github-script.js'
 import {supportsRubyGenerationInterceptor} from '../tavern-plugin/lib/domain/st-generation-interceptor.js'
@@ -36,11 +36,11 @@ export async function packInstalledExtension(directory, {whiteboxTools = false} 
   let manifest=JSON.parse(await read('manifest.json',200_000))
   const adapters = new Map()
   const adapterName = 'dsh-whitebox-offline.js'
-  const isWhitebox = manifest.display_name === 'LittleWhiteBox' && manifest.version === '3.2.9' &&
+  const isWhitebox = manifest.display_name === 'LittleWhiteBox' && ['3.2.9','3.4.2'].includes(manifest.version) &&
     manifest.js === 'dist/host/plugin.js' && manifest.generate_interceptor === 'xiaobaixGenerateInterceptor'
   if (whiteboxTools) {
     if (!isWhitebox) {
-      throw Error('离线工具需要 LittleWhiteBox 3.2.9 的原版安装目录')
+      throw Error('离线工具需要 LittleWhiteBox 3.2.9 或 3.4.2 的原版安装目录')
     }
     for (const part of ['entry','host','menu','archive','audio']) {
       const name = part === 'entry' ? adapterName : 'dsh-whitebox-'+part+'.js'
@@ -57,12 +57,12 @@ export async function packInstalledExtension(directory, {whiteboxTools = false} 
   if(folder.toLowerCase()==='shujuku'||/^龙血玄黄·数据库(?:\s|$)/u.test(manifest.display_name)){
     // This database owns durable chat writes. Load its pinned entry through
     // the extension installer, which verifies the projection before switching.
-    if(manifest.version!=='1.4.2'||manifest.js!=='index.js'||manifest.css||manifest.requires?.length||manifest.generate_interceptor)throw Error('本机数据库包的清单不匹配已验证的 1.4.2 原版，请使用数据库扩展安装器')
+    const pin=installedSpPin(manifest)
     const source=await read(manifest.js,12_000_000)
-    if(files[manifest.js]!==SP142_SOURCE_SHA256)throw Error('本机数据库 1.4.2 入口与固定原版摘要不符')
+    if(files[manifest.js]!==pin.digest)throw Error('本机数据库 '+manifest.version+' 入口与固定原版摘要不符')
     return {...SP_EXTENSION_PACKAGE,name:manifest.display_name,version:manifest.version,original:{
-      repository:SP_ORIGINAL_REPOSITORY,ref:SP142_COMMIT,commit:SP142_COMMIT,manifest,
-      files:{[manifest.js]:{sha256:SP142_SOURCE_SHA256,text:source.toString('utf8')}}
+      repository:SP_ORIGINAL_REPOSITORY,ref:pin.commit,commit:pin.commit,manifest,
+      files:{[manifest.js]:{sha256:pin.digest,text:source.toString('utf8')}}
     }}
   }
   if(manifest.requires?.length)throw Error('此扩展需要独立宿主适配：'+manifest.requires.join(', '))

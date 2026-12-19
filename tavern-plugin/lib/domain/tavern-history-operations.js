@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { nativeHistoryItems, planNativeHistoryEdit, synchronizeNativeHistoryEdit, isHistoryEditMarker } from './session-history-edit.js'
 import { sessionEvents } from './session-events.js'
-import { tavernAssistantTurn, syncAuthoredAgentPhase } from './session-surface-edit.js'
+import { createTavernTurnIndex, tavernAssistantTurn, syncAuthoredAgentPhase } from './session-surface-edit.js'
 import { synchronizeBodyEdits } from './body-editor.js'
 
 const role=row=>row.tavernRoleOverride || (row.role==='tavern-helper'?row.tavernRole:row.role)
@@ -53,25 +53,37 @@ function rebaseDisplayCaptures(before,after,current,invalidatedFrom){
   }
   before._storageRevision=current._storageRevision;before.updatedAt=current.updatedAt
 }
-function expandCompactedItems(session,items) {
-  const events=sessionEvents(session),bySeq=new Map(events.map(e=>[e.seq,e]))
+export function expandCompactedItems(session,items,{includeTrimmed=false,readonly=false}={}) {
+  function expandable(item) {
+    const source=item.message.source
+    return source?.compactionId || source?.plugin==='compact' ||
+      includeTrimmed && source?.plugin==='dsh-tavern-context-window' && item.event.sourceEventSeqs?.length
+  }
+  if (!items.some(expandable)) return items
+  const events=sessionEvents(session),bySeq=new Map(events.map(e=>[e.seq,e])),turns=createTavernTurnIndex(events)
   const visit=(item,ancestors=new Set())=>{
-    if(item.message.source?.plugin!=='compact')return [item]
+    if(!expandable(item))return [item]
     if(ancestors.has(item.event.seq))throw new Error('压缩来源包含循环')
     const next=new Set([...ancestors,item.event.seq])
-    const source=(item.event.sourceEventSeqs||[]).map(seq=>bySeq.get(seq)).filter(e=>e&&['user/message','assistant/message','system/message','tool/result'].includes(e.type))
+    const source=(item.event.sourceEventSeqs||[]).map(seq=>bySeq.get(seq)).filter(e=>e&&['user/message','assistant/message','system/message','developer/message','tool/result'].includes(e.type))
     if(!source.length)throw new Error('压缩记录缺少原始历史来源')
-    return source.flatMap(event=>visit({event,message:structuredClone(event.type==='user/message'?event.data:event.data.message),logicalTurn:tavernAssistantTurn(event,events)},next))
+    return source.flatMap(event=>{
+      const message=event.type==='user/message'?event.data:event.data.message
+      return visit({event,message:readonly?message:structuredClone(message),logicalTurn:tavernAssistantTurn(event,events,turns)},next)
+    })
   }
   return items.flatMap(item=>visit(item))
 }
-function findBindings(chat,items) {
+export function findBindings(chat,items,{byIndex=false}={}) {
   const used=new Set(),bindings=new Map(),byId=new Map(),byTurn=new Map(),byText=new Map(),users=[];let cursor=0
   const push=(map,key,index)=>{if(!map.has(key))map.set(key,[]);map.get(key).push(index)}
   items.forEach((item,index)=>{push(byId,item.message.id,index);if(item.event?.type==='assistant/message'&&item.message.source?.model!=='synthetic-trajectory'&&item.message.content.some(b=>b.type==='text'))push(byTurn,item.logicalTurn,index);if(item.event?.type==='user/message'&&['user','human'].includes(item.message.source?.kind)){users.push(index);push(byText,item.message.content.filter(b=>b.type==='text').map(b=>b.text).join('\n'),index)}})
   function first(positions=[],minimum=0){let lo=0,hi=positions.length;while(lo<hi){const mid=(lo+hi)>>>1;if(positions[mid]<minimum)lo=mid+1;else hi=mid}while(lo<positions.length&&used.has(positions[lo]))lo++;return positions[lo]??-1}
   function last(positions=[]){while(positions.length&&used.has(positions.at(-1)))positions.pop();return positions.at(-1)??-1}
   for(const [index,row]of chat.messages.entries()) {
+    // A legacy Helper hide removed its native floor. Never bind a subsequent
+    // player's input to it just because they share the same text.
+    if(row.tavernHidden===true&&!row.tavernVisibility)continue
     const nativeId=row.tavernNativeMessageId || (row.importSource?'tavern-import:'+row.importSource.operationId+':'+row.importSource.line:row.role==='tavern-helper'?'tavern-helper-user:'+chat.id+':'+index:'')
     let at=nativeId?first(byId.get(nativeId)):-1
     if(at<0 && row.role==='assistant')at=last(byTurn.get(Number(row.turn || (row.greeting?1:0))))
@@ -80,8 +92,8 @@ function findBindings(chat,items) {
       const matches=sources.map(value=>first(byText.get(value),cursor)).filter(index=>index>=0);at=matches.length?Math.min(...matches):-1
       if(at<0)at=first(users,cursor)
     }
-    if(at<0) {if(row.tavernHidden===true)continue;return null}
-    used.add(at);cursor=at+1;bindings.set(row.tavernHistoryKey,at)
+    if(at<0) {if(byIndex)continue;return null}
+    used.add(at);cursor=at+1;bindings.set(byIndex?index:row.tavernHistoryKey,at)
   }
   return bindings
 }
@@ -97,7 +109,7 @@ export function projectHistoryMutation(session,before,after) {
   const result=[...prefix]
   for(const row of after.messages) {
     const prior=oldRows.get(row.tavernHistoryKey), group=groups.get(row.tavernHistoryKey)
-    if(row.tavernHidden===true)continue
+    if(row.tavernHidden===true&&!row.tavernVisibility)continue
     const body=group?.[0], changed=!prior||role(prior)!==role(row)||text(prior)!==text(row)
     let message=body?structuredClone(body.message):{id:'new:'+row.tavernHistoryKey,role:role(row),content:[],source:{kind:'plugin',plugin:'dsh-tavern-helper'}}
     if(changed||!body) {
