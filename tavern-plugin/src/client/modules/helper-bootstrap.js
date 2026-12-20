@@ -111,6 +111,7 @@
             }
             function recordUnverifiedWrite(eventId, scriptId, message) { parent.postMessage({ type: "dsh-tavern-helper-diagnostic", token: token, level: "warn", eventId: eventId, scriptId: scriptId, message: "写入归属无法核验（R8 Z59，只记录）：" + message }, "*"); }
 			const transport = modules.createTransport({ allowUnloadDrain:()=>activeHostEventName==="DSH_SP_DRAIN",parent: parent, token: token, copy: copy, writer: writerOrigin, recordUnverifiedWrite: recordUnverifiedWrite,
+                compactHistory: metadata.compactHistory,
 				identity: function () { return writers.current() || { eventId: activeHostEventId, scriptId: currentScript().id, lifecycleRevision: Number(state.lifecycleRevision) || 0 }; },
 				listen: function (receive) { addEventListener("message", receive); },
 				onContext: function (result, method) {
@@ -171,7 +172,10 @@
 							if (data.name === "CHAT_CHANGED" && window.__dshOriginalExtensionState?.id === "sp-database") {
 								const original = window.AutoCardUpdaterAPI;
 								if (typeof original?.refreshDataAndWorldbook !== "function") throw new Error("SP 原包缺少聊天数据刷新接口，当前仅可查看缓存。");
-                                if (await original.refreshDataAndWorldbook() !== true) throw Object.assign(new Error("SP 原包聊天数据初始化未完成，当前仅可查看缓存。"), { code: "DSH_TAVERN_SP_INITIALIZING" });
+                                // Only after all CHAT_CHANGED listeners have completed reset and
+                                // preset loading may the owner release the first delayed writer.
+                                const startupRefreshArgs = finishOriginalHydration?.releaseStartup?.() ?? [];
+                                if (await original.refreshDataAndWorldbook(...startupRefreshArgs) !== true) throw Object.assign(new Error("SP 原包聊天数据初始化未完成，当前仅可查看缓存。"), { code: "DSH_TAVERN_SP_INITIALIZING" });
                                 // Keep subscriptions and companion startup parallel. Only the
                                 // final initialization receipt waits for SP's finite startup
                                 // restore, never for this event or the global work ledger.
@@ -892,10 +896,23 @@
             modules.installGithubExtensionHost?.(window,{call,context:()=>state,writeExtensionFields:facade.writeExtensionFields,createCocktailChatView:modules.createCocktailChatView});
             databaseBridge = modules.createDatabaseBridge({ window: window, context: function () { return state; }, call: call, loadSqlCode: function () { return call("getTavernSqlCode",{}).then(function(result){return result.sqlCode;}); }, openVisualizer: function () { transport.post({ type: "dsh-tavern-helper-open-database" }); } });
             addEventListener('message',async event=>{if(event.source===parent&&event.data?.token===token&&event.data.type==='dsh-tavern-izumi-open'){if(window.__dshIzumiWasShutdown===true){await window.__dshTavernFlushScriptStorage?.();transport.post({type:'dsh-tavern-helper-reload-request'});return}window.__dshOpenIzumi?.();if(event.data.quick)window.__dshOpenIzumiQuick?.()}});
-            window.__dshTavernReadScriptSource = digest => call("getTavernScriptResource", { digest }).then(result => result.content);
+            window.__dshTavernReadScriptSource = digest => call("getTavernScriptResource", { digest }).then(result => {
+                const initial=result.initialScriptDatabase;
+                if(initial){
+                    const database=initial.database,current=state.database;
+                    if(initial.chatId!==state.chatId||initial.branchId!==(state.branchId||'')||initial.lifecycleRevision!==Number(state.lifecycleRevision||0)||
+                        !current||!Number.isSafeInteger(database?.revision)||database.revision<current.revision||
+                        state.databaseInitialized&&database.revision===current.revision&&database.dataRevision!==current.dataRevision)
+                        throw Error('原数据库快照所属聊天或版本已变化，脚本未启动');
+                    state.database=database;
+                    state.databaseInitialized=true;
+                    databaseBridge.sync(database);
+                }
+                return result.content;
+            });
             const scriptTreesReady = state.scriptTreesDigest ? window.__dshTavernReadScriptSource(state.scriptTreesDigest).then(content => { state.scriptTrees = JSON.parse(content); }) : Promise.resolve();
             window.__dshTavernHelperReady = initializationTiming.wait("dependencies", Promise.all([ready, databaseBridge.ready, scriptTreesReady,presetBridge.ready,nativePresetBridge.ready,metadata.persistentOwner===true?window.__dshTavernComposerReady?.then(bridge=>bridge.ready):undefined]));
-            if(typeof parent!=="undefined")parent.postMessage({type:"dsh-tavern-helper-initialization-progress",token,stage:"dependencies"},"*");
+            if(typeof parent!=="undefined")parent.postMessage({type:"dsh-tavern-helper-initialization-progress",token,stage:"dependencies",compactHistory:metadata.compactHistory},"*");
 			void window.__dshTavernHelperReady.catch(function (error) {
 				parent.postMessage({ type: "dsh-tavern-helper-bootstrap-failed", token: token, message: String(error && error.message || error || "人物卡脚本依赖加载失败") }, "*");
 			});

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { imageStyleOverride } from './scene-image-style.js'
+import { imageStyleOverride } from '../../packages/dsh-image-gen/src/tavern/scene-image-style.js'
 
 export const SCENE_ADJUSTMENT_TOOL = {
   name: 'submit_image_adjustment', description: '仅提交这张图片需要替换的表达块，不改人物资料或剧情。校验后等待图片生成并保存，返回实际成功或失败结果，不自动重发请求。',

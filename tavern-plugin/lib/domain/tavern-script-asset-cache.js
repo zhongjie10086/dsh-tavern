@@ -14,7 +14,12 @@ function describeScript(content) {
  const requiresNativePresetApi = kind === 'preset-comparison' || kind !== 'extension-github' &&
    (/\bgetPresetManager\b/.test(content) || !originalUi && /\bimport\s*\(/.test(content))
  const cocktailChat = content.startsWith('/* tavernOriginalUi: extension-github cocktail-chat */')
+ // Embedded documents can call the API through a bundled alias inside a Blob.
+ // A read-only visualizer or template installer can still start independently.
+ const initialDatabase = (!uiKind || uiKind === 'companion') && content.includes('AutoCardUpdaterAPI') &&
+   /\.(?:exportTableAsJson|getTableData)\s*(?:\?\.)?\s*\(/.test(content) && /\.executeSqlMutation\s*(?:\?\.)?\s*\(/.test(content)
   return Object.freeze({...(cocktailChat ? {cocktailChat:true} : {}),mvuInitialization:startup,requiresNativePresetApi,
+   ...(initialDatabase ? {requiresInitialScriptDatabase:true} : {}),
    requiresPresetApi:/\b(getPreset|getPresetNames|replacePreset|createOrReplacePreset|updatePresetWith|getLoadedPresetName|loadPreset)\b/.test(content),
    ...(!['extension-github','extension-sp-database'].includes(uiKind) ? {stFeatures:Object.freeze(stModules.tavernStFeatures(content))} : {}),originalUi, uiKind})
 }

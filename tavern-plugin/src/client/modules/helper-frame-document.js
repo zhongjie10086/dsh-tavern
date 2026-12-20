@@ -16,18 +16,15 @@ function tavernScriptHistoryExpression(rows, signatures) {
         aliases.push(index);
         return JSON.stringify({...row, mes: null, swipes: null});
     });
-    const source = tavernScriptJsonExpression("[" + parts.join(",") + "]");
-    if (!aliases.length) return source;
-    // Restore after per-frame asset scoping, before the bootstrap sees any row.
-    function restore(messages, indexes) {
-        for (const index of indexes) {
-            const row = messages[index];
-            row.mes = row.message;
-            row.swipes = [row.message];
-        }
-        return messages;
-    }
-    return "(" + restore.toString() + ")(" + source + "," + JSON.stringify(aliases) + ")";
+    // Only the document receives HTML escaping and per-frame asset scoping.
+    // The load snapshot must carry the original host strings.
+    const json = "[" + parts.join(",") + "]";
+    const source = tavernScriptJsonExpression(json);
+    if (!aliases.length) return {literal: source};
+    return {
+        literal: "(" + restoreTavernScriptHistory.toString() + ")(" + source + "," + JSON.stringify(aliases) + ")",
+        compact: {json, aliases, signatures}
+    };
 }
 function buildTavernHelperScriptParts(input) {
 	if(input.assetAccess) input = Object.assign({},input,{scripts:(input.scripts || (input.script ? [input.script] : [])).map(script=>Object.assign({},script,{content:scopeTavernAssetText(rewriteTavernStaticMarkup(script.content || ''),input.assetAccess)}))});
@@ -70,24 +67,25 @@ function buildTavernHelperScriptParts(input) {
 		})
 	};
 	const context = input && input.context && typeof input.context === "object" ? input.context : {};
-	const safeMetadata = JSON.stringify(metadata).replace(/</g, "\\u003c");
     const rows = Object.getOwnPropertyDescriptor(context, "messages")?.value;
     const history = scriptHistoryEncoding(rows);
     let safeContext;
     if (history) {
-        history.literal ||= tavernScriptHistoryExpression(rows, history.signatures);
+        history.document ||= tavernScriptHistoryExpression(rows, history.signatures);
+        if (history.document.compact && !metadata.background && !metadata.persistentOwner) metadata.compactHistory = 1;
         const fields = tavernScriptJsonExpression(JSON.stringify({...context, messages: null}));
-        safeContext = 'Object.assign(' + fields + ',{messages:' + history.literal + '})';
+        safeContext = 'Object.assign(' + fields + ',{messages:' + history.document.literal + '})';
     } else {
         safeContext = tavernScriptJsonExpression(JSON.stringify(context));
     }
+	const safeMetadata = JSON.stringify(metadata).replace(/</g, "\\u003c");
 	const bootstrap = '(' + tavernHelperScriptBootstrap.toString() + ')(' + safeMetadata + ',' + safeContext + ',{'
 		+ 'createInitializationTiming:' + createTavernInitializationTiming.toString() + ','
 		+ 'installMvuGlobalDependency:' + installTavernMvuGlobalDependency.toString() + ','
                 + 'validateMvuRuntime:' + validateTavernMvuRuntime.toString() + ','
 		+ 'createWriterContext:' + createTavernWriterContext.toString() + ','
 		+ 'createTransport:' + createTavernHelperTransport.toString() + ','
-		+ 'applyContextUpdate:' + applyTavernScriptContextUpdate.toString() + ','
+		+ 'applyContextUpdate:(()=>{' + restoreTavernScriptHistory.toString() + ';return ' + applyTavernScriptContextUpdate.toString() + ';})(),'
 		+ 'mvuOpeningReady:' + tavernMvuOpeningReady.toString() + ','
 		+ 'createEvents:' + createTavernHelperEventBus.toString() + ','
 		+ 'createPopup:' + createTavernHelperPopup.toString() + ','

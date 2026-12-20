@@ -33,16 +33,37 @@ export function createTavernSpOwnerController({executor,dispatch,frontendDispatc
   if(identity.chatId!==args.chatId||identity.lifecycleRevision!==args.lifecycleRevision||identity.sourceDigest!==args.sourceDigest)throw error('卡片、脚本或剧情版本已变化')
   return identity
  }
- async function attachment(args,{starting=false,retainedClose=false,retainedDetach=false,surfacePoll=false}={}){
+ async function attachment(args,{starting=false,retainedClose=false,retainedDetach=false,surfacePoll=false,snapshot=false}={}){
   caller(args,{retainedClose});if(retainedDetach||surfacePoll)pruneRetiredAttachments()
   const retained=retiredAttachments.get(args.capability)
   const entry=attachments.get(args.capability)||((retainedDetach||surfacePoll&&retained?.packageReplacement)?retained?.entry:undefined)
   if(!entry||entry.runtimeId!==args.runtimeId||entry.sessionId!==args.sessionId||entry.ownerId!==args.ownerId||
      entry.identity.chatId!==args.chatId||entry.identity.lifecycleRevision!==args.lifecycleRevision||entry.identity.sourceDigest!==args.sourceDigest)throw error('界面连接已经失效')
+  if(snapshot){
+   if(!entry.databaseReady||entry.identity.branchId!==args.branchId)throw error('原数据库尚未就绪或剧情分支已变化')
+   // A cache publication can fail after attach, before the viewer refreshes.
+   // Observation checks the live scope on both sides of this single status read.
+   const ready=await executor.withOwnedInstance(args.sessionId,({runtimeId,hostAvailable,page})=>{
+    if(runtimeId!==entry.owner.runtimeId||!hostAvailable)return false
+    return page.evaluate(async()=>{
+     const state=await window.__dshBackgroundEngine.ownedState()
+     return state?.ready===true&&state.databaseReady===true&&!state.cacheRetryAvailable&&!state.initializationFailed&&!state.actualInitializationError
+    })
+   },{observe:true,expectedScope:entry.identity})
+   if(!ready)throw error('原数据库尚未就绪')
+   await executor.owned.assertOwner(args.sessionId,entry.owner.runtimeId,entry.identity)
+   caller(args)
+   if(!entry.databaseReady||attachments.get(args.capability)!==entry||entry.composerEpoch!==entry.owner.composerEpoch)throw error('界面连接已经失效')
+   return entry
+  }
   const identity=await current(args,{retainedClose,retiringIdentity:retainedDetach||surfacePoll?entry.identity:undefined})
   if(!identity)return {supersededEntry:entry}
   if(!isDeepStrictEqual(entry.identity,identity)||surfacePoll&&attachments.get(args.capability)!==entry)throw error('界面连接已经失效')
   if(!starting){await entry.owner.promise;await executor.owned.assertOwner(args.sessionId,entry.owner.runtimeId,identity)}entry.seenAt=now();return entry
+ }
+ async function assertSpAttachment({sessionId,runtimeId,initialScriptDatabase}){
+  const {chatId,branchId,lifecycleRevision,ownerId,capability,sourceDigest}=initialScriptDatabase
+  await attachment({sessionId,runtimeId,chatId,branchId,lifecycleRevision,ownerId,capability,sourceDigest},{snapshot:true})
  }
  async function prepare(args){
   const before=executor.owned.pendingPackageChange?.(args.sessionId)
@@ -83,6 +104,12 @@ export function createTavernSpOwnerController({executor,dispatch,frontendDispatc
    state.sourceDigest===identity.sourceDigest&&state.lifecycleRevision===identity.lifecycleRevision
  }
  async function attach(args){
+  const result=await resolveAttachment(args)
+  const entry=attachments.get(result.capability)
+  if(entry)entry.databaseReady=result.ready===true&&result.databaseReady===true&&!result.cacheRetryAvailable
+  return result
+ }
+ async function resolveAttachment(args){
   let remaining=91000,last=monotonicNow(),chargedAt=-Infinity
   const charge=async()=>{
    const at=monotonicNow();if(at>=chargedAt&&at-chargedAt<250&&remaining>1000)return;chargedAt=at;let paused=false
@@ -301,5 +328,5 @@ export function createTavernSpOwnerController({executor,dispatch,frontendDispatc
  }
  function retired(sessionId,runtimeId,{packageReplacement=false}={}){const owner=owners.get(sessionId);if(owner?.runtimeId!==runtimeId)return;owners.delete(sessionId);for(const[key,row]of attachments)if(row.owner===owner){if(packageReplacement)retainDetach(key,row,true);attachments.delete(key)}pruneRetiredAttachments()}
  function dispose(){for(const row of surfaces.values()){clearTimeout(row.timer);row.reject(error('宿主已停止'))}surfaces.clear();attachments.clear();retiredAttachments.clear();owners.clear();deliveries.clear()}
- return {prepare,attach,emit,command,ui,surfaceRequest,surfaceRequests,surfaceComplete,hasViewers,hasPendingOperations,retired,inspect,confirmSaveFailureBoundary,savedTaskEvent,dispose}
+ return {prepare,attach,assertSpAttachment,emit,command,ui,surfaceRequest,surfaceRequests,surfaceComplete,hasViewers,hasPendingOperations,retired,inspect,confirmSaveFailureBoundary,savedTaskEvent,dispose}
 }

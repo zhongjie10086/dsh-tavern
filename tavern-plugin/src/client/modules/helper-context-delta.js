@@ -100,6 +100,23 @@ function scriptHistoryEncoding(rows) {
     history.signatures ||= rows.map(row => JSON.stringify(row));
     return history;
 }
+// Shared by the document expression and the negotiated load snapshot.
+// Only replace the two placeholders, preserving user keys and their order.
+function restoreTavernScriptHistory(messages, aliases) {
+    if (!Array.isArray(messages) || !Array.isArray(aliases) || !aliases.length) throw Error("脚本历史数据无效");
+    let previous = -1;
+    for (const index of aliases) {
+        const row = messages[index];
+        if (!Number.isSafeInteger(index) || index <= previous || index >= messages.length ||
+            !row || !Object.hasOwn(row, "message") || typeof row.message !== "string" ||
+            !Object.hasOwn(row, "mes") || row.mes !== null ||
+            !Object.hasOwn(row, "swipes") || row.swipes !== null) throw Error("脚本历史索引无效");
+        row.mes = row.message;
+        row.swipes = [row.message];
+        previous = index;
+    }
+    return messages;
+}
 // Only the private SP host passes rows from its pinned JSON history. Add ST
 // fields on a new object. The frame document and update receiver keep their
 // JSON copy boundary (including independent variables and swipes_data).
@@ -117,14 +134,14 @@ function decorateOwnedHistory(messages, context, decorate) {
         return message;
     });
 }
-function createTavernScriptContextSender() {
+function createTavernScriptContextSender({deferCommit = false} = {}) {
     let sequence = 0, fields = new Map(), messages = [], identity = "";
-    function encode(context, force) {
+    function encode(context, force, loadHistory) {
         const nextIdentity = JSON.stringify([context.chatId, context.branchId, context.lifecycleRevision]);
         const history = scriptHistoryEncoding(context.messages);
-        // Sibling documents are created synchronously before load. Only the
-        // row signatures are needed once the first sender consumes this view.
-        if (history) history.literal = null;
+        // Sibling documents are created synchronously. Each pending load holds
+        // just the unscoped compact data until it consumes or drops that view.
+        if (history) history.document = null;
         const values = new Map(), nextMessages = history?.signatures || (context.messages || []).map(serializeContextMessage);
         for (const key of Object.keys(context)) if (key !== "messages" && !["__proto__", "constructor", "prototype"].includes(key)) values.set(key, serializeScriptField(context[key]));
         const snapshot = force || sequence === 0 || nextIdentity !== identity;
@@ -145,9 +162,21 @@ function createTavernScriptContextSender() {
             }
             if (!Object.keys(set).length && !remove.length && !replace.length && messages.length === nextMessages.length) return null;
         }
-        const update = snapshot ? { version: 1, kind: "snapshot", sequence: ++sequence, context }
-            : { version: 1, kind: "patch", baseSequence: sequence, sequence: ++sequence, set, remove, messages: { length: nextMessages.length, replace } };
-        fields = values; messages = nextMessages; identity = nextIdentity;
+        // A sync during startup may already have replaced the document's
+        // history. Compare the exact frozen view before using its encoding.
+        let update;
+        if (!force && sequence === 0 && loadHistory?.signatures === nextMessages) {
+            update = {version: 2, kind: "snapshot", sequence: 1, context: {...context, messages: null},
+                history: loadHistory.json, aliases: loadHistory.aliases};
+        } else if (snapshot) update = {version: 1, kind: "snapshot", sequence: sequence + 1, context};
+        else update = {version: 1, kind: "patch", baseSequence: sequence, sequence: sequence + 1, set, remove, messages: {length: nextMessages.length, replace}};
+        // A cancelled or uncloneable packet must not become a patch baseline.
+        function commit() {
+            sequence = update.sequence;
+            fields = values; messages = nextMessages; identity = nextIdentity;
+        }
+        if (deferCommit) return {update, commit};
+        commit();
         return update;
     }
     return { encode };
@@ -157,6 +186,13 @@ function createTavernScriptContextSender() {
 // independent RPC receipts can change without advancing the Chat journal.
 function applyTavernScriptContextUpdate(previous, update) {
     const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+    if (update.version === 2) {
+        if (update.kind !== "snapshot" || update.sequence !== 1 ||
+            update.context?.messages !== null || typeof update.history !== "string") throw Error("脚本首快照无效");
+        const context = copy(update.context);
+        context.messages = restoreTavernScriptHistory(JSON.parse(update.history), update.aliases);
+        return context;
+    }
     if (update.version !== 1) throw Error("不支持的脚本上下文协议");
     if (update.kind === "snapshot") return copy(update.context || {});
     if (update.kind !== "patch") throw Error("脚本上下文更新无效");

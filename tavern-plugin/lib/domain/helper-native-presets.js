@@ -6,14 +6,18 @@ const nameOf = path => path.split('/').pop().replace(/\.json$/i,'')
 // SillyTavern 1.18 openai.js sensitiveFields. Only the native connection
 // envelope is projected; prompt text and unknown extension data stay intact.
 const sensitiveFields=['reverse_proxy','proxy_password','custom_url','custom_include_body','custom_exclude_body','custom_include_headers','vertexai_region','vertexai_express_project_id','azure_base_url','azure_deployment_name','workers_ai_account_id']
-export function omitNativePresetConnectionFields(value) {
- const document=structuredClone(value)
+function stripConnectionFields(document) {
  for(const field of sensitiveFields)delete document[field]
  return document
 }
+export function omitNativePresetConnectionFields(value) {
+ return stripConnectionFields(structuredClone(value))
+}
 function project(preset,omitSensitive) {
- if(!omitSensitive)return preset
- return {...preset,document:omitNativePresetConnectionFields(preset.document)}
+ // Both current() and readDocument() supply a private copy. Keep the
+ // digest of the original document for subsequent conflict detection.
+ if(omitSensitive)stripConnectionFields(preset.document)
+ return preset
 }
 /** Native ST documents are retained losslessly. Named library edits never mutate a game's snapshot. */
 export function createNativePresetLibrary({presets,chats,store,assertOwner,remove,isBusy=()=>false}) {
@@ -26,7 +30,7 @@ export function createNativePresetLibrary({presets,chats,store,assertOwner,remov
  async function catalog(sessionId,{currentOnly=false}={}) {
   if(currentOnly)return (await current(sessionId)).catalog
   const chat=await chats.forSession(sessionId);if(!chat)throw Error('请先进入游玩')
-  const rows=(await (catalogFlight||(catalogFlight=(presets.nativeCatalog?presets.nativeCatalog():presets.catalog()).finally(()=>{catalogFlight=null})))).presets.filter(p=>p.valid&&p.recognized)
+  const rows=(await (catalogFlight||(catalogFlight=(presets.nativeCatalog?presets.nativeCatalog({includeDocuments:false}):presets.catalog()).finally(()=>{catalogFlight=null})))).presets.filter(p=>p.valid&&p.recognized)
   known.clear();for(const p of rows)known.set(nameOf(p.path),{name:nameOf(p.path),path:p.path})
   return {loadedName:nameOf(chat.runtimePresetSnapshot?.presetPath||'内置设置'),revision:Number(chat.helperPresetRevision)||0,entries:rows.map(p=>({name:nameOf(p.path),path:p.path}))}
  }

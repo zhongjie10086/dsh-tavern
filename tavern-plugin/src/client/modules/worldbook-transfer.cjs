@@ -18,10 +18,13 @@ function createTavernWorldbookTransfer(options) {
   function rows(book) { return native ? Object.values(book.entries || {}) : book.entries || []; }
   function remember(name, result) {
     if (!result || !result[field] || !Array.isArray(native ? Object.values(result[field].entries || {}) : result[field].entries)) throw new Error('世界书读取回执无效');
-    cache.set(key(name), { version: result.version, book: copy(result[field]) });
+    // Keep the private baseline as JSON. Each successful read still returns
+    // its own writable document, including when the host confirms a version.
+    const text = JSON.stringify(result[field]), book = JSON.parse(text);
+    cache.set(key(name), { version: result.version, text, title: typeof book.name === 'string' ? book.name : copy(book.name) });
     // Limit retained books; eviction only costs a fresh full read.
     while (cache.size > 16) cache.delete(cache.keys().next().value);
-    return { ...result, [field]: copy(result[field]) };
+    return { ...result, [field]: book };
   }
   async function read(name) {
     const entry = cache.get(key(name)), capturedScope = scope;
@@ -29,7 +32,7 @@ function createTavernWorldbookTransfer(options) {
     assertScope(capturedScope);
     if (result?.unchanged) {
       if (!entry || result.version !== entry.version) throw new Error('世界书缓存版本与回执不一致');
-      return { version: entry.version, [field]: copy(entry.book) };
+      return { version: entry.version, [field]: JSON.parse(entry.text) };
     }
     return remember(name, result);
   }
@@ -66,7 +69,7 @@ function createTavernWorldbookTransfer(options) {
   }
   async function write(name, desired, expected) {
     const cacheKey = key(name), entry = cache.get(cacheKey), capturedScope = scope;
-    const patch = entry?.version && equal(entry.book, expected) ? patchFor(expected, desired, entry.version) : null;
+    const patch = entry?.version && entry.text === JSON.stringify(expected) ? patchFor(expected, desired, entry.version) : null;
     if (!patch) return fullWrite(name, desired, expected);
     let result;
     try { result = await call('patchTavernHelperWorldbook', { name, patch }); assertScope(capturedScope); }
@@ -92,7 +95,7 @@ function createTavernWorldbookTransfer(options) {
     return remember(name, { ...result, [field]: book });
   }
   return { read, write, writeEntries(name, entries, expectedEntries) {
-    const title = cache.get(key(name))?.book?.name || String(name || 'current');
+    const title = cache.get(key(name))?.title || String(name || 'current');
     return write(name, { name: title, entries }, { name: title, entries: expectedEntries });
   }, clear() { cache.clear(); } };
 }

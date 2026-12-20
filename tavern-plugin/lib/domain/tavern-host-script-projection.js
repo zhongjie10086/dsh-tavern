@@ -19,15 +19,15 @@ function walk(node, visit, parent) {
     else if (value && typeof value === 'object') walk(value, visit, node)
   }
 }
-export function projectTavernHostScript(source, { isolatedDocument = false, storageOwner = false, preserveJQuery = false } = {}) {
-  return projectHostScript(source, {isolatedDocument,storageOwner,preserveJQuery})
+export function projectTavernHostScript(source, options = {}) {
+  return projectHostScript(source, options)
 }
 // Internal bridge: the tree must be the successful strict module parse of this
 // exact source. Consume it synchronously; never retain it in the source cache.
-export function projectParsedTavernHostScript({source,tree}, {isolatedDocument=false,storageOwner=false,preserveJQuery=false}={}) {
-  return projectHostScript(source,{isolatedDocument,storageOwner,preserveJQuery},tree)
+export function projectParsedTavernHostScript({source,tree}, options = {}) {
+  return projectHostScript(source,options,tree)
 }
-function projectHostScript(source, {isolatedDocument,storageOwner,preserveJQuery}, parsedTree) {
+function projectHostScript(source, {isolatedDocument=false,storageOwner=false,preserveJQuery=false}={}, parsedTree, unchanged) {
   const cacheKey = String(isolatedDocument) + String(storageOwner) + String(preserveJQuery) + source
   if (hostSourceCache.has(cacheKey)) return hostSourceCache.get(cacheKey)
   const originalSource = source
@@ -107,6 +107,7 @@ function projectHostScript(source, {isolatedDocument,storageOwner,preserveJQuery
     for(const edit of selected){chunks.push(source.slice(offset,edit.start),edit.text||'globalThis');offset=edit.end}
     chunks.push(source.slice(offset));source=chunks.join('')
   }else for (const edit of selected.reverse()) source = source.slice(0, edit.start) + (edit.text || 'globalThis') + source.slice(edit.end)
+  if (unchanged && source === originalSource) unchanged.tree = tree
   if (originalSource.length > 100000) { if (hostSourceCache.size >= 8) hostSourceCache.delete(hostSourceCache.keys().next().value); hostSourceCache.set(cacheKey, source) }
   return source
 }
@@ -115,9 +116,21 @@ export function projectTavernHostHtml(html, options = {}) {
     (_match, opening, script, closing) => opening + projectTavernHostScript(script, options) + closing)
 }
 const isolatedCache = new Map()
+// Both host passes allow top-level return. Only share that parse when the
+// first pass left the text untouched. Strict module consumers parse separately.
+export function projectTavernHelperSource(source, scriptId, diagnostics = []) {
+  const unchanged = {}
+  const hosted = projectHostScript(source, {}, undefined, unchanged)
+  const document = projectOriginalDocument(hosted, diagnostics, unchanged.tree)
+  return projectTavernRemoteImports(document, scriptId)
+}
 /** Imported plugin UI stays inside its own app document, using real host data services. */
 export function projectTavernOriginalDocument(source, diagnostics = []) {
+  return projectOriginalDocument(source, diagnostics)
+}
+function projectOriginalDocument(source, diagnostics, hostTree) {
   if (isolatedCache.has(source)) {const hit=isolatedCache.get(source);diagnostics.push(...structuredClone(hit.diagnostics).slice(0,Math.max(0,32-diagnostics.length)));return hit.output}
+  const isolate = (preserveJQuery=false) => projectHostScript(source, {isolatedDocument:true,storageOwner:true,preserveJQuery}, hostTree)
   const diagnosticStart=diagnostics.length
   function save(output){if(isolatedCache.size>=4)isolatedCache.delete(isolatedCache.keys().next().value);isolatedCache.set(source,{output,diagnostics:structuredClone(diagnostics.slice(diagnosticStart))});return output}
   // This installed launcher normally loads a script into ST's parent document.
@@ -133,11 +146,11 @@ export function projectTavernOriginalDocument(source, diagnostics = []) {
     return save('/* tavernOriginalUi: preset-comparison */\n' + source)
   }
   if (source.includes('enhanced-lorebook-panel') && source.includes('clusterize.js/+esm') && source.includes('beginMutationTransaction')) {
-    const isolated = projectTavernHostScript(source,{isolatedDocument:true,storageOwner:true,preserveJQuery:true})
+    const isolated = isolate(true)
     return save('/* tavernOriginalUi: worldbook-plus */\nconst __dshUiStorage=globalThis.__dshTavernStorageFor(getScriptId());\n' + isolated)
   }
   if (source.includes('izumi_advice') && source.includes('izumi-floating-window') && source.includes('prompt_order')) {
-    let projected=projectTavernHostScript(source,{isolatedDocument:true,storageOwner:true});
+    let projected=isolate();
     projected=checkedSourceReplace(projected,'const saved = writeStorageKey(ADVICE_ENABLED_KEY, String(adviceEnabled));','const saved = writeStorageKey(ADVICE_ENABLED_KEY, String(adviceEnabled)); void globalThis.__dshIzumiSaveAdvice(adviceEnabled, adviceConfig).catch(error=>toast(error.message,"error"));', undefined, diagnostics);
     projected=checkedSourceReplace(projected,'const saved = writeStorageKey(ADVICE_CONFIG_KEY, JSON.stringify(adviceConfig));','const saved = writeStorageKey(ADVICE_CONFIG_KEY, JSON.stringify(adviceConfig)); void globalThis.__dshIzumiSaveAdvice(adviceEnabled, adviceConfig).catch(error=>toast(error.message,"error"));', undefined, diagnostics);
     projected=checkedSourceReplace(projected,'const loaded = api.load(imported[0].name);','const loaded = await api.load(imported[0].name);', undefined, diagnostics);
@@ -170,7 +183,7 @@ export function projectTavernOriginalDocument(source, diagnostics = []) {
   if (!source.includes('<!doctype html')) {
     // Standalone database visualizers construct their DOM dynamically.
     if (!source.includes('registerTableUpdateCallback') || !source.includes('importTableAsJson')) return source
-    const output = '/* tavernOriginalUi: database-visualizer */\nconst __dshUiStorage = globalThis.__dshTavernStorageFor(getScriptId());\nif (!globalThis.__dshUiJQuery) { await new Promise((resolve,reject)=>{ const s=document.createElement("script");s.src="/api/dsh-tavern/vendor/runtime-assets/jquery/jquery.min.js";s.onload=resolve;s.onerror=reject;document.head.appendChild(s); }); globalThis.__dshUiJQuery=globalThis.jQuery.noConflict(true); }\n' + projectTavernHostScript(source, { isolatedDocument: true, storageOwner: true }) + '\nconst layout=document.createElement("style");layout.textContent=".acu-wrapper .acu-data-display.visible{position:relative;inset:auto;order:1;max-height:75vh}";document.head.append(layout);'
+    const output = '/* tavernOriginalUi: database-visualizer */\nconst __dshUiStorage = globalThis.__dshTavernStorageFor(getScriptId());\nif (!globalThis.__dshUiJQuery) { await new Promise((resolve,reject)=>{ const s=document.createElement("script");s.src="/api/dsh-tavern/vendor/runtime-assets/jquery/jquery.min.js";s.onload=resolve;s.onerror=reject;document.head.appendChild(s); }); globalThis.__dshUiJQuery=globalThis.jQuery.noConflict(true); }\n' + isolate() + '\nconst layout=document.createElement("style");layout.textContent=".acu-wrapper .acu-data-display.visible{position:relative;inset:auto;order:1;max-height:75vh}";document.head.append(layout);'
     return save(output)
   }
   let tree, html = ''
@@ -284,6 +297,9 @@ function originalCharacterStatus(){
 
 /** Literal remote imports use the cached host projection; a bare entry import participates in readiness. */
 export function projectTavernRemoteImports(source,scriptId) {
+ // Every rewritable node needs an actual module keyword. Acorn rejects
+ // escapes in keywords, but a URL literal itself may contain escapes.
+ if(typeof source==='string'&&!/\b(?:import|export)\b/.test(source))return source
  let tree;try{tree=parse(source,{ecmaVersion:'latest',sourceType:'module',allowAwaitOutsideFunction:true})}catch{return source}
  const edits=[]
  walk(tree,(node,parent)=>{

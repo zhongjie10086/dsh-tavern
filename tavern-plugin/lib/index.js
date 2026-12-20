@@ -20,8 +20,8 @@ import {createGameResourceBindings} from './domain/game-resource-bindings.js'
 import {createResourceVersionRegistry} from './domain/resource-version-registry.js'
 import {createRetentionScanner} from './domain/retention-scanner.js'
 import {installHostSubprocessPatch} from './domain/host-subprocess-patch.js'
-import { boundDisplayCaptures } from './domain/display-capture-budget.js'
-import {createDisplayDiagnostics,displayMessageIdentity} from './domain/display-diagnostics.js'
+import {createDisplayDiagnostics} from './domain/display-diagnostics.js'
+import {createDisplayRuntimeCapture} from './domain/display-runtime-capture.js'
 import { isRescuedHistoryMessage } from './domain/chat-history-rescue.js'
 import { playRuntimeSettings } from './domain/play-runtime-settings.js'
 import {createRubyCardPublication} from './domain/ruby-card-writer.js'
@@ -278,11 +278,10 @@ import { createProfileDataStore } from './profile-data-store.js'
 import { createChatPersistence } from './domain/chat-persistence.js'
 import { createChatWrites } from './domain/chat-writes.js'
 import {createVersionedJsonCache} from './domain/versioned-json-cache.js'
-import {mutableJsonDraft,finishJsonDraft} from './domain/json-draft.js'
+import {mutableJsonDraft} from './domain/json-draft.js'
 import {createDependencyProjectionCache,projectionVersion} from './domain/dependency-projection-cache.js'
 import {createSessionViewTransport} from './domain/session-view-transport.js'
 import { createChatRecordsStore } from './domain/chat-records-store.js'
-import {jsonHttpResponse} from './domain/json-http-response.js'
 import {createMaintenanceGate} from './domain/maintenance-gate.js'
 import {createRetentionScheduler} from './domain/retention-scheduler.js'
 import {createVerifiedBackups} from './domain/verified-backups.js'
@@ -1056,6 +1055,7 @@ export async function apply(ctx) {
   let resourceGraph
   const resourceIdentities=createResourceVersionRegistry(profileData)
   const gameResourceBindings=createGameResourceBindings({chats:{forSession:chatForSessionReadonly,update:updateChat},presets:presetLibrary,identities:resourceIdentities,
+    prepareHelpers:extensionRuntime.prepareHelpers,
     resolveScripts:(chat,modes)=>scriptLibrary.follow(chat,modes),
     migrateChat:async chat=>{const books=await worldBooks.migrateChat(chat),variables=await scriptVariablePolicy.migrateChat(chat);return books||variables},
     // A view may arrive while an idle agent's helper event is still executing.
@@ -1649,116 +1649,8 @@ export async function apply(ctx) {
     return reference
   }
 
-  function assistantMessageAtTurn(chat, requestedTurn) {
-    const messages = Array.isArray(chat && chat.messages) ? chat.messages : []
-    // Resolve against this write's current revision without materializing a
-    // writable draft for every preceding turn. Only the selected row is edited.
-    const history = finishJsonDraft(messages)
-    let inferred = 1
-    for (let index = 0; index < history.length; index++) {
-      const message = history[index]
-      if (message && message.role === 'user') inferred += 1
-      if (message && message.role === 'assistant' && Math.max(1, Number(message.turn) || (message.greeting === true ? 1 : inferred)) === requestedTurn) return messages[index]
-    }
-    return null
-  }
+  const captureDisplayRuntime = createDisplayRuntimeCapture({ chatForSessionReadonly, groupOfMode, str, displayDiagnostics, updateChatReceipt })
 
-  function cleanRuntimeUrl(value) {
-    return str(value).split(/[?#]/)[0].replace(/\/\/[^/@\s]+@/, '//').slice(0, 1000)
-  }
-
-  function sanitizeDisplayRuntime(value) {
-    const input = value && typeof value === 'object' ? value : {}
-    function scalar(item, limit = 4000) {
-      if (item === null || item === undefined || typeof item === 'boolean' || typeof item === 'number') return item
-      if (typeof item === 'string') return item.slice(0, limit)
-      try { return JSON.parse(JSON.stringify(item).slice(0, limit)) } catch { return str(item).slice(0, limit) }
-    }
-    return {
-      capturedAt: Math.max(0, Number(input.capturedAt) || Date.now()),
-      mvuViewUsed: input.mvuViewUsed === true,
-      panelId: str(input.panelId).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80),
-      placement: input.placement === "sidebar" ? "sidebar" : "message",
-      dom: str(input.dom).slice(0, 100000),
-      console: (Array.isArray(input.console) ? input.console : []).slice(-100).map(function (item) {
-        return { at: Math.max(0, Number(item && item.at) || 0), level: ['log', 'info', 'warn', 'error'].includes(item && item.level) ? item.level : 'log', args: scalar(item && item.args, 12000) }
-      }),
-      network: (Array.isArray(input.network) ? input.network : []).slice(-100).map(function (item) {
-        return { at: Math.max(0, Number(item && item.at) || 0), kind: item && item.kind === 'xhr' ? 'xhr' : 'fetch', method: str(item && item.method).slice(0, 16), url: cleanRuntimeUrl(item && item.url), status: Math.max(0, Number(item && item.status) || 0), durationMs: Math.max(0, Number(item && item.durationMs) || 0), failed: item && item.failed === true, error: str(item && item.error).slice(0, 1000) }
-      }),
-      errors: (Array.isArray(input.errors) ? input.errors : []).slice(-100).map(function (item) {
-        return { at: Math.max(0, Number(item && item.at) || 0), kind: str(item && item.kind).slice(0, 32), message: str(item && item.message).slice(0, 4000), tag: str(item && item.tag).slice(0, 32), url: cleanRuntimeUrl(item && item.url || item && item.source), line: Math.max(0, Number(item && item.line) || 0), column: Math.max(0, Number(item && item.column) || 0) }
-      })
-    }
-  }
-
-  function comparableDisplayRuntime(value) {
-    const runtime = value && typeof value === 'object' ? value : {}
-    return {
-      mvuViewUsed: runtime.mvuViewUsed === true,
-      panelId: str(runtime.panelId),
-      placement: runtime.placement,
-      dom: str(runtime.dom),
-      console: (Array.isArray(runtime.console) ? runtime.console : []).map(function (item) {
-        return { level: item && item.level, args: item && item.args }
-      }),
-      network: (Array.isArray(runtime.network) ? runtime.network : []).map(function (item) {
-        return { kind: item && item.kind, method: item && item.method, url: item && item.url, status: item && item.status, failed: item && item.failed, error: item && item.error }
-      }),
-      errors: (Array.isArray(runtime.errors) ? runtime.errors : []).map(function (item) {
-        return { kind: item && item.kind, message: item && item.message, tag: item && item.tag, url: item && item.url, line: item && item.line, column: item && item.column }
-      })
-    }
-  }
-
-  function sameDisplayRuntimeCapture(left, right) {
-    return JSON.stringify(comparableDisplayRuntime(left)) === JSON.stringify(comparableDisplayRuntime(right))
-  }
-
-  async function captureDisplayRuntime(sessionId, requestedTurn, partIndex, runtime) {
-    const chat = await chatForSessionReadonly(str(sessionId))
-    if (chat === undefined || groupOfMode(chat.mode) !== 'play') throw new Error('当前 Session 没有绑定游玩对话')
-    const turn = Math.max(1, Number(requestedTurn) || 0)
-    const message = assistantMessageAtTurn(chat, turn)
-    if (message === null) throw new Error('游玩记录中不存在第 ' + turn + ' 轮回复')
-    const index = Math.max(0, Math.min(100, Number(partIndex) || 0))
-    let capture = sanitizeDisplayRuntime(runtime)
-    const existingRuntime = message.displayRuntime && typeof message.displayRuntime === 'object' ? message.displayRuntime : null
-    const sourceActivityAt = Math.max(0, Number(existingRuntime && existingRuntime.sourceActivityAt) || Number(chat.updatedAt) || 0)
-    const latestTurn = Math.max.apply(null, (chat.messages || []).filter(function (item) { return item && item.role === 'assistant' }).map(function (item) { return Math.max(1, Number(item.turn) || 1) }).concat([1]))
-    capture.captureKind = turn === latestTurn && Date.now() - sourceActivityAt < 300000 ? 'live' : 'replay'
-    const current = displayDiagnostics.read(chat,message) || { frames: [] }
-    const currentFrames = Array.isArray(current.frames) ? current.frames : []
-    const existingFrame = currentFrames.find(function (item) { return Number(item && item.partIndex) === index && str(item.panelId) === capture.panelId })
-    if (existingFrame && existingFrame.mvuViewUsed === true) capture.mvuViewUsed = true
-    if (existingFrame && capture.mvuViewUsed === true && capture.dom === '' && capture.console.length === 0 && capture.network.length === 0 && capture.errors.length === 0) {
-      capture = Object.assign({}, existingFrame, {
-        capturedAt: capture.capturedAt,
-        captureKind: capture.captureKind,
-        mvuViewUsed: true
-      })
-    }
-    if (existingFrame && sameDisplayRuntimeCapture(existingFrame, capture)) return { captured: false, turn, partIndex: index, captureKind: capture.captureKind }
-    const identity=displayMessageIdentity(chat,message)
-    const savedFrames=Array.isArray(existingRuntime?.frames)?existingRuntime.frames:[]
-    const saved=savedFrames.find(item=>Number(item?.partIndex)===index&&str(item.panelId)===capture.panelId)
-    // Repeated rendering changes only the evidence buffer. Persist a new locator
-    // or an MVU marker atomically, without overwriting concurrent story edits.
-    if(!saved||saved.placement!==capture.placement||saved.mvuViewUsed!==capture.mvuViewUsed||['dom','console','network','errors'].some(key=>Object.hasOwn(saved,key))){
-      await updateChatReceipt(chat.id,current=>{
-        const target=assistantMessageAtTurn(current,turn)
-        if(!target||displayMessageIdentity(current,target)!==identity)throw Error('该轮内容已变化，请重新采集显示诊断')
-        const old=target.displayRuntime||{frames:[]}
-        if(old.frames?.some(item=>Number(item?.partIndex)===index&&str(item.panelId)===capture.panelId&&item.mvuViewUsed===true))capture.mvuViewUsed=true
-        const frames=(old.frames||[]).filter(item=>Number(item?.partIndex)!==index||str(item.panelId)!==capture.panelId)
-        frames.push({partIndex:index,panelId:capture.panelId,placement:capture.placement,mvuViewUsed:capture.mvuViewUsed,capturedAt:capture.capturedAt})
-        target.displayRuntime={version:2,sourceActivityAt:Number(old.sourceActivityAt)||sourceActivityAt,frames:boundDisplayCaptures(frames)}
-        return current
-      },{source:'display.capture',touchUpdatedAt: false})
-    }
-    displayDiagnostics.put(chat,message,{partIndex:index,...capture})
-    return { captured: true, turn, partIndex: index, captureKind: capture.captureKind }
-  }
   const historyOperations=createTavernHistoryOperations({
     chats:{forSession:chatForSession,update:updateChat},
     sessions:{get:id=>agentRegistry.get(id) || {session:sessionStore.get(id)},flush:session=>sessionStore.flush(session)},
@@ -1853,7 +1745,7 @@ export async function apply(ctx) {
     if(method==='reserveTavernHelperRuntime')return spOwnedDispatch.reserveDrain(id,runtime,args.error,args.durationMs,args.retry,args.recoveryToken)
     if(method==='quarantineTavernHelperRuntime')return spOwnedDispatch.quarantine(id,runtime,args.error)
     if(method==='releaseTavernHelperRuntime')return {released:spOwnedDispatch.dispose(id,runtime)}
-    if(method==='getSession')return {view:await sessionView(id)}
+    if(method==='getSession')return {view:await sessionView(id, undefined, 'background')}
     if(args.scriptScope==='frame'&&args.scriptId!=='extension-sp-database')throw Error('SP 专用窗口不能代表其他脚本')
     if(method==='tavernHelperComposer'||method==='triggerTavernSlash'){
       // Authenticate under the existing read gate, then release it before real
@@ -2068,7 +1960,7 @@ export async function apply(ctx) {
   // Assigned with the background coordinator below; a view built before that reports the stored state.
   let creativePlay = null
   let manualCharacterDesign = null
-  async function view(chat, card) {
+  async function view(chat, card, reader) {
     function setHelperRevision(result) {
       result.tavernHelper.contextRevision=createHash('sha256').update(JSON.stringify([result.tavernHelper,result.card,result.tavernHelperWorldbook,result.tavernHelperScripts])).digest('hex')
     }
@@ -2350,7 +2242,7 @@ export async function apply(ctx) {
     if(result.tavernHelper)setHelperRevision(result)
     rememberOriginalSpUnloadScope(chat,unloadIdentity,extensionRegistry.installed?.digest,extensionRegistry.revision,publishedScripts,extensionScripts,mvuSelection)
     return result
-    })
+    },reader)
   }
   function replyProjectionsOf(chat) {
     const messages = Array.isArray(chat && chat.messages) ? chat.messages : []
@@ -2488,7 +2380,7 @@ export async function apply(ctx) {
     if (candidates === null || candidates.operationId !== operation.operationId || candidates.requestId !== operation.requestId) return operation
     return Object.assign({}, operation, { result: { candidates } })
   }
-  async function sessionView(sessionId, onPlayable) {
+  async function sessionView(sessionId, onPlayable, reader) {
     await gameResourceBindings.refresh(sessionId, {onPlayable})
     const chat = await chatForSessionReadonly(sessionId)
     if (chat === undefined) return null
@@ -2500,7 +2392,7 @@ export async function apply(ctx) {
       cardReadError = '人物卡暂时无法读取，请在工作台校验并修复：' + chat.cardPath
       card = { name: chat.cardName || chat.cardPath }
     }
-    const base = await view(chat, card)
+    const base = await view(chat, card, reader)
     const extra = {runtimeNotice:runtimeNotices.get(sessionId)}
     if (cardReadError) extra.cardReadError = cardReadError
     if (isCard) extra.workspace = workspaceViewOf(chat)
@@ -4108,6 +4000,7 @@ export async function apply(ctx) {
       originalSpCatalog, readIndex, spPostCommitJobs, agentRegistry
     }),
     ...createExtensionsRpc({
+      assertSpAttachment:spOwnerController.assertSpAttachment,
       helperGenerations, extensionRuntime, assertHelperOwner, spDatabase, spAuthority,
       originalSpCatalog, scriptServices, spTemplates, helperChatFiles, scriptImages, publishRubyCard,
       scriptAssets, scriptPolicy, chatForSessionReadonly, izumiConnection, nativePresets,
@@ -4257,7 +4150,7 @@ export async function apply(ctx) {
     if (method.startsWith('gameplay.')) return await gameplayApi.call(method.slice(9), args || {})
     if (Object.hasOwn(routedCommands, method)) return routedCommands[method](args, method, framePermission)
     switch (method) {
-      case 'updateTavernHelperPrompts': return await tavernScriptHostAdapter.updatePrompts(args && args.sessionId, args && args.operation, args && args.expectedLifecycleRevision, args && args.eventId)
+      case 'updateTavernHelperPrompts': return await tavernScriptHostAdapter.updatePrompts(args && args.sessionId, args && args.operation, args && args.expectedLifecycleRevision, args && args.eventId, tavernScriptHostAdapter.receiptPrefixFromFrame(args))
       case 'setTavernMvuActivity': {
         if(args?.scriptScope !== 'frame') throw new Error('MVU 运行状态来源无效');
         const chat = await assertHelperOwner(args.sessionId,args.scriptId,args.expectedLifecycleRevision);
@@ -4269,7 +4162,7 @@ export async function apply(ctx) {
           const chat = await assertHelperOwner(args.sessionId,args.scriptId,args.expectedLifecycleRevision)
           if (await isSelectedMvuCore(chat,args.scriptId)) return tavernScriptDispatch.setMvuActivity(chat,args.runtimeId,args.variables.extra_analysis)
         }
-        return await tavernScriptHostAdapter.updateVariables(args && args.sessionId, args && args.option, args && args.variables, args && args.expectedLifecycleRevision, args && args.eventId, args && args.expectedVariables, args && args.mutationMode)
+        return await tavernScriptHostAdapter.updateVariables(args && args.sessionId, args && args.option, args && args.variables, args && args.expectedLifecycleRevision, args && args.eventId, args && args.expectedVariables, args && args.mutationMode, false, tavernScriptHostAdapter.receiptPrefixFromFrame(args))
       }
 	      case 'updateTavernHelperMessages': return await tavernScriptHostAdapter.updateMessages(args && args.sessionId, args && args.messages, args && args.expectedLifecycleRevision, args && args.eventId)
 	      case 'mutateTavernHelperHistory': return await tavernScriptHostAdapter.mutateHistory(args?.sessionId,args?.operation,args?.expectedLifecycleRevision,args?.eventId)
@@ -4416,7 +4309,7 @@ export async function apply(ctx) {
         if (args?.scriptScope || args?.scriptId || args?.owner) throw Error('请在对话中管理楼层')
         return { visibility: method === 'setMessageHidden' ? await messageVisibility.setHidden(args) : await messageVisibility.list(args) }
       case 'getSession': {
-        const view=await sessionView(args && args.sessionId, extensionRuntime.prepareScripts)
+        const view=await sessionView(args && args.sessionId, extensionRuntime.prepareScripts, 'foreground')
         return sessionViewTransport.respond(args.sessionId,view,args)
       }
       case 'sendPhoneMessage': return { phoneChat: await phoneChat.send(args || {}) }
@@ -4681,10 +4574,6 @@ export async function apply(ctx) {
             return
           }
           const result = await dispatch(method, args)
-          if(method==='getSession'&&args.viewProtocol===3){
-            const encoded=await jsonHttpResponse(Object.assign({ok:true},result,{runtimeGeneration}),req.headers['accept-encoding'])
-            res.writeHead(200,encoded.headers);res.end(encoded.body);return
-          }
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
           res.end(JSON.stringify(Object.assign({ ok: true }, result, { runtimeGeneration })))
         } catch (err) {
@@ -5396,6 +5285,7 @@ export async function apply(ctx) {
     const recoveredIndex = await initializeRuntimeState()
     await recoverRuntimeHistory(recoveredIndex)
     settleRuntimeReadiness({ ok: true })
+    extensionRuntime.scheduleOriginalPreparation()
   } catch (error) {
     settleRuntimeReadiness({ ok: false, error })
     throw error

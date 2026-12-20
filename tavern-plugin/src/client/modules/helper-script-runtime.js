@@ -167,6 +167,7 @@
 				if (record.initializationTimer) hostWindow.clearTimeout(record.initializationTimer);
 				record.initializationTimer = null;
 				if (error && !record.subscriptionsReady) {
+                    record.loadHistory = null;
                     record.mvuStartCancelled = String(error.message || error);
                     post(record,{type:'dsh-tavern-mvu-start-cancel',error:record.mvuStartCancelled});
 					recordMvuLoadDiagnostic(record, { phase: failurePhase || "initialization-timeout", failureStep: record.mvuLoadState ? "initialization" : "bootstrap", message: String(error.message || error).slice(0, 2000) });
@@ -220,6 +221,35 @@
 				return context;
 			}
 			let helperContextMemo=null;
+            // The memo owns the raw JSON from before ST decorations. Hash it once
+            // per shared history, never the frame's writable or optimistic state.
+            async function receiptPrefix(history, sessionId) {
+                const {chatId, branchId, lifecycleRevision, json} = history;
+                const {messages} = JSON.parse(json);
+                messages.pop();
+                const bytes = new hostWindow.TextEncoder().encode(JSON.stringify([sessionId, chatId, branchId, lifecycleRevision, messages]));
+                const digest = await hostWindow.crypto.subtle.digest("SHA-256", bytes);
+                return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+            }
+            async function invokeWithReceiptHistory(method, args, sessionId, history, assertCurrent) {
+                // Hashing may be unavailable on an insecure origin. The write only
+                // happens once, outside the optional negotiation's error handler.
+                const prefix = await (history.receiptPrefix ||= receiptPrefix(history, sessionId).catch(() => null));
+                assertCurrent();
+                if (prefix) args.apiCallOrigin.receiptPrefixV1 = prefix;
+                const result = await invoke(method, args, sessionId);
+                const context = result?.context, packet = context?.messages;
+                if (!packet || Array.isArray(packet)) return result;
+                if (!prefix || packet.receiptPrefixV1 !== prefix || context.chatId !== history.chatId ||
+                    context.branchId !== history.branchId || context.lifecycleRevision !== history.lifecycleRevision ||
+                    packet.last?.message_id !== history.rows.length - 1) throw Error("脚本写入回执历史与请求不一致");
+                // Capture the request's own history across newer views and late
+                // replies. Each caller gets ordinary, independent writable rows.
+                const {messages} = JSON.parse(history.json);
+                messages[messages.length - 1] = packet.last;
+                context.messages = messages;
+                return result;
+            }
             function helperContext(view, scripts) {
                 const revision=view?.tavernHelper?.contextRevision;
                 if(revision && helperContextMemo?.revision===revision)return helperContextMemo.context;
@@ -274,18 +304,23 @@
                 // Events and context still wait for load; replies must break that bootstrap dependency.
                 if (records.get(record.id) !== record || (!record.loaded && !["dsh-tavern-helper-response", "dsh-tavern-mvu-dependency-state", "dsh-tavern-mvu-start-cancel"].includes(message.type)) || !record.frame.contentWindow) return;
 				const scoped = Object.assign({},message);
+                let packet;
 				if (scoped.context) {
 					const context = projectTavernScriptContext(Object.assign({}, record.context, scoped.context),Array.from(record.scripts.keys()),record.policy, false);
 					if (message.type === "dsh-tavern-helper-context") {
-						record.contextSender ||= createTavernScriptContextSender();
-						scoped.contextUpdate = record.contextSender.encode(context, message.forceSnapshot);
-						delete scoped.context; delete scoped.forceSnapshot;
-						if (!scoped.contextUpdate) return;
+						record.contextSender ||= createTavernScriptContextSender({deferCommit: true});
+                        packet = message.loadHistory
+                            ? record.contextSender.encode(context, false, message.loadHistory)
+                            : record.contextSender.encode(context, message.forceSnapshot);
+                        if (!packet) return;
+                        scoped.contextUpdate = packet.update;
+						delete scoped.context; delete scoped.forceSnapshot; delete scoped.loadHistory;
 					} else scoped.context = context;
 				}
 				if (scoped.result) scoped.result = projectTavernScriptResult(scoped.result,Array.from(record.scripts.keys()),record.policy);
                 if(delivery&&!delivery.canSend())return;
 				record.frame.contentWindow.postMessage(Object.assign({ token: record.token }, scoped), "*");
+                packet?.commit();
                 delivery?.begin();
 			}
 			function snapshot(context) {
@@ -346,6 +381,7 @@
 			function removeRecord(id, retiringRecords) {
 				const record = records.get(id);
 				if (!record) return;
+                record.loadHistory = null;
                 closeRemoteSpUi(record);
                 record.remoteComposer?.dispose({notify:false});
                 record.releaseDisplayedMessage?.();
@@ -727,6 +763,30 @@
                 armInitializationStage(record,stage,initializationAllowance(record,stage));
             }
             function remoteSpIdentity(record){return {ownerId:record.remoteIdentity?.ownerId,capability:record.remoteIdentity?.capability,chatId:record.context.chatId,lifecycleRevision:Number(record.context.lifecycleRevision||0),sourceDigest:record.scriptSources[0].sourceDigest||record.scriptSources[0].content};}
+            async function readInitialDatabaseSource(record,provider,args,assertCurrent){
+                const scope=record.initialDatabaseScope,attachment=provider.remoteAttached;
+                delete record.initialDatabaseScope;
+                const receipt=await attachment;
+                function check(){
+                    assertCurrent();
+                    for(const target of [record,provider]){
+                        if(records.get(target.id)!==target||target.sessionId!==activeSessionId||target.initializationCancelled||
+                            target.initializationFailed||target.initializationWorkFailed||target.context.chatId!==scope.chatId||
+                            (target.context.branchId||'')!==scope.branchId||Number(target.context.lifecycleRevision||0)!==scope.lifecycleRevision)
+                            throw Error('脚本初始化已失效，原数据库快照未交付');
+                    }
+                    if(record.initializationStage!=='source'||record.subscriptionsReady||provider.remoteAttached!==attachment||
+                        provider.remoteDisposed||provider.remoteCacheRetry||provider.remoteSaveRecoveryRequired||provider.databaseReady!==true||
+                        validateRemoteSpReceipt(provider,receipt))throw Error('原数据库连接已失效，脚本未启动');
+                }
+                check();
+                // Neither the attachment nor its chat-specific result belongs
+                // in the immutable source cache. Keep the original read lane.
+                const result=await invoke('getTavernScriptResource',{...args,initialScriptDatabase:{...scope,...remoteSpIdentity(provider)}},record.sessionId);
+                check();
+                if(!result.initialScriptDatabase?.database)throw Error('原数据库快照回执缺失');
+                return result;
+            }
             async function remoteSpRequest(record,method,args={}){
                 if(records.get(record.id)!==record||record.remoteDisposed)throw Object.assign(Error('SP 界面已退出，操作未完成'),{code:'DSH_TAVERN_RUNTIME_REPLACED'});
                 const expected=remoteSpIdentity(record),controller=new hostWindow.AbortController();
@@ -1062,13 +1122,23 @@
                 const participants=scripts.map(script=>unloadAccess?.participants?.find(p=>p.scriptId===script.id&&p.sourceDigest===(script.sourceDigest||script.content)));
                 const spUnload=participants.length&&participants.every(Boolean)&&unloadAccess.lifecycleRevision===Number(context.lifecycleRevision||0)?{unloadId:unloadAccess.unloadId,participants}:null;
                 const projected = projectTavernScriptContext(context, scripts.map(script => String(script.id)), policy, false);
+                if(projected.database&&projected.databaseInitialized===false&&!record.mvuCoreId&&scripts.length===1&&scripts[0].requiresInitialScriptDatabase)
+                    record.initialDatabaseScope={chatId:projected.chatId,branchId:projected.branchId||'',lifecycleRevision:Number(projected.lifecycleRevision||0)};
                 frame.srcdoc = buildTavernHelperScriptDocument({ ...(spUnload?{spUnload}:{}),token: record.token, scripts: scripts, officialMvu:Boolean(mvuDependency), mvuCoreId:mvuDependency?.id, mvuReady, background:options?.background===true, persistentOwner:options?.persistentOwner===true||options?.spOwned===true||options?.ownedSp===true, relayEvents:true, context: projected, trustedCardMode: trustedCardMode, networkAllowed:policy.capabilities?.includes('network'),assetAccess:policy.assetAccess });
+                if (!options?.background && !options?.persistentOwner && !options?.spOwned && !options?.ownedSp) {
+                    record.loadHistory = scriptHistoryEncoding(projected.messages)?.document?.compact;
+                }
 				frame.addEventListener("load", function () {
 					if (records.get(record.id) !== record) return;
+                    // Do not wait for a capability announcement or reuse it on a reload.
+                    const loadHistory = record.compactHistory === 1 && record.loadHistory &&
+                        Array.from(records.values()).some(peer => peer !== record && !peer.remoteOwner)
+                        ? record.loadHistory : null;
+                    record.loadHistory = null;
 					record.loaded = true;
                     publishMvuDependencyState(record);
 					for (const script of record.scripts.values()) script.loaded = true;
-					post(record, { type: "dsh-tavern-helper-context", context: record.context });
+					post(record, { type: "dsh-tavern-helper-context", context: record.context, loadHistory });
 					if (!record.subscriptionsReady && !record.initializationFailed && !record.mvuLoadState && !record.initializationTimer && !record.mvuDeferredStage && !record.mvuFirstStartWaiting) {
 						record.initializationTimer = hostWindow.setTimeout(function () {
 							settleInitialization(record, new Error("初始化超时（" + String(initializationTimeoutMs) + "ms）"));
@@ -1217,7 +1287,10 @@
                     if(!record.scripts.has(data.scriptId)||!Array.isArray(data.names))return;
                     (record.slashCommands||=new Map()).set(data.scriptId,new Set(data.names.filter(name=>typeof name==='string'&&name.length>0&&!/[\s/|]/.test(name)).map(name=>name.toLowerCase())));return;
                 }
-                if(data.type==='dsh-tavern-helper-initialization-progress'){initializationProgress(record,data.stage);return;}
+                if(data.type==='dsh-tavern-helper-initialization-progress'){
+                    if (!record.loaded && record.loadHistory && data.stage === "dependencies" && data.compactHistory === 1) record.compactHistory = 1;
+                    initializationProgress(record,data.stage);return;
+                }
                 if(data.type==='dsh-tavern-helper-reload-request'){record.reloadRequested=true;reloadWhenIdle(record);return;}
                 if(data.type==='dsh-tavern-helper-download'){if(typeof data.text!=='string'||data.text.length>8_000_000)return;const url=hostWindow.URL.createObjectURL(new hostWindow.Blob([data.text],{type:'application/json;charset=utf-8'})),link=hostDocument.createElement('a');link.href=url;link.download=String(data.filename||'预设.json').replace(/[\\/:*?"<>|]/g,'_');hostDocument.body.appendChild(link);link.click();hostWindow.setTimeout(()=>{link.remove();hostWindow.URL.revokeObjectURL(url)},1000);return;}
                 if(data.type==='dsh-tavern-helper-open-chat'){if(data.targetSessionId)hostWindow.dispatchEvent(new CustomEvent('dsh-tavern-helper-navigate',{detail:{sessionId:data.targetSessionId,mode:data.mode||'story'}}));return;}
@@ -1285,6 +1358,9 @@
 				if (data.type === "dsh-tavern-helper-subscriptions") {
 					record.subscriptions = new Set((Array.isArray(data.names) ? data.names : []).map(String));
 					const statuses = Array.isArray(data.scripts) ? data.scripts : [];
+					// A failed core also counts as finished in the frame's ready
+					// flag. Settle this report once, after applying all script states.
+					let shouldSettle = data.ready === true;
 					for (const status of statuses) {
 						const script = record.scripts.get(String(status && status.id || ""));
 						if (!script) continue;
@@ -1302,7 +1378,7 @@
 							if (script.initializationFailed) {
 								record.mvuLoadState = { phase: "error", canRetry: false, error: mvuInitializationError(record) };
 								onMvuLoadState(record.mvuLoadState);
-								settleInitialization(record);
+								shouldSettle = true;
 							}
 						}
 					}
@@ -1315,10 +1391,10 @@
 						record.initializationFailed = Boolean(record.scripts.get(record.mvuCoreId)?.initializationFailed);
 						record.subscriptionsReady = !record.initializationFailed;
 						if (!record.initializationFailed) resolveError("人物卡共享脚本沙箱", record.initializationErrorAt || record.startedAt);
-						settleInitialization(record);
 					}
+					if (shouldSettle) settleInitialization(record);
 					syncMvuDataReadiness(record);
-					publishMvuDependencyState();
+					if (!shouldSettle) publishMvuDependencyState();
 					if (record.mvuCoreId && record.scripts.get(record.mvuCoreId)?.subscriptionsReady) publishMutation(activeSessionId);
 					return;
 				}
@@ -1483,18 +1559,37 @@
 					if (batch) mutationArgs.operation = { kind: "batch", operations: batch.operations };
 					rpcTask = (record.rpcTail || Promise.resolve()).catch(function () {}).then(function () {
 						if (record.queuedPromptBatch === batch) record.queuedPromptBatch = null;
-						if (records.get(record.id) !== record) throw new Error("脚本运行时已失效");
-                        if (parentEvent?.displayTarget && (!parentEvent.displayTarget.current() || !parentEvent.displayCurrent())) throw new Error('正文显示目标已失效，写入未执行');
-						if (data.eventId && closedEventIds.has(record.id + "\n" + String(data.eventId))) throw new Error("事件已经结束，已拒绝迟到写入");
+                        function assertCurrent() {
+                            if (records.get(record.id) !== record) throw new Error("脚本运行时已失效");
+                            if (parentEvent?.displayTarget && (!parentEvent.displayTarget.current() || !parentEvent.displayCurrent())) throw new Error('正文显示目标已失效，写入未执行');
+                            if (data.eventId && closedEventIds.has(record.id + "\n" + String(data.eventId))) throw new Error("事件已经结束，已拒绝迟到写入");
+                        }
+                        assertCurrent();
+                        if (data.method === "updateTavernHelperPrompts" || data.method === "updateTavernHelperVariables") {
+                            delete mutationArgs.receiptPrefixV1;
+                            const history = helperContextMemo?.history;
+                            if (history && history.rows.length > 1 && history.json.length >= 256 * 1024 &&
+                                options?.background !== true && record.sessionId === activeSessionId &&
+                                !String(transactionEventId).startsWith("mvu:") && (promptOperation || ["chat", "message"].includes(mutationArgs.option?.type)) &&
+                                hostWindow.crypto?.subtle && hostWindow.TextEncoder && !("toJSON" in Object.prototype || "toJSON" in Array.prototype)) {
+                                return invokeWithReceiptHistory(data.method, mutationArgs, record.sessionId, history, assertCurrent);
+                            }
+                        }
 						if(['tavernHelperDatabaseTemplates','commitTavernScriptDatabase','fillTavernScriptDatabase'].includes(data.method)){
                             const operation=data.method==='tavernHelperDatabaseTemplates'?mutationArgs.operation:{kind:data.method==='fillTavernScriptDatabase'?'fill':'mutate',command:mutationArgs.command,expectedRevision:mutationArgs.expectedRevision};
                             const routed=databaseProviders.request(record,{...mutationArgs,operation},{isCurrent:()=>!data.eventId||!closedEventIds.has(record.id+'\n'+String(data.eventId))&&(!parentEvent||pendingEvents.get(record.id+'\n'+String(data.eventId))===parentEvent)&&(!parentEvent?.displayTarget||parentEvent.displayTarget.current()&&parentEvent.displayCurrent())});if(routed)return routed;
                         }
                         if(spOwnedTaskMethods.has(data.method)&&!(options?.persistentOwner===true&&mutationArgs.scriptId==='extension-sp-database'&&record.scripts.size===1&&record.scripts.has('extension-sp-database')))throw Error('SP 持久任务仅允许专用原包执行者调用');
                         if(data.method==='getTavernScriptResource'){
+                            delete mutationArgs.initialScriptDatabase;
+                            const ownSource=record.scriptSources.some(script=>script.id===mutationArgs.scriptId&&script.sourceDigest===mutationArgs.digest);
+                            const provider=ownSource&&record.initialDatabaseScope&&spProvider();
+                            const project=result=>Object.assign({},result,{content:scopeTavernAssetText(rewriteTavernStaticMarkup(result.content),record.policy.assetAccess)});
+                            if(provider?.remoteOwner&&provider!==record&&!data.eventId)
+                                return readInitialDatabaseSource(record,provider,mutationArgs,assertCurrent).then(project);
                             const key=record.sessionId+'\n'+mutationArgs.scriptId+'\n'+String(mutationArgs.digest||'')+'\n'+String(record.policy.assetAccess?.prefix || '');
                             if(!sourceRequests.has(key)){const task=invoke(data.method,mutationArgs,record.sessionId);sourceRequests.set(key,task);task.catch(()=>{if(sourceRequests.get(key)===task)sourceRequests.delete(key);});if(sourceRequests.size>24)sourceRequests.delete(sourceRequests.keys().next().value);}
-                            return sourceRequests.get(key).then(result=>record.scriptSources.some(script=>script.sourceDigest===mutationArgs.digest)?Object.assign({},result,{content:scopeTavernAssetText(rewriteTavernStaticMarkup(result.content),record.policy.assetAccess)}):result);
+                            return sourceRequests.get(key).then(result=>record.scriptSources.some(script=>script.sourceDigest===mutationArgs.digest)?project(result):result);
                         }
                         if(data.method==='tavernSpZeroLayerView'){
                             if(mutationArgs.scriptId!=='extension-sp-database'||!record.scripts.has('extension-sp-database')||record.sessionId!==activeSessionId||mutationArgs.expectedLifecycleRevision!==Number(record.context.lifecycleRevision||0))throw Error('零层显示调用已失效');

@@ -32,6 +32,7 @@ import {projectScriptSettings,assertScriptSettings} from './card-permissions.js'
 import {validateExtensionSettingsPatch} from './tavern-extension-settings.js'
 import {randomUUID} from 'node:crypto'
 import {finishJsonDraft} from './json-draft.js'
+import {projectionVersion} from './dependency-projection-cache.js'
 import {isFrozenJson} from './readonly-json.js'
 import {worldbookSourceKey} from './private-worldbooks.js'
 
@@ -127,7 +128,29 @@ export function createTavernScriptHostAdapter(options = {}) {
     }
   }
 
-  async function updatePrompts(sessionId, operation, expectedLifecycleRevision, eventId) {
+  // Called after authorizeScriptOperation validates the active script. The
+  // script host replaces apiCallOrigin wholesale, including on legacy pages.
+  // Message frames forward arbitrary arguments and have no receipt decoder.
+  function receiptPrefixFromFrame(args) {
+    const id = args?.scriptId
+    if (args?.scriptScope === 'frame' && typeof id === 'string' && id && id !== '__dsh_message__' &&
+        args.apiCallOrigin?.scriptId === id) return args.apiCallOrigin.receiptPrefixV1
+  }
+
+  // Only the exact ordered prefix of this write's own projection may be omitted.
+  // Always send the last floor (including MVU changes) and every other context
+  // field. Neither the requested revision nor a later live read proves equality.
+  function receiptContext(chat, sessionId, receiptPrefixV1) {
+    const context = projectTavernHelperContext(chat, {eager: true})
+    const {chatId, branchId, lifecycleRevision, messages} = context
+    if (typeof receiptPrefixV1 === 'string' && /^[a-f0-9]{64}$/.test(receiptPrefixV1) && messages.length > 1 &&
+        projectionVersion([sessionId, chatId, branchId, lifecycleRevision, messages.slice(0, -1)]) === receiptPrefixV1) {
+      context.messages = {receiptPrefixV1, last: messages.at(-1)}
+    }
+    return context
+  }
+
+  async function updatePrompts(sessionId, operation, expectedLifecycleRevision, eventId, receiptPrefixV1) {
     return serializeMutation('script-prompts:' + sessionId, async function () {
       // Timer/UI work belongs to the live chat, not the MVU event's draft.
       // Only writes carrying its authenticated root event join the transaction.
@@ -135,15 +158,18 @@ export function createTavernScriptHostAdapter(options = {}) {
       const chat = transactionalEvent ? await mutationChat(sessionId, eventId) : await resolveChat(sessionId)
       await assertScriptEnabled(chat)
       if (!mutationIsCurrent(chat, expectedLifecycleRevision)) return staleMutation(chat)
-      if (!mutateScriptPrompts(chat, operation,options.promptLimits)) return { updated: false, context: projectTavernHelperContext(chat) }
+      if (!mutateScriptPrompts(chat, operation,options.promptLimits)) return {
+        updated: false,
+        context: transactionalEvent ? projectTavernHelperContext(chat) : receiptContext(chat, sessionId, receiptPrefixV1)
+      }
       const transactional = transactionalEvent ? transactionResult(sessionId, { type: 'prompts' }, false, eventId) : null
       if (transactional !== null) return transactional
       await options.writeChat(chat, { source: 'tavern-helper.prompts' })
-      return { updated: true, context: projectTavernHelperContext(chat) }
+      return { updated: true, context: receiptContext(chat, sessionId, receiptPrefixV1) }
     })
   }
 
-  async function updateVariables(sessionId, option, variables, expectedLifecycleRevision, eventId, expectedVariables, mutationMode, manualEdit = false) {
+  async function updateVariables(sessionId, option, variables, expectedLifecycleRevision, eventId, expectedVariables, mutationMode, manualEdit = false, receiptPrefixV1) {
     if(manualEdit&&(option?.type!=='message'||expectedVariables===undefined||mutationMode!=='replace'||str(eventId).startsWith('mvu:')))throw Error('人工 MVU 编辑需要最新消息快照及整体替换 CAS')
     const transactionalEvent = str(eventId).startsWith('mvu:')
     let chat = transactionalEvent ? await mutationChat(sessionId, eventId) : await resolveChat(sessionId)
@@ -175,7 +201,7 @@ export function createTavernScriptHostAdapter(options = {}) {
       const saved = options.updateChat
         ? await serializeMutation('helper-floors:'+sessionId,()=>options.updateChat(chat.id,apply,{source:'tavern-helper.variables'}))
         : await serializeMutation('local-variables:'+sessionId,async()=>{const next=await apply(await resolveChat(sessionId));if(!stale)await options.writeChat(next,{source:'tavern-helper.variables'});return next})
-      return stale ? staleMutation(stale) : {updated:true,target,variables:savedVariables,context:projectTavernHelperContext(templateInputView(saved).chat)}
+      return stale ? staleMutation(stale) : {updated:true,target,variables:savedVariables,context:receiptContext(templateInputView(saved).chat, sessionId, receiptPrefixV1)}
     }
     if(option?.type==='preset'||option?.type==='extension') {
       if(transactionalEvent)throw new Error('MVU 结算事务不能修改共享变量')
@@ -362,7 +388,10 @@ export function createTavernScriptHostAdapter(options = {}) {
     await options.worldBooks.migrateChat?.(chat)
     const card = await options.readCard(chat)
     let record = await (options.worldBooks.boundCard||options.worldBooks.bound)(chat.cardPath, card, chat)
-    if(options.resourceLibrary && requestedName && requestedName!=='current' && requestedName!==record?.view?.displayName){const row=await options.resourceLibrary.locate(chat,requestedName);record=await options.worldBooks.getForChat(chat,row.source)}
+    if (options.resourceLibrary && requestedName && requestedName !== 'current' && requestedName !== record?.view?.displayName) {
+      const row = await options.resourceLibrary.locate(chat, requestedName, {current: record})
+      record = await options.worldBooks.getForChat(chat,row.source)
+    }
     if (record === null) throw new Error('当前人物卡没有绑定世界书')
     const name = str(requestedName).trim()
     if (!options.resourceLibrary && name !== '' && name !== 'current' && name !== str(record.view.displayName)) {
@@ -412,14 +441,14 @@ export function createTavernScriptHostAdapter(options = {}) {
     return await serializeMutation(worldbookKey(initial.record), async function () {
       const resolved = await worldbookRecord(sessionId, name)
       if (worldbookIdentity(resolved.record) !== worldbookIdentity(initial.record)) throw new Error('世界书绑定已变化，请重新读取后重试')
-      const currentEntries = projectTavernHelperWorldbook(resolved.record.view).entries
+      const current = projectTavernHelperWorldbook(resolved.record.view)
+      const currentEntries = current.entries
       const requested = expectedEntries !== undefined && !isDeepStrictEqual(currentEntries, expectedEntries)
         ? mergeTavernHelperWorldbookEntries(currentEntries, entries, expectedEntries) : entries
       const operations = replaceTavernHelperWorldbookOperations(resolved.record.view, requested)
-      const updated = operations.length === 0
-        ? resolved.record
-        : await observeResourceSave(resourceSaveSummary('worldbook', resolved.record.localChatId ? 'session' : resolved.record.source.kind === 'card' ? 'card' : 'worldbook', projectTavernHelperWorldbook(resolved.record.view).entries, entries), () => updateBoundWorldbook(resolved, { operations }), summary => options.recordResourceSave?.(sessionId, summary))
-      return { updated: operations.length > 0, createdUids: operations.filter(operation => operation.op === 'add').map(operation => operation.uid), worldbook: projectTavernHelperWorldbook(updated.view) }
+      if (!operations.length) return { updated: false, createdUids: [], worldbook: current }
+      const updated = await observeResourceSave(resourceSaveSummary('worldbook', resolved.record.localChatId ? 'session' : resolved.record.source.kind === 'card' ? 'card' : 'worldbook', currentEntries, entries), () => updateBoundWorldbook(resolved, { operations }), summary => options.recordResourceSave?.(sessionId, summary))
+      return { updated: true, createdUids: operations.filter(operation => operation.op === 'add').map(operation => operation.uid), worldbook: projectTavernHelperWorldbook(updated.view) }
     })
   }
 
@@ -583,7 +612,7 @@ export function createTavernScriptHostAdapter(options = {}) {
     assertTemplateChat(chat)
     const card = await options.readCard(chat)
     const record = await (options.worldBooks.boundCard||options.worldBooks.bound)(chat.cardPath, card, chat)
-    const bookCatalog=options.resourceLibrary?await options.resourceLibrary.catalog(chat):null
+    const bookCatalog = options.resourceLibrary ? await options.resourceLibrary.catalog(chat, {current: record}) : null
     const book = record ? await exportBoundWorldbook(record) : null
     const worldName = str(record?.view?.displayName)
     const extensionSettings = options.fullExtensionSettings ? await options.fullExtensionSettings.read() : {}
@@ -952,6 +981,7 @@ export function createTavernScriptHostAdapter(options = {}) {
     dispatchEvent,
     enqueueDisplayedMessage,startDisplayedMessageWork,
     settleMvuUpdate,
+    receiptPrefixFromFrame,
     updatePrompts,
     updateVariables,
     updateMessages, mutateHistory,

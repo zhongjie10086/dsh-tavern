@@ -7,7 +7,11 @@ const settingsMap={temperature:'temperature',top_p:'top_p',frequency_penalty:'fr
 const nameOf=path=>path.split('/').pop().replace(/\.json$/i,'')
 function orderOf(document){return (document.prompt_order||[]).find(g=>Number(g.character_id)===100001)||(document.prompt_order||[]).at(-1)||{order:[]}}
 export function helperPresetFromNative(document,controls={}){
- const raw=copy(document||{}),refs=orderOf(raw).order||[],byId=new Map((raw.prompts||[]).map(p=>[String(p.identifier||p.id),p])),used=new Set(),occurrences=new Map()
+ const raw=copy(document||{})
+ return projectPreset(raw,controls,copy(raw.extensions||{}))
+}
+function projectPreset(raw,controls={},extensions=raw.extensions||{}){
+ const refs=orderOf(raw).order||[],byId=new Map((raw.prompts||[]).map(p=>[String(p.identifier||p.id),p])),used=new Set(),occurrences=new Map()
  function prompt(p,enabled){const id=String(p.identifier||p.id);const occurrence=(occurrences.get(id)||0)+1;occurrences.set(id,occurrence);const key=id+'#'+occurrence;
   const extra=Object.fromEntries(Object.entries(p).filter(([k])=>!['identifier','id','name','role','enabled','content','injection_position','injection_depth','injection_order'].includes(k)))
   return {id,name:p.name||id,role:p.role||'system',enabled:Object.hasOwn(controls.entries||{},key)?controls.entries[key]:enabled!==false,position:Number(p.injection_position)===1?{type:'in_chat',depth:p.injection_depth??4,order:p.injection_order??100}:{type:'relative'},...(typeof p.content==='string'?{content:p.content}:{}),extra}
@@ -15,7 +19,7 @@ export function helperPresetFromNative(document,controls={}){
  const prompts=refs.map(ref=>{const id=String(ref.identifier);used.add(id);return byId.has(id)?prompt(byId.get(id),ref.enabled):null}).filter(Boolean)
  if(!refs.length)for(const p of raw.prompts||[]){used.add(String(p.identifier||p.id));prompts.push(prompt(p,p.enabled))}
  const settings={};for(const [helper,native]of Object.entries(settingsMap))if(raw[native]!==undefined)settings[helper]=raw[native]
- return {settings,prompts,prompts_unused:(raw.prompts||[]).filter(p=>!used.has(String(p.identifier||p.id))).map(p=>prompt(p,p.enabled)),extensions:copy(raw.extensions||{})}
+ return {settings,prompts,prompts_unused:(raw.prompts||[]).filter(p=>!used.has(String(p.identifier||p.id))).map(p=>prompt(p,p.enabled)),extensions}
 }
 export function nativePresetFromHelper(value,base={}){
  assertPluginJson(value,'Helper 预设');if(value.__dshNativeDocument)base=copy(value.__dshNativeDocument);if(!Array.isArray(value.prompts)||!Array.isArray(value.prompts_unused||[]))throw new Error('预设缺少提示词数组')
@@ -37,8 +41,16 @@ export function nativePresetFromHelper(value,base={}){
 export function createHelperPresetLibrary({presets,chats,store,assertOwner,isBusy=()=>false}){
  const tails=new Map()
  async function read(sessionId,{currentOnly=false}={}){const chat=await chats.forSession(sessionId);if(!chat)throw new Error('请先进入游玩');
-  const snapshot=chat.runtimePresetSnapshot, catalog=currentOnly?{presets:snapshot?.compatibilityPresetDocument?[{path:snapshot.presetPath||'presets/内置设置.json',document:snapshot.compatibilityPresetDocument,valid:true,recognized:true}]:[]}:await (presets.nativeCatalog?presets.nativeCatalog():presets.catalog()),entries=[]
-  for(const item of catalog.presets.filter(p=>p.valid&&p.recognized)){const document=item.document??await presets.readDocument(item.path);if(Array.isArray(document?.prompts))entries.push({name:nameOf(item.path),path:item.path,preset:helperPresetFromNative(document)})}
+  const snapshot=chat.runtimePresetSnapshot, native=!currentOnly&&!!presets.nativeCatalog
+  const catalog=currentOnly?{presets:snapshot?.compatibilityPresetDocument?[{path:snapshot.presetPath||'presets/内置设置.json',document:snapshot.compatibilityPresetDocument,valid:true,recognized:true}]:[]}:await (native?presets.nativeCatalog():presets.catalog()),entries=[]
+  for(const item of catalog.presets.filter(p=>p.valid&&p.recognized)){
+   const document=item.document??await presets.readDocument(item.path)
+   if(!Array.isArray(document?.prompts))continue
+   // A native catalog entry owns a detached JSON tree. The game snapshot
+   // and other providers can share references and still need isolation.
+   const preset=native&&item.document===document?projectPreset(document):helperPresetFromNative(document)
+   entries.push({name:nameOf(item.path),path:item.path,preset})
+  }
   return {advice:{enabled:chat.presetControls?.advice===true,config:chat.presetControls?.adviceConfig||{position:"tail",stripModelAdvice:true,displayAdviceForUser:true}},revision:Number(chat.helperPresetRevision)||0,loadedName:nameOf(chat.runtimePresetSnapshot?.presetPath||'内置设置'),inUse:helperPresetFromNative(chat.runtimePresetSnapshot?.compatibilityPresetDocument,chat.presetControls),entries}
  }
  async function archive(value){const text=JSON.stringify(value),digest=createHash('sha256').update(text).digest('hex'),path='preset-history/'+digest+'.json';await store.updateJson(path,current=>current?undefined:value);return path}

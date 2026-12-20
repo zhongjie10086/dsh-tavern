@@ -26,8 +26,13 @@ function pointerParts(pointer){if(typeof pointer!=='string'||!pointer.startsWith
 function lookup(value,parts){for(const key of parts){if(value===null||typeof value!=='object'||!own(value,key))return undefined;value=value[key]}return value}
 
 export async function readChatRouteManifest(dataRoot,marker){
+ return verifiedRouteManifest(dataRoot,marker)
+}
+async function verifiedRouteManifest(dataRoot,marker,previous){
  const bytes=await readFile(path.join(dataRoot,marker.routeManifest))
  if(pageDigest(bytes)!==marker.routeManifestSha256)throw fail('Immutable route manifest checksum mismatch')
+ // The current file must pass its own checksum even on a warm read.
+ if(previous&&isDeepStrictEqual(previous.marker,marker))return previous.manifest
  const manifest=JSON.parse(bytes)
  if(manifest?.kind!=='tavern-chat-routes-v1'||manifest.migrationId!==marker.migrationId||!manifest.chats||typeof manifest.chats!=='object'||Array.isArray(manifest.chats))throw fail('Invalid selected route manifest')
  return freezeJson(manifest)
@@ -41,11 +46,19 @@ export function createChatRecordsStore(options={}){
  const dataRoot=path.resolve(options.dataRoot||''),legacy=createChatJournalStore(options),pages=createPageChatRecords(options),format=createStorageFormat(dataRoot,{maximumVersion:5}),protectors=sharedProtectors(dataRoot),cache=new Map(),inflight=new Map(),legacySnapshotIds=new WeakMap()
  if(!leases.has(rootKey(dataRoot)))leases.set(rootKey(dataRoot),createMaintenanceGate())
  const lease=leases.get(rootKey(dataRoot))
+ let lastSelection,latestRead
  async function mode(){
+  const request=latestRead={}
   const marker=await format.read()
-  if(![4,5].includes(marker?.formatVersion))return {format:3}
-  const manifest=await readChatRouteManifest(dataRoot,marker)
-  return {format:marker.formatVersion,marker,manifest}
+  if(![4,5].includes(marker?.formatVersion)){
+   if(request===latestRead)lastSelection=undefined
+   return {format:3}
+  }
+  const manifest=await verifiedRouteManifest(dataRoot,marker,lastSelection)
+  const selection={format:marker.formatVersion,marker,manifest}
+  // A slow earlier read can serve its caller but cannot replace a newer selection.
+  if(request===latestRead)lastSelection=selection
+  return selection
  }
  async function selected(id,selection){
   selection ||= await mode()

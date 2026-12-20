@@ -90,8 +90,8 @@ export async function writePageAuthority(files,target,value){
  * contracts. The per-chat route, not pageStore's construction pointer, is the
  * logical authority; a failed mutation can leave only unreachable graph data. */
 export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCodec,promotionOptions={},onMetric,onPageIO}={}){
- const snapshotProofs=new WeakMap(),changeProofs=new WeakMap()
- const root=path.resolve(dataRoot,pageRoot),codec=resourceCodec===false?null:resourceCodec||createChatResourceCodec({dataRoot})
+ const snapshotProofs=new WeakMap(),changeProofs=new WeakMap(),pageReads=new WeakMap()
+ const root=path.resolve(dataRoot,pageRoot),codec=resourceCodec===false?null:resourceCodec||createChatResourceCodec({dataRoot,pageReads})
  const store=createB5ShadowPageStore({root,promotionOptions,onIO:event=>{onPageIO?.(event);onMetric?.(event)}}),files=createDurableFilePromotion(promotionOptions)
  const routePath=id=>path.join(root,canonicalChatId(id),'route.json')
  async function route(chatId,{required=false}={}){
@@ -104,7 +104,7 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
   return value
  }
  function tree(id){
-  const records=new Map()
+  const records=new Map(),verified=new Set()
   function read(ref){
    if(!records.has(ref))records.set(ref,store.readRecord(id,ref))
    return records.get(ref)
@@ -113,7 +113,13 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
    read:ref=>{observe?.(ref);return read(ref)},
    write:()=>{throw Error('Readonly page tree')}
   })
-  return {get:project().get,read,project}
+  async function verify(refs){
+   const pending=refs.filter(ref=>!records.has(ref)&&!verified.has(ref))
+   if(!pending.length)return
+   await store.verifyRecords(id,pending)
+   for(const ref of pending)verified.add(ref)
+  }
+  return {get:project().get,verify,project}
  }
  async function pin(chatId,snapshotId){
   const id=canonicalChatId(chatId),head=await store.readHead(id,{snapshotId})
@@ -131,7 +137,7 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
  // Summaries belong to a verified snapshot, never to a mutable route. They
  // describe the exact ordered roots and all records visited by that page.
  // Check every dependency again through this read's record reader before
- // reusing the JSON. External resources still go through the full decoder.
+ // reusing the JSON. External resources are verified separately on each read.
  async function readHistory(reader,refs,messages,prior){
   const summaries=[]
   let remaining=summaryRecordLimit,reusedPages=0,reusedMessages=0
@@ -141,7 +147,7 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
    const digest=track&&pageDigest(JSON.stringify(refs.slice(start,end)))
    const previous=track&&prior?.summaries[page]
    if(previous&&previous.digest===digest&&previous.records.length<=remaining){
-    for(const ref of previous.records)await reader.read(ref)
+    await reader.verify(previous.records)
     for(let index=start;index<end;index++)messages.push(prior.body.messages[index])
     reusedPages++;reusedMessages+=end-start
     summaries[page]=previous;remaining-=previous.records.length
@@ -209,7 +215,13 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
   const body={};for(const key of pinned.head.metadata.keys)own(body,key,key==='messages'?messages:header[key])
   const encoded=wrapped(pinned,body)
   if(encodedDigest(encoded,prior,summaries)!==pinned.head.metadata.encodedSha256)throw failure('Encoded Chat closure hash mismatch')
+  const resources=resourceCodec===undefined&&pinned.head.metadata.resourceEncoding===3?new Map():undefined
+  if(resources)pageReads.set(body,{
+   base:baseSnapshot,encoded:prior?.body,previous:prior?.resources,next:resources,
+   same:sameOrderedJson,remaining:summaryRecordLimit
+  })
   const chat=await decode(pinned,body);requiredChatStorageContract(chat)
+  pageReads.delete(body)
   if(chat?._storageRevision!==pinned.storageRevision||canonicalChatId(chat.id)!==pinned.id)throw failure('Decoded Chat identity mismatch')
   if(prior)retainHeader(chat,baseSnapshot)
   let snapshot=freezeJson(chat)
@@ -224,7 +236,7 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
     snapshot=freezeJson({...snapshot,messages:sameList?baseSnapshot.messages:retainedMessages})
    }
   }
-  snapshotProofs.set(snapshot,{id:pinned.id,snapshotId:pinned.snapshotId,encoding:pinned.head.metadata.resourceEncoding,headerRef:pinned.head.state.headerRef,body,summaries,messages:messages.map((message,index)=>prior?.messages[index]?.ref===refs[index]?prior.messages[index]:{digest:pageDigest(JSON.stringify(message)),ref:refs[index]})})
+  snapshotProofs.set(snapshot,{id:pinned.id,snapshotId:pinned.snapshotId,encoding:pinned.head.metadata.resourceEncoding,headerRef:pinned.head.state.headerRef,body,summaries,resources,messages:messages.map((message,index)=>prior?.messages[index]?.ref===refs[index]?prior.messages[index]:{digest:pageDigest(JSON.stringify(message)),ref:refs[index]})})
   return snapshot
  }
  function captureChanges(baseSnapshot,value){
@@ -284,6 +296,10 @@ export function createPageChatRecords({dataRoot,pageRoot='chats-v4',resourceCode
    const restored=await readSnapshot(id,snapshotId,reuse?baseSnapshot:undefined)
    if(!sameLogical(restored,value,captured))throw failure('Page Chat roundtrip differs')
    await beforePublish?.({snapshotId})
+   // A header-only edit leaves the history proof unchanged. Offer the verified
+   // new header for the second read, with a fresh reader and no shared I/O.
+   if(resourceCodec===undefined&&incremental&&body.messages===proof.body.messages&&
+      body.timeline?.branchId===baseSnapshot.timeline?.branchId)baseSnapshot=restored
   }
   let result
   if(!previous)result=await store.create(id,{state:{headerRef},metadata,messages:refs.map(ref=>({ref}))},{verifyBeforePublish})

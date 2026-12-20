@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto'
 import {Worker} from 'node:worker_threads'
 import {safeOutboundFetch} from './outbound-network-policy.js'
 import {projectOriginalSpHostScript,installedSpPin} from './sp-current.js'
+import {rememberCompiledMvuPlan} from './mvu-companion-plan.js'
 // Verified against the user's installed shujuku extension git origin.
 export const SP_ORIGINAL_REPOSITORY='https://github.com/AlbusKen/shujuku'
 const digest=text=>createHash('sha256').update(text).digest('hex')
@@ -67,11 +68,20 @@ export function originalExtensionScript(original){
 export function startOriginalScriptCompiler(original,isCurrent){
  const key=scriptKey(original)
  if(scriptCache.has(key))return
+ return startProjectionCompiler(original,result=>{
+  const script=result?.script
+  if(script?.id!=='extension-sp-database'||typeof script.content!=='string'||!script.content||!isCurrent()||scriptCache.has(key))return
+  rememberScript(key,script)
+  rememberCompiledMvuPlan(script.content,result.plan)
+ })
+}
+
+export function startProjectionCompiler(workerData,publish){
  let worker
  try{
-  worker=new Worker(new URL('./tavern-original-compiler.js',import.meta.url),{workerData:original,execArgv:[],env:{}})
+  worker=new Worker(new URL('./tavern-original-compiler.js',import.meta.url),{workerData,execArgv:[],env:{}})
  }catch{return}
- let finish,script,cancelled=false
+ let finish,output,cancelled=false
  const ready=new Promise(resolve=>{finish=resolve})
  const cancel=()=>{
   if(cancelled)return
@@ -81,12 +91,12 @@ export function startOriginalScriptCompiler(original,isCurrent){
   finish()
  }
  const timer=setTimeout(cancel,10000).unref()
- worker.once('message',result=>{script=result})
+ worker.once('message',result=>{output=result})
  worker.once('messageerror',cancel)
  worker.once('error',cancel)
  worker.once('exit',code=>{
   clearTimeout(timer)
-  if(!cancelled&&code===0&&script?.id==='extension-sp-database'&&typeof script.content==='string'&&script.content&&isCurrent()&&!scriptCache.has(key))rememberScript(key,script)
+  if(!cancelled&&code===0&&output!==undefined)publish(output)
   finish()
  })
  worker.unref()

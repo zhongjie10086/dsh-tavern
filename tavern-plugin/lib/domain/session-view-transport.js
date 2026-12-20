@@ -1,35 +1,29 @@
 import {regexScriptsOf} from './card-extension-reading.js'
 import {isDeepStrictEqual} from 'node:util'
 import {applyJsonChangesShared,diffJson} from './json-mutation.js'
-import {immutableJsonSnapshot} from './json-draft.js'
 import {freezeJson,jsonBytes,isFrozenJson} from './readonly-json.js'
 import {projectionVersion} from './dependency-projection-cache.js'
 
 const put=(target,key,value)=>Object.defineProperty(target,key,{value,enumerable:true,writable:true,configurable:true})
 
 // Only the fields removed here are independent of the surrounding string table.
-function compactMessages(input,helperVariables) {
- const aliases={helperSwipes:[]}
- let rows=input.map((row,index)=>{
-  if(typeof row.message!=='string'||row.swipes?.length!==1||row.swipes[0]!==row.message)return row
-  aliases.helperSwipes.push(index);return{...row,swipes:[]}
+function compactMessages(input) {
+ const aliases={helperSwipes:[],helperVariables:[],helperData:[]},seen=new WeakMap()
+ const rows=input.map((row,index)=>{
+  let next=row
+  if(typeof row.message==='string'&&row.swipes?.length===1&&row.swipes[0]===row.message){
+   aliases.helperSwipes.push(index);next={...next,swipes:[]}
+  }
+  const selected=row.swipes_data?.[row.swipe_id]
+  if(selected&&row.variables===selected){const {variables,...rest}=next;next=rest;aliases.helperVariables.push(index)}
+  if(Array.isArray(row.swipes_data))next={...next,swipes_data:row.swipes_data.map((value,swipe)=>{
+   if(!isFrozenJson(value))return value
+   const source=seen.get(value)
+   if(source){aliases.helperData.push([index,swipe,...source]);return null}
+   seen.set(value,[index,swipe]);return value
+  })}
+  return next
  })
- if(helperVariables){
-  aliases.helperVariables=[];aliases.helperData=[]
-  const seen=new WeakMap()
-  rows=rows.map((row,index)=>{
-   let nextRow=row
-   const selected=row.swipes_data?.[row.swipe_id]
-   if(selected&&row.variables===selected){const {variables,...rest}=nextRow;nextRow=rest;aliases.helperVariables.push(index)}
-   if(Array.isArray(row.swipes_data))nextRow={...nextRow,swipes_data:row.swipes_data.map((value,swipe)=>{
-    if(!isFrozenJson(value))return value
-    const source=seen.get(value)
-    if(source){aliases.helperData.push([index,swipe,...source]);return null}
-    seen.set(value,[index,swipe]);return value
-   })}
-   return nextRow
-  })
- }
  return {rows,aliases}
 }
 function compactReplies(input) {
@@ -40,10 +34,10 @@ function compactReplies(input) {
  })
  return {rows,aliases}
 }
-function prepareRows(input,cache,build,aliases,helperVariables){
+function prepareRows(input,cache,build,aliases){
  let prepared=cache.get(input)
  if(!prepared){
-  prepared=build(input,helperVariables)
+  prepared=build(input)
   if(isFrozenJson(input))cache.set(input,freezeJson(prepared))
  }
  Object.assign(aliases,prepared.aliases)
@@ -108,36 +102,31 @@ function compactStrings(input,aliases,cache){
  return visit(input)
 }
 
-function compact(view,protocol,cache,priorStrings) {
+function compact(view,cache,priorStrings) {
  if(!view)return{view,aliases:{helperSwipes:[],replyText:[]}}
  const aliases={helperSwipes:[],replyText:[]},next={...view}
  const messages=view.tavernHelper?.messages
  if(Array.isArray(messages))next.tavernHelper={...view.tavernHelper,
-  messages:prepareRows(messages,protocol===5?cache.messages5:cache.messages,compactMessages,aliases,protocol===5)}
+  messages:prepareRows(messages,cache.messages,compactMessages,aliases)}
  if(Array.isArray(view.replyProjections))next.replyProjections=prepareRows(view.replyProjections,cache.replies,compactReplies,aliases)
- if(protocol>=4){
-  aliases.objects=[]
-  function share(target,source,left,right){
-   if(left===undefined||!isDeepStrictEqual(left,right))return
-   let cursor=next
-   for(const key of target.slice(0,-1)){cursor[key]={...cursor[key]};cursor=cursor[key]}
-   delete cursor[target.at(-1)];aliases.objects.push([target,source])
-  }
-  share(['tavernHelperWorldbook'],['tavernHelper','worldbook'],view.tavernHelperWorldbook,view.tavernHelper?.worldbook)
-  if(Array.isArray(view.tavernStatusViews))share(['tavernStatusView'],['tavernStatusViews',0],view.tavernStatusView,view.tavernStatusViews[0])
-  const raw=view.tavernHelper?.extensionSettings?.regex,global=view.tavernHelper?.regexScripts?.global
-  if(Array.isArray(raw)&&isDeepStrictEqual(regexScriptsOf({regex_scripts:raw}),global)){
-   next.tavernHelper={...next.tavernHelper,regexScripts:{...next.tavernHelper.regexScripts}};delete next.tavernHelper.regexScripts.global;aliases.globalRegex=true
-  }else share(['tavernHelper','extensionSettings','regex'],['tavernHelper','regexScripts','global'],view.tavernHelper?.extensionSettings?.regex,view.tavernHelper?.regexScripts?.global)
+ aliases.objects=[]
+ function share(target,source,left,right){
+  if(left===undefined||!isDeepStrictEqual(left,right))return
+  let cursor=next
+  for(const key of target.slice(0,-1)){cursor[key]={...cursor[key]};cursor=cursor[key]}
+  delete cursor[target.at(-1)];aliases.objects.push([target,source])
  }
- if(protocol>=3){
-  aliases.strings=[]
-  const output=compactStrings(next,aliases.strings,cache.strings)
-  // Equal paths have identical wire cost and produce no mutations.
-  if(priorStrings&&isDeepStrictEqual(aliases.strings,priorStrings))aliases.strings=priorStrings
-  return freezeJson({view:output,aliases})
- }
- return immutableJsonSnapshot({view:next,aliases})
+ share(['tavernHelperWorldbook'],['tavernHelper','worldbook'],view.tavernHelperWorldbook,view.tavernHelper?.worldbook)
+ if(Array.isArray(view.tavernStatusViews))share(['tavernStatusView'],['tavernStatusViews',0],view.tavernStatusView,view.tavernStatusViews[0])
+ const raw=view.tavernHelper?.extensionSettings?.regex,global=view.tavernHelper?.regexScripts?.global
+ if(Array.isArray(raw)&&isDeepStrictEqual(regexScriptsOf({regex_scripts:raw}),global)){
+  next.tavernHelper={...next.tavernHelper,regexScripts:{...next.tavernHelper.regexScripts}};delete next.tavernHelper.regexScripts.global;aliases.globalRegex=true
+ }else share(['tavernHelper','extensionSettings','regex'],['tavernHelper','regexScripts','global'],view.tavernHelper?.extensionSettings?.regex,view.tavernHelper?.regexScripts?.global)
+ aliases.strings=[]
+ const output=compactStrings(next,aliases.strings,cache.strings)
+ // Equal paths have identical wire cost and produce no mutations.
+ if(priorStrings&&isDeepStrictEqual(aliases.strings,priorStrings))aliases.strings=priorStrings
+ return freezeJson({view:output,aliases})
 }
 
 // Userscripts observe insertion order via localStorage.key() and Object.keys().
@@ -183,7 +172,7 @@ function diffBundle(before,after){
 
 /** Process-local, session-scoped wire baselines. Eviction always falls back to a full snapshot. */
 export function createSessionViewTransport({maxEntries=8,maxBytes=64*1024*1024}={}) {
- const branches={messages:new WeakMap(),messages5:new WeakMap(),replies:new WeakMap(),strings:new WeakMap()}
+ const branches={messages:new WeakMap(),replies:new WeakMap(),strings:new WeakMap()}
  const prepared=new Map();let preparations=0,preparationHits=0
  // Alias sources/targets must rebuild even when a malformed or legacy value is scalar.
  const movable=(key,value,helper=false)=>!(helper?key==='worldbook':['tavernHelperWorldbook','tavernStatusView','tavernStatusViews'].includes(key))&&scalar(value)
@@ -205,27 +194,41 @@ export function createSessionViewTransport({maxEntries=8,maxBytes=64*1024*1024}=
   }
   return out
  }
- const entries=new Map(),encoded=new WeakMap(),encoded3=new WeakMap(),encoded4=new WeakMap(),encoded5=new WeakMap();let bytes=0
+ const entries=new Map(),encoded=new WeakMap();let bytes=0
  function respond(sessionId,view,args={}) {
-  const version=projectionVersion(view)
-  if(args.ifVersion===version)return{unchanged:true,version}
-  const protocol=args.viewProtocol
-  if(protocol!==2&&protocol!==3&&protocol!==4&&protocol!==5)return{view,version}
-  const cache=protocol===5?encoded5:protocol===4?encoded4:protocol===3?encoded3:encoded
-  let bundle=isFrozenJson(view)?cache.get(view):null
-  const preparedKey=JSON.stringify([sessionId,protocol])
-  if(!bundle){
-   const old=prepared.get(preparedKey),previous=old?.view.deref(),priorBundle=old?.bundle.deref()
-   if(isFrozenJson(view)&&previous&&priorBundle&&compatible(previous,view)){
-    bundle=freezeJson({view:overlay(priorBundle.view,view),aliases:priorBundle.aliases});preparationHits++
-   }else{bundle=compact(view,protocol,branches,priorBundle?.aliases.strings);preparations++}
-   if(isFrozenJson(view))cache.set(view,bundle)
+  const {viewProtocol,ifVersion}=args
+  if(viewProtocol!==5){
+   const version=projectionVersion(view)
+   if(viewProtocol===undefined&&ifVersion===version)return{unchanged:true,version}
+   return{view,version}
   }
-  const key=JSON.stringify([sessionId,protocol,version]),base=entries.get(JSON.stringify([sessionId,protocol,args.ifVersion])),size=jsonBytes(bundle)
-  let result={...bundle,version,viewEncoding:protocol}
-  if(base){const patch={baseVersion:args.ifVersion,changes:diffBundle(base.bundle,bundle)};if(jsonBytes(patch)<size)result={patch,version,viewEncoding:protocol}}
-  if(size<=maxBytes&&maxEntries>0){const old=entries.get(key);if(old){bytes-=old.size;entries.delete(key)}while(entries.size&&(entries.size>=maxEntries||bytes+size>maxBytes)){const first=entries.keys().next().value;bytes-=entries.get(first).size;entries.delete(first)}entries.set(key,{bundle,size});bytes+=size
-   if(isFrozenJson(view)){prepared.delete(preparedKey);while(prepared.size>=maxEntries)prepared.delete(prepared.keys().next().value);prepared.set(preparedKey,{view:new WeakRef(view),bundle:new WeakRef(bundle)})}
+  const frozen=isFrozenJson(view)
+  let bundle=frozen&&encoded.get(view)
+  if(!bundle){
+   // Validate mutable caller input before walking it or publishing any cache
+   // entries. The production projection cache already owns immutable JSON.
+   if(!frozen)JSON.stringify(view)
+   const old=prepared.get(sessionId),previous=old?.view.deref(),priorBundle=old?.bundle.deref()
+   if(frozen&&previous&&priorBundle&&compatible(previous,view)){
+    bundle=freezeJson({view:overlay(priorBundle.view,view),aliases:priorBundle.aliases});preparationHits++
+   }else{bundle=compact(view,branches,priorBundle?.aliases.strings);preparations++}
+   if(frozen)encoded.set(view,bundle)
+  }
+  // Equal plain views can have different variable aliases after eviction or
+  // restart. Patch only the exact compact JSON, including the alias layout.
+  // The prefix also separates old pages' unqualified plain-view digests.
+  const version='5:'+projectionVersion(bundle)
+  if(ifVersion===version)return{unchanged:true,version}
+  const key=JSON.stringify([sessionId,version]),cached=entries.get(key)
+  const base=typeof ifVersion==='string'&&entries.get(JSON.stringify([sessionId,ifVersion])),size=cached?.size??jsonBytes(bundle)
+  let result={...bundle,version,viewEncoding:5}
+  if(base){const patch={baseVersion:ifVersion,changes:diffBundle(base.bundle,bundle)};if(jsonBytes(patch)<size)result={patch,version,viewEncoding:5}}
+  if(cached){
+   entries.delete(key);entries.set(key,cached)
+  }else if(size<=maxBytes&&maxEntries>0){
+   while(entries.size&&(entries.size>=maxEntries||bytes+size>maxBytes)){const first=entries.keys().next().value;bytes-=entries.get(first).size;entries.delete(first)}
+   entries.set(key,{bundle,size});bytes+=size
+   if(frozen){prepared.delete(sessionId);while(prepared.size>=maxEntries)prepared.delete(prepared.keys().next().value);prepared.set(sessionId,{view:new WeakRef(view),bundle:new WeakRef(bundle)})}
   }
   return result
  }

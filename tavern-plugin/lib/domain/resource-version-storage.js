@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-import {createContentResourceStore,contentReference} from './content-resource-store.js'
+import {createContentResourceStore,contentReference,createResourceVerifier,validResourceDigest} from './content-resource-store.js'
 import {finishJsonDraft} from './json-draft.js'
 import {freezeJson} from './readonly-json.js'
 
@@ -10,7 +10,10 @@ const location=sha=>'resource-versions/'+sha+'.json'
 const own=(value,key)=>object(value)&&Object.hasOwn(value,key)
 const kinds=new Set(['preset','scripts','script-history','worldbooks','card-context'])
 export const versionOverlay=value=>plain(value)&&value.$dshResourceOverlay===1&&kinds.has(value.kind)
-function invalid(ref,message){return Object.assign(Error(message+'：'+location(ref?.sha256||'unknown')+'；请恢复包含 resource-versions 和 chat-resources 的配套完整备份'),{code:'DSH_RESOURCE_VERSION_INVALID',resourcePath:location(ref?.sha256||'unknown')})}
+function invalid(ref,message){
+ const resourcePath=location(validResourceDigest(ref?.sha256)?ref.sha256:'[invalid-reference]')
+ return Object.assign(Error(message+'：'+resourcePath+'；请恢复包含 resource-versions 和 chat-resources 的配套完整备份'),{code:'DSH_RESOURCE_VERSION_INVALID',resourcePath})
+}
 
 // Separate only fields whose storage role is known. Variable names/content are
 // never used to infer story state. Unknown worldbook fields remain in the overlay.
@@ -90,45 +93,55 @@ function applyOverlay(input,rows,ref){
  * resource kind. Following/pinning remains a game binding policy; loading a save
  * never silently resolves a newer public resource or changes its plot state. */
 export function createResourceVersionStorage(store){
- const resources=createContentResourceStore(store),verified=new WeakSet()
+ const resources=createContentResourceStore(store),matches=createResourceVerifier()
  const decodedWorldbooks=new WeakMap()
- async function encode(kind,input,previous){
+ async function encode(kind,input,previous,context={objects:new Map()}){
   if(!kinds.has(kind))throw Error('未知资源版本类别')
   if(input===undefined||input===null)return input
-  const value=finishJsonDraft(input),parts=split(kind,value),context={objects:new Map(),versions:new Map()}
+  const value=finishJsonDraft(input),parts=split(kind,value)
   const prior=kind==='worldbooks'&&decodedWorldbooks.get(previous)
   let sha256
   if(prior&&sameWorldbookDefinition(prior.definition,parts.base)&&await readVersion(prior.ref,context,false,true)){
    sha256=prior.ref.sha256
   }else{
-   const definition=await resources.save(parts.base,{},context.objects),record={$dshResourceVersion:1,kind,definition,reference:definition!==parts.base&&contentReference(definition)}
+   const definition=await resources.save(parts.base,{explicitLinks:true},context.objects),record={$dshResourceVersion:1,kind,definition,reference:definition!==parts.base&&contentReference(definition)}
    sha256=hash(record)
    const ref={kind,sha256}
    if(await readVersion(ref,context,false,true)===undefined){
+    context.objects.clear()
     await store.updateJson(location(sha256),previous=>{if(previous!==undefined&&hash(previous)!==sha256)throw invalid(ref,'资源版本校验失败');return previous===undefined?record:undefined})
-    context.versions.delete(sha256)
    }
   }
-  const overrides=await resources.save(parts.overrides,{},context.objects)
+  const overrides=await resources.save(parts.overrides,{explicitLinks:true},context.objects)
   return {$dshResourceOverlay:1,kind,version:sha256,overrides,overrideReference:overrides!==parts.overrides&&contentReference(overrides)}
  }
- async function readVersion(ref,context,expand=true,allowMissing=false){
-  if(!/^[a-f0-9]{64}$/.test(ref.sha256||''))throw invalid(ref,'资源版本编号无效')
-  if(context&&!context.versions.has(ref.sha256))context.versions.set(ref.sha256,store.readReadonly(location(ref.sha256)))
-  const row=await (context?context.versions.get(ref.sha256):store.readReadonly(location(ref.sha256)))
+ async function versionRecord(ref,context,allowMissing=false){
+  if(!validResourceDigest(ref.sha256))throw invalid(ref,'资源版本编号无效')
+  const key=location(ref.sha256)
+  context?.objects.observe?.(key,ref.sha256,ref.kind)
+  if(context&&!context.objects.has(key))context.objects.set(key,store.readReadonly(location(ref.sha256)))
+  const row=await (context?context.objects.get(key):store.readReadonly(location(ref.sha256)))
   if(row===undefined&&allowMissing)return undefined
-  if(!plain(row)||row.$dshResourceVersion!==1||row.kind!==ref.kind||!own(row,'definition')||!verified.has(row)&&hash(row)!==ref.sha256)throw invalid(ref,'资源版本缺失或校验失败')
-  verified.add(row)
+  if(!plain(row)||row.$dshResourceVersion!==1||row.kind!==ref.kind||!own(row,'definition')||!matches(row,ref.sha256))throw invalid(ref,'资源版本缺失或校验失败')
+  if(row.reference!==undefined&&typeof row.reference!=='boolean'||row.reference&&!contentReference(row.definition))throw invalid(ref,'资源版本定义引用损坏')
+  return row
+ }
+ async function readVersion(ref,context,expand=true,allowMissing=false){
+  const row=await versionRecord(ref,context,allowMissing)
+  if(row===undefined)return undefined
   if(!expand){if(row.reference)await resources.verify(row.definition,new Set(),context?.objects);return row}
   return row.reference?await resources.load(row.definition,new Set(),context?.objects):structuredClone(row.definition)
  }
  async function decode(value,kind,context){
   if(!versionOverlay(value)||value.kind!==kind)throw invalid({sha256:value?.version},'资源版本类别或覆盖格式无效')
-  const ref={kind,sha256:value.version},definition=await readVersion(ref,context)
+  const ref={kind,sha256:value.version}
+  if(value.overrideReference!==undefined&&typeof value.overrideReference!=='boolean'||value.overrideReference&&!contentReference(value.overrides))throw invalid(ref,'资源本局改动引用损坏')
+  const definition=await readVersion(ref,context)
   const overrides=value.overrideReference?await resources.load(value.overrides,new Set(),context?.objects):structuredClone(value.overrides)
   const result=applyOverlay(definition,overrides,ref)
   if(kind==='worldbooks'&&plain(result))decodedWorldbooks.set(result,{definition,ref})
   return result
  }
- return {encode,decode}
+ async function verifyLeaf(sha256,kind){await versionRecord({sha256,kind})}
+ return {encode,decode,verifyLeaf}
 }

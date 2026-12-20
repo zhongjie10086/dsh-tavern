@@ -9,7 +9,8 @@ function mapFrom(named,name,method='get'){
  return unique([...new Set(calls.map(n=>n.callee.object.name))],name+'.'+method)
 }
 
-// Keep the upstream queue, timer delays, cancellation and captured scope guards.
+// Keep the upstream queue, cancellation and captured scope guards. Only the
+// first two startup timers can be released by a matching host readiness signal.
 // Only the verified persistence pipeline participates in the host's drain ledger.
 export function adaptSpWork(ctx){
  // Preserve preorder and every duplicate, including named expressions nested
@@ -70,12 +71,54 @@ export function adaptSpWork(ctx){
  const startupHydration=unique(timers.filter(timer=>nodes(timer.arguments[0],n=>callNamed(n,'reconcileCurrentChatFillModeOnOpen_ACU')).length),'initial chat hydration handoff')
  const hydrationCallback=startupHydration.arguments[0]
  if(!hydrationCallback.async||hydrationCallback.params.length!==0)throw Error('SP 初始聊天水合回调参数改变')
+ // A fresh chat can connect before the 1s timer (or the chat-id poll)
+ // fires. The listener otherwise disables initWithChatIdSafely and cancels
+ // the only producer of the restore receipt. Wait only if it would cancel
+ // an outstanding handoff. The upstream callbacks clear their own handles
+ // before entering the restore, so in-flight work stays concurrent.
+ const listener=unique(nodes(main,n=>n.type==='CallExpression'&&n.callee.property?.name==='on'&&
+  n.arguments[0]?.property?.name==='CHAT_CHANGED'),'chat change listener').arguments[1]
+ if(!listener?.async||listener.body.type!=='BlockStatement'||!nodes(listener,n=>n===startupHydration).length)throw Error('SP 变更监听器形态改变')
+ function startupHandle(schedule,cancel){
+  const binding=unique(nodes(main,n=>n.type==='AssignmentExpression'&&callNamed(n.right,schedule)&&
+   nodes(n.right.arguments[0],c=>callNamed(c,'initWithChatIdSafely')).length),schedule+' startup binding')
+  const handle=binding.left.name
+  if(!handle||!nodes(binding.right.arguments[0],n=>n.type==='AssignmentExpression'&&n.left.name===handle&&n.right.value===null).length)throw Error('SP 启动定时器交接改变')
+  unique(nodes(listener,n=>callNamed(n,cancel)&&n.arguments[0]?.name===handle),cancel+' startup cancellation')
+  return handle
+ }
+ const restoreHandle=startupHandle('setTimeout','clearTimeout'),pollHandle=startupHandle('setInterval','clearInterval')
+ ctx.insert(listener.body.start+1,`if(${restoreHandle}!==null||${pollHandle}!==null)await __dshSpStartupReady;`)
  // The first formal CHAT_CHANGED registers a second delayed startup writer.
  // Its own local failure observer is a no-op for every later chat change.
  ctx.replace(hydrationCallback.start,hydrationCallback.body.start,'async(__dshSpStartupFailure)=>')
  const hydrationCatch=unique(nodes(hydrationCallback,n=>n.type==='CatchClause'&&ctx.text(n.body).includes('CHAT_CHANGED 延迟刷新失败')),'chat hydration error boundary')
  if(hydrationCatch.param?.type!=='Identifier')throw Error('SP 初始聊天水合错误绑定改变')
  ctx.insert(hydrationCatch.body.start+1,`__dshSpStartupFailure(${hydrationCatch.param.name});`)
+ // Both restores need their own merge, worldbook synchronization, UI update
+ // and callbacks. Tag just these calls and check visibility *after* the last
+ // notification, where the upstream frontend readback delay actually begins.
+ for(const [owner,option] of [[startup,'__dshSpRestoreView'],[hydrationCallback,'__dshSpStartupFailure.view']]){
+  const call=unique(nodes(owner,n=>callNamed(n,'refreshMergedDataAndNotifyWithUI_ACU')),'startup UI refresh')
+  if(call.arguments.length)throw Error('SP 启动刷新参数改变')
+  ctx.insert(call.end-1,option)
+ }
+ // The public refresh rebuilds its options before the merge. Preserve that
+ // expression for every caller except the owner's one-shot startup argument.
+ const refresh=unique(all.filter(n=>n.type==='Property'&&n.key.name==='refreshDataAndWorldbook'),'public refresh').value
+ const explicit=unique(nodes(refresh,n=>n.type==='AwaitExpression'&&callNamed(n.argument,'refreshMergedDataAndNotifyWithUI_ACU')),'public UI refresh').argument
+ const input=refresh.params?.[0],readback=explicit.arguments[0]
+ if(!refresh.async||refresh.params.length!==1||input.type!=='Identifier'||explicit.arguments.length!==1||
+    readback.type!=='ConditionalExpression'||readback.alternate.type!=='ObjectExpression'||readback.alternate.properties.length||
+    !nodes(readback.test,n=>n.type==='MemberExpression'&&n.object.name===input.name&&n.property.name==='awaitFrontendReadback').length)throw Error('SP 显式刷新参数改变')
+ ctx.insert(readback.start,`__dshClaimSpRefresh(${input.name})?__dshSpRefreshView:`)
+ const ui=named('refreshMergedDataAndNotifyWithUI_ACU')
+ const wait=unique(nodes(ui,n=>n.type==='AwaitExpression'&&n.argument.type==='NewExpression'&&nodes(n,c=>callNamed(c,'setTimeout')&&c.arguments[1]?.value===800).length),'frontend readback delay')
+ const guard=unique(nodes(ui,n=>n.type==='LogicalExpression'&&n.operator==='&&'&&n.right===wait),'frontend readback guard')
+ const option=ui.params[0]?.left?.properties?.find(p=>p.key.name==='awaitFrontendReadback')?.value
+ if(option?.left?.type!=='Identifier'||option.right?.operator!=='!'||option.right.argument?.value!==0||
+    guard.left.operator!=='&&'||guard.left.right?.name!==option.left.name)throw Error('SP 前端回读开关改变')
+ ctx.insert(wait.start,'__dshSpWaitForView(arguments[0])&&')
  // Completion jobs can run after their event listener has returned.
  // Admit the 0ms handoff immediately, and retain each original concurrent job
  // through settlement before the event owner may retire its scope or realm.
@@ -155,23 +198,72 @@ export function adaptSpWork(ctx){
  __dshSpStartupReady.catch(()=>{});
  function __dshCompleteSpStartup(error){if(__dshSpStartupStatus!=='pending')return;if(error){__dshSpStartupStatus='failed';__dshRejectSpStartup(error)}else{__dshSpStartupStatus='ready';__dshResolveSpStartup()}}
  function __dshObserveSpStartup(promise){Promise.resolve(promise).then(()=>__dshCompleteSpStartup(),error=>__dshCompleteSpStartup(error));return promise;}
+ const __dshSpRestoreView={},__dshSpChatView={},__dshSpRefreshView={};
+ let __dshSpRefreshToken;
+ function __dshClaimSpRefresh(option){
+  if(!option||option!==__dshSpRefreshToken)return false;
+  __dshSpRefreshToken=null;
+  return true;
+ }
+ function __dshSpWaitForView(option){
+  if(option===__dshSpRefreshView)return __dshSpChatView.hidden()!==true||__dshSpStartupStatus==='failed'||
+   __dshSpStartupHydrationStatus==='failed'||getUiSurface_ACU()?.isVisualizerActive?.()===true;
+  return (option!==__dshSpRestoreView&&option!==__dshSpChatView)||option.hidden?.()!==true;
+ }
  let __dshSpStartupHydration=null,__dshSpStartupHydrationStatus='unregistered';
  function __dshScheduleSpStartupHydration(work,delay,source='startupHydration'){
   if(__dshSpStartupHydration)return __dshScheduleSpWork(()=>work(()=>{}),delay,source);
   let resolve,reject,done=false;__dshSpStartupHydrationStatus='pending';
   __dshSpStartupHydration=new Promise((yes,no)=>{resolve=yes;reject=no});__dshSpStartupHydration.catch(()=>{});
   const finish=error=>{if(done)return;done=true;if(error){__dshSpStartupHydrationStatus='failed';reject(error)}else{__dshSpStartupHydrationStatus='ready';resolve()}};
+  finish.view=__dshSpChatView;
   return __dshScheduleSpWork(async()=>{try{await work(finish);finish()}catch(error){finish(error);throw error}},delay,source);
  }
  const __dshSpWork=new Set();let __dshSpDrains=0;
  function __dshBeginSpWork(source='tracked'){let resolve,done=false;const entry={source,done:false,settled:new Promise(r=>{resolve=r})};__dshSpWork.add(entry);return error=>{if(done)return;done=true;entry.done=true;entry.error=error;resolve(error);if(!error&&${ctx.hostName}.__dshAwaitOriginalWork===false&&!__dshSpDrains)__dshSpWork.delete(entry)};}
  function __dshTrackSpWork(promise){const finish=__dshBeginSpWork();Promise.resolve(promise).then(()=>finish(),error=>finish(error));return promise;}
  const __dshSpTimers=new Map();
- function __dshScheduleSpWork(work,delay,source='timer',eventType,...args){const finish=__dshBeginSpWork(source),entry={running:false,finish,source,delay,eventType:['MESSAGE_RECEIVED','CHARACTER_MESSAGE_RENDERED','GENERATION_ENDED'].includes(eventType)?eventType:'unknown',scheduledEpoch:Date.now()};const timer=setTimeout(async()=>{entry.running=true;try{await work(...args);finish()}catch(error){finish(error);if(${ctx.hostName}.__dshAwaitOriginalWork===false&&!__dshSpDrains)throw error}finally{__dshSpTimers.delete(timer)}},delay);__dshSpTimers.set(timer,entry);return timer;}
+ const __dshSpStartupTimers={startupRestore:null,startupHydration:null};
+ function __dshScheduleSpWork(work,delay,source='timer',eventType,...args){
+  const finish=__dshBeginSpWork(source),entry={running:false,finish,source,delay,eventType:['MESSAGE_RECEIVED','CHARACTER_MESSAGE_RENDERED','GENERATION_ENDED'].includes(eventType)?eventType:'unknown',scheduledEpoch:Date.now()};
+  const run=async(released=false)=>{
+   if(entry.run)__dshSpStartupTimers[source]??=released?'host':'timer';
+   entry.running=true;try{await work(...args);finish()}catch(error){finish(error);if(${ctx.hostName}.__dshAwaitOriginalWork===false&&!__dshSpDrains)throw error}finally{__dshSpTimers.delete(timer)}
+  };
+  const timer=setTimeout(run,delay);__dshSpTimers.set(timer,entry);
+  if(source==='startupRestore'||source==='startupHydration'){
+   entry.run=()=>run(true);
+   entry.scope=getCurrentIsolationKey_ACU();
+  }
+  return timer;
+ }
+ function __dshReleaseSpStartup(source,hidden){
+  const view=source==='startupRestore'?__dshSpRestoreView:source==='startupHydration'?__dshSpChatView:null;
+  if(!view||view.hidden||typeof hidden!=='function')return;
+  if((view===__dshSpRestoreView?__dshSpStartupStatus:__dshSpStartupHydrationStatus)!=='pending')return;
+  const matches=[...__dshSpTimers].filter(([,entry])=>entry.source===source);
+  if(matches.length!==1)return;
+  const [timer,entry]=matches[0],scope=entry.scope;
+  const eligible=()=>scope===getCurrentIsolationKey_ACU()&&hidden()===true;
+  if(!eligible())return;
+  view.hidden=eligible;
+  // Keep the task boundary. In particular the host's explicit refresh starts
+  // before the chat callback applies its own template. Leave the native timer
+  // armed if the host, settings or chat are no longer ready on that turn.
+  if(!entry.running)setTimeout(()=>{
+   if(__dshSpTimers.get(timer)!==entry||entry.running||!eligible()||isSettingsDeferredLoadPending_ACU()||!hasActiveChatMessages_ACU())return;
+   clearTimeout(timer);return entry.run();
+  },0);
+  if(view===__dshSpChatView&&typeof scope==='string'&&getUiSurface_ACU()?.isVisualizerActive?.()!==true){
+   __dshSpRefreshToken={};
+   return [__dshSpRefreshToken];
+  }
+ }
  function __dshCancelSpWork(timer){const entry=__dshSpTimers.get(timer);if(!entry){clearTimeout(timer);return}if(!entry.running){clearTimeout(timer);entry.finish();__dshSpTimers.delete(timer)}}
  function __dshReportSpFillFailure(result){try{const error=new Error('[DSH] SP 自动填表有 '+result.failedGroups+' 组失败'+(Array.isArray(result.errors)&&result.errors[0]?'：'+String(result.errors[0]):''));if(typeof globalThis.reportError==='function')globalThis.reportError(error);else console.error(error.message)}catch(_){}}
  `)
  ctx.atApi(`
+ Object.defineProperty(${ctx.apiName},'__dshReleaseStartup',{value:__dshReleaseSpStartup});
  Object.defineProperty(${ctx.apiName},'__dshAwaitStartupReady',{value:()=>Promise.all([__dshSpStartupReady,...(__dshSpStartupHydration?[__dshSpStartupHydration]:[])]).then(()=>{})});
  Object.defineProperty(${ctx.apiName},'__dshGetCurrentIsolationCode',{value:()=>getCurrentIsolationKey_ACU()});
  Object.defineProperty(${ctx.apiName},'__dshPendingWork',{value:()=>__dshSpWork.size});
@@ -190,7 +282,7 @@ export function adaptSpWork(ctx){
    if(!detail)return idle;
    const sources={},ledger={pending:0,settled:0,error:0},errors=[];
    for(const entry of __dshSpWork){sources[entry.source]=(sources[entry.source]||0)+1;ledger[entry.done?'settled':'pending']++;if(entry.error)ledger.error++;if(entry.done&&entry.error&&errors.length<4)errors.push({source:String(entry.source||'tracked').slice(0,96),name:String(entry.error?.name||'Error').slice(0,64),message:sanitizeRetryFeedback_ACU(typeof entry.error?.message==='string'?entry.error.message:typeof entry.error==='string'?entry.error:'Unknown work failure',384)})}
-   return {idle,checks,startup:__dshSpStartupStatus,startupHydration:__dshSpStartupHydrationStatus,work:__dshSpWork.size,drains:__dshSpDrains,timers:__dshSpTimers.size,timerDetails:[...__dshSpTimers.values()].map(entry=>({source:entry.source,delay:entry.delay,running:entry.running,eventType:entry.eventType,scheduledEpoch:entry.scheduledEpoch})),runtimePending:${runtimePending}.size,archivePending:${pending}.size,archiveTimers:${archiveTimerMap}.size,archiveLocks:${archiveLocks}.size,flushTimers:${flushTimers}.size,notificationFlags:[${notifyFlags.join(',')}].map(Boolean),ledger,sources,errors};
+   return {idle,checks,startup:__dshSpStartupStatus,startupHydration:__dshSpStartupHydrationStatus,startupTimers:{...__dshSpStartupTimers},work:__dshSpWork.size,drains:__dshSpDrains,timers:__dshSpTimers.size,timerDetails:[...__dshSpTimers.values()].map(entry=>({source:entry.source,delay:entry.delay,running:entry.running,eventType:entry.eventType,scheduledEpoch:entry.scheduledEpoch})),runtimePending:${runtimePending}.size,archivePending:${pending}.size,archiveTimers:${archiveTimerMap}.size,archiveLocks:${archiveLocks}.size,flushTimers:${flushTimers}.size,notificationFlags:[${notifyFlags.join(',')}].map(Boolean),ledger,sources,errors};
   }catch(_){return detail?{idle:false,checks,probeFailed:true}:false}
  }
  Object.defineProperty(${ctx.apiName},'__dshIsPersistenceIdle',{value:()=>__dshSpPersistenceState()});

@@ -125,7 +125,7 @@ export function createConversationsRpc({
       return { reference: await attachPlayChatDebug(args && args.targetSessionId, args && args.sourceSessionId, args && args.turn) }
     },
     async captureDisplayRuntime(args) {
-      return await captureDisplayRuntime(args && args.sessionId, args && args.turn, args && args.partIndex, args && args.runtime)
+      return await captureDisplayRuntime(args?.sessionId, args?.turn, args?.partIndex, args?.runtime, args?.reports)
     }
   }
 }

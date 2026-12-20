@@ -445,6 +445,15 @@ export function createB5ShadowPageStore({root,onIO=()=>{},linkFile=link,promotio
   return refs
  }
  async function readRecord(id,reference){return copy((await reader(directory(id))(reference,'record')).value)}
+ // Reused pages still need every immutable record checked by this read.
+ // Keep one lease and block reader for the batch. No record body escapes.
+ async function verifyRecords(id,references){
+  const read=reader(directory(id))
+  for(const ref of references){
+   const row=await read(ref,'record')
+   if(!Object.hasOwn(row,'value'))throw Error('Missing immutable record value')
+  }
+ }
  async function readEntries(id,keys,{snapshotId}={}){
   await assertSnapshot(id,snapshotId)
   if(!Array.isArray(keys))throw Error('Invalid record keys')
@@ -459,8 +468,8 @@ export function createB5ShadowPageStore({root,onIO=()=>{},linkFile=link,promotio
   return Object.fromEntries(entries)
  }
  async function resetConstructionHead(id,snapshotId){const dir=directory(id);validateHead(await reader(dir)(snapshotId,'head'),id);await promotion.update(path.join(dir,'head.json'),()=>JSON.stringify({format:FORMAT,headId:snapshotId}))}
- const api={resetConstructionHead,readBlock:async(id,ref)=>{const dir=directory(id);return decodeBlock(dir,ref,await readFile(blobPath(dir,ref),'utf8'))},create,commit,readHead,openConversation,readHistoryPage,readState,writeRecord,writeRecords,readRecord,readEntries}
- for(const name of ['readBlock','readHead','openConversation','readHistoryPage','readState','readRecord','readEntries']){const operation=api[name];api[name]=async(...args)=>{await activity.register();return lease.read(()=>operation(...args))}}
+ const api={resetConstructionHead,readBlock:async(id,ref)=>{const dir=directory(id);return decodeBlock(dir,ref,await readFile(blobPath(dir,ref),'utf8'))},create,commit,readHead,openConversation,readHistoryPage,readState,writeRecord,writeRecords,readRecord,verifyRecords,readEntries}
+ for(const name of ['readBlock','readHead','openConversation','readHistoryPage','readState','readRecord','verifyRecords','readEntries']){const operation=api[name];api[name]=async(...args)=>{await activity.register();return lease.read(()=>operation(...args))}}
  for(const name of ['resetConstructionHead','create','commit','writeRecord','writeRecords']){const operation=api[name];api[name]=async(...args)=>{await activity.register();return lease.mutate(()=>operation(...args))}}
  return Object.freeze({...api,captureCreated:async operation=>{const refs=new Set(),value=await createdBlocks.run(refs,operation);return {value,refs:[...refs]}},withRead:async operation=>{await activity.register();return lease.read(operation)},withMutation:async operation=>{await activity.register();return lease.mutate(operation)},tryMaintenance:operation=>activity.exclusive(()=>lease.tryWrite(operation))})
 }

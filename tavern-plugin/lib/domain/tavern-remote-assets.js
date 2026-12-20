@@ -48,21 +48,25 @@ function isTextEntry(reference) {
   return /\.(?:[cm]?js|html?|css|json)(?:[?#]|$)/i.test(reference.path)
 }
 
+function* jsDelivrReferences(text) {
+  for (const match of str(text).matchAll(JSD_GH_URL)) {
+    if (FIXED_COMMIT.test(match[3])) {
+      yield { url: match[0], owner: match[1], repo: match[2], commit: match[3], path: match[4] || '' }
+    } else {
+      yield { url: match[0], owner: match[1], repo: match[2], ref: match[3] || 'HEAD', explicitRef: match[3] !== undefined, path: match[4] || '' }
+    }
+  }
+}
+
 export function inspectMutableJsDelivrUrls(text) {
   const urls = []
-  for (const match of str(text).matchAll(JSD_GH_URL)) {
-    if (FIXED_COMMIT.test(match[3])) continue
-    urls.push({ url: match[0], owner: match[1], repo: match[2], ref: match[3] || 'HEAD', explicitRef: match[3] !== undefined, path: match[4] || '' })
-  }
+  for (const entry of jsDelivrReferences(text)) if (Object.hasOwn(entry, 'ref')) urls.push(entry)
   return urls
 }
 
 function inspectFixedJsDelivrUrls(text) {
   const urls = []
-  for (const match of str(text).matchAll(JSD_GH_URL)) {
-    if (!FIXED_COMMIT.test(match[3])) continue
-    urls.push({ url: match[0], owner: match[1], repo: match[2], commit: match[3], path: match[4] || '' })
-  }
+  for (const entry of jsDelivrReferences(text)) if (Object.hasOwn(entry, 'commit')) urls.push(entry)
   return urls
 }
 
@@ -295,8 +299,14 @@ export function createTavernRemoteAssetPinStore(options = {}) {
 
   async function pinText(text) {
     const source = str(text)
-    const originalReferences = inspectMutableJsDelivrUrls(source).filter(isTextEntry)
-    if (originalReferences.length === 0 && inspectFixedJsDelivrUrls(source).filter(isTextEntry).length===0) return { text: source, pins: [], diagnostics: [] }
+    const originalReferences = []
+    let hasFixedText = false
+    for (const entry of jsDelivrReferences(source)) {
+      if (!isTextEntry(entry)) continue
+      if (Object.hasOwn(entry, 'commit')) hasFixedText = true
+      else originalReferences.push(entry)
+    }
+    if (!hasFixedText && originalReferences.length === 0) return { text: source, pins: [], diagnostics: [] }
     await load()
     let result = source
     const blocked=new Set(),diagnostics=[]

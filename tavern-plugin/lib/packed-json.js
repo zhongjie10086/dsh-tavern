@@ -1,3 +1,4 @@
+import {isUtf8} from 'node:buffer'
 import {createHash} from 'node:crypto'
 import {gzip,gunzip} from 'node:zlib'
 import {promisify} from 'node:util'
@@ -25,7 +26,7 @@ function remember(key,row){
 }
 function fail(){return Object.assign(new Error('压缩存档内容校验失败；原文件已保留，请使用已验证备份恢复'),{code:'DSH_TAVERN_PACKED_JSON_INVALID'})}
 async function readChunk(row,useCache=true){
-  if(!row||!/^([a-f0-9]{64})$/.test(row.sha256)||!Number.isSafeInteger(row.bytes)||row.bytes<0||row.bytes>maximum||typeof row.data!=='string'||row.data.length>maximum*2||row.data.length%4)throw fail()
+  if(!row||typeof row.sha256!=='string'||!/^([a-f0-9]{64})$/.test(row.sha256)||!Number.isSafeInteger(row.bytes)||row.bytes<0||row.bytes>maximum||typeof row.data!=='string'||row.data.length>maximum*2||row.data.length%4)throw fail()
   const cached=useCache?cache.get(row.sha256):undefined
   // Only an exact match reuses generated or validated base64 and the measured UTF-8 length.
   if(cached?.data===row.data){
@@ -34,11 +35,11 @@ async function readChunk(row,useCache=true){
     return cached.text
   }
   if(!(/^[A-Za-z0-9+/]*={0,2}$/).test(row.data))throw fail()
-  let text
-  try{text=(await decompress(Buffer.from(row.data,'base64'),{maxOutputLength:Math.max(1,row.bytes)})).toString('utf8')}catch{throw fail()}
-  if(hash(text)!==row.sha256)throw fail()
-  const textBytes=Buffer.byteLength(text)
-  if(textBytes!==row.bytes)throw fail()
+  let bytes
+  try{bytes=await decompress(Buffer.from(row.data,'base64'),{maxOutputLength:Math.max(1,row.bytes)})}catch{throw fail()}
+  const textBytes=bytes.length
+  if(textBytes!==row.bytes||!isUtf8(bytes)||hash(bytes)!==row.sha256)throw fail()
+  const text=bytes.toString('utf8')
   if(useCache)remember(row.sha256,{text,data:row.data,textBytes})
   return text
 }
@@ -51,6 +52,9 @@ export async function encodePackedJson(value,{pretty=true,storageVersion=1,requi
     if(input&&typeof input==='object'&&typeof input.toJSON==='function')input=input.toJSON(path.at(-1)||'')
     if(input instanceof Number||input instanceof String||input instanceof Boolean)input=input.valueOf()
     if(typeof input==='string'&&input.length>=minimum&&path.length<=256){
+      // UTF-8 turns lone surrogates into U+FFFD before hashing or compression.
+      // Leave them in the JSON body where stringify escapes each code unit.
+      if(!input.isWellFormed())return input
       const bytes=Buffer.byteLength(input)
       if(bytes>maximum)return input
       const sha256=hash(input)

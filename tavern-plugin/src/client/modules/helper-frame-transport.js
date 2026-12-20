@@ -64,22 +64,27 @@ function createTavernHelperTransport(options) {
                     if (failure) throw failure;
                 } finally { eventReceipts.delete(eventId); }
             }
+	function requestContext() {
+		if (!awaitingContext) post({ type: "dsh-tavern-helper-context-resync" });
+		awaitingContext = true;
+	}
 	function receive(event) {
 		const data = event && event.data;
 		if (event.source !== parent || !data || data.token !== token) return;
 		if (data.type === "dsh-tavern-helper-context") {
 			const update = data.contextUpdate;
 			if (!update) { onContext({ context: data.context || {} }); return; }
-			if (update.version !== 1 || !Number.isSafeInteger(update.sequence) || update.sequence < 1) {
-				if (!awaitingContext) post({ type: "dsh-tavern-helper-context-resync" });
-				awaitingContext = true; return;
-			}
+			const compact = update.version === 2 && options.compactHistory === 1 && update.kind === "snapshot" && update.sequence === 1;
+			if ((!compact && update.version !== 1) || !Number.isSafeInteger(update.sequence) || update.sequence < 1) return requestContext();
 			if (update.sequence <= contextSequence) return;
-			if (update.kind !== "snapshot" && (awaitingContext || update.baseSequence !== contextSequence)) {
-				if (!awaitingContext) post({ type: "dsh-tavern-helper-context-resync" });
-				awaitingContext = true; return;
+			if (compact && awaitingContext) return;
+			if (update.kind !== "snapshot" && (awaitingContext || update.baseSequence !== contextSequence)) return requestContext();
+			try { onContext({ contextUpdate: update }); }
+			catch (error) {
+				if (compact) requestContext();
+				throw error;
 			}
-			onContext({ contextUpdate: update }); contextSequence = update.sequence; awaitingContext = false;
+			contextSequence = update.sequence; awaitingContext = false;
 			while (contextEvents.length) onEvent(contextEvents.shift());
 			return;
 		}

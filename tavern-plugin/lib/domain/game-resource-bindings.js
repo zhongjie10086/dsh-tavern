@@ -5,9 +5,9 @@ const scopes=['global','preset','character']
 export function gameResourceModes(chat){return {preset:chat.resourceBindings?.preset?.mode|| (chat.bypassPlanId?'pinned':'follow'),scripts:Object.fromEntries(scopes.map(scope=>[scope,chat.resourceBindings?.scripts?.[scope]||'follow']))}}
 const signature=chat=>JSON.stringify([chat.worldbookState?.revision,chat.openingWorldbookSnapshot?.version,chat.resourceBindings||null,chat.runtimePresetSnapshot?.digest,chat.runtimePresetPath,chat.tavernScriptTreeRevision||0,chat.tavernHelperLifecycleRevision||0,chat.presetControls||null,chat.playConfigRevision||0])
 /** Refresh only at idle/view or the start of a foreground request, never mid-flight. */
-export function createGameResourceBindings({chats,presets,identities,resolveScripts,migrateChat=async()=>false,isBusy=()=>false,mapControls=remapGamePresetControls,onChange=()=>{}}){
+export function createGameResourceBindings({chats,presets,identities,resolveScripts,prepareHelpers,migrateChat=async()=>false,isBusy=()=>false,mapControls=remapGamePresetControls,onChange=()=>{}}){
  const tails=new Map()
- const readPresetMetadata=path=>typeof presets.readMetadata==='function'?presets.readMetadata(path):presets.read(path)
+ const readPresetMetadata=(path,revision)=>typeof presets.readMetadata==='function'?presets.readMetadata(path,revision):presets.read(path)
  function serialize(id,work){const previous=tails.get(id)||Promise.resolve(),job=previous.catch(()=>{}).then(work);tails.set(id,job);return job.finally(()=>{if(tails.get(id)===job)tails.delete(id)})}
  async function resolve(chat){
   const modes=gameResourceModes(chat),binding=copy(chat.resourceBindings||{version:1,scripts:modes.scripts}),next={...chat},warnings=[]
@@ -17,7 +17,7 @@ export function createGameResourceBindings({chats,presets,identities,resolveScri
   if(path&&!binding.preset?.id){const identity=await identities.claim(path);binding.preset={...binding.preset,id:identity.id,path,mode:modes.preset}}
   if(binding.preset?.id){const identity=await identities.resolve(binding.preset.id);if(identity&&!identity.deleted)path=identity.path;else warnings.push('绑定的共享预设已删除，当前局保留最后可用版本。')}
   if(path&&modes.preset==='follow'&&!warnings.length){
-   let preset;try{preset=await readPresetMetadata(path)}catch{preset=null}
+   let preset;try{preset=await readPresetMetadata(path,binding.preset?.revision)}catch{preset=null}
    if(!preset?.valid||!preset.recognized)warnings.push('共享预设不存在或不可读，当前局保留最后可用版本。')
    else if(binding.preset?.revision!==preset.revision){
     const value=await presets.runtime.fullSnapshot(path,{omitScriptLibraryDecoration:!!next.tavernScriptTrees})
@@ -57,8 +57,11 @@ export function createGameResourceBindings({chats,presets,identities,resolveScri
  async function refresh(sessionId,{requestBoundary=false,onPlayable}={}){return serialize(sessionId,async()=>{
   for(let attempt=0;attempt<3;attempt++){
    const chat=await chats.forSession(sessionId);if(!chat||!['story','script'].includes(chat.mode||'story')||!requestBoundary&&isBusy(chat))return chat
-   if(attempt===0&&chat.sessionId===sessionId&&chat.cardPath)onPlayable?.(sessionId)
-   const before=signature(chat),result=await resolve(chat);if(!result.changed)return chat
+   const foreground=attempt===0&&chat.sessionId===sessionId&&chat.cardPath&&onPlayable
+   if(foreground)onPlayable(sessionId)
+   const before=signature(chat),result=await resolve(chat)
+   if(foreground)prepareHelpers?.(result.chat)
+   if(!result.changed)return chat
    let retried=false
    const saved=await chats.update(chat.id,current=>{
     if(signature(current)!==before||!requestBoundary&&isBusy(current)){retried=true;return undefined}

@@ -1,7 +1,8 @@
 import {isMvuSettlementWork} from './tavern-script-dispatch.js'
 import {prepareMvuStartupView} from './mvu-companion-plan.js'
 import {randomUUID} from 'node:crypto'
-import {isDeepStrictEqual,types} from 'node:util'
+import {isDeepStrictEqual,promisify,types} from 'node:util'
+import {deflate} from 'node:zlib'
 import {isFrozenJson} from './readonly-json.js'
 import {isPristineJsonDraftOf} from './json-draft.js'
 import {spAuthorityStamp} from './sp-authority.js'
@@ -65,7 +66,7 @@ function equivalentReplies(before,after,replies){
   return true
  }catch{return false}
 }
-function plainGraph(graph,excluded,save=false,aliases){
+function plainGraph(graph,excluded,save=false,aliases,thirdRefs){
  for(const value of graph){
   if(excluded?.has(value))return false
   // Regex anchors also need a stable Playwright serialization, including
@@ -88,7 +89,10 @@ function plainGraph(graph,excluded,save=false,aliases){
    if(aliases&&typeof child==='function')return false
    if(save&&key==='__proto__'&&child&&typeof child==='object')return false
    if(child&&typeof child==='object'){
-    if(aliases&&graph.has(child))aliases.add(child)
+    if(aliases&&graph.has(child)){
+     if(thirdRefs&&aliases.has(child))thirdRefs.add(child)
+     aliases.add(child)
+    }
     graph.add(child)
    }
   }
@@ -142,27 +146,116 @@ function saveReceiptPacket(result,base,scope){
 // Fixed slots only. Keep the strings common to each raw/projected pair,
 // never a row, an entire view or a page-selected reference.
 const viewFields=new Set(['view'])
+const ownField=(object,key)=>object!=null&&Object.hasOwn(object,key)?object[key]:undefined
 function initialRegexText(view){
- try{
-  if(!plainGraph(new Set([view]),undefined,true,new Set()))return
-  const h=view.tavernHelper,r=h.regexScripts
-  const lists=[h.extensionSettings?.regex,view.card?.extensions?.regex_scripts,r?.global,r?.character]
-  if(!lists.every(a=>Array.isArray(a)&&a.length<=4096))return
-  const saved=[new Map(),new Map()]
-  let remaining=2*1024*1024
-  for(let k=0;k<2;k++)for(let i=0;i<lists[k].length&&i<lists[k+2].length;i++){
-   const value=lists[k][i]?.replaceString
-   if(typeof value!=='string'||value.length<4096||value!==lists[k+2][i]?.replaceString)continue
-   if((remaining-=value.length)<0)return
-   saved[k].set(i,value)
-  }
-  if(saved[0].size||saved[1].size)return saved
- }catch{} // An unusual initial graph can still use the ordinary history bridge.
+ const h=view.tavernHelper,r=h.regexScripts
+ const lists=[h.extensionSettings?.regex,view.card?.extensions?.regex_scripts,r?.global,r?.character]
+ if(!lists.every(a=>Array.isArray(a)&&a.length<=4096))return
+ const saved=[new Map(),new Map()]
+ let remaining=2*1024*1024
+ for(let k=0;k<2;k++)for(let i=0;i<lists[k].length&&i<lists[k+2].length;i++){
+  const value=lists[k][i]?.replaceString
+  if(typeof value!=='string'||value.length<4096||value!==lists[k+2][i]?.replaceString)continue
+  if((remaining-=value.length)<0)return
+  saved[k].set(i,value)
+ }
+ if(saved[0].size||saved[1].size)return saved
 }
-function compactRegexText(packet,saved){
+// Playwright serializes repeated strings in full. Only omit a second copy
+// within this very first packet, before the page has any history to reuse.
+// Copy paths with a single owner so cross-field object identity survives.
+function prepareOwnedInitialView(view){
+ const result={initial:view}
  try{
   const aliases=new Set()
-  if(!plainGraph(new Set([packet]),undefined,true,aliases))return packet
+  if(!plainGraph(new Set([view]),undefined,true,aliases))return result
+  const saved=result.regexText=initialRegexText(view)
+  if(aliases.has(view))return result
+  function compact(parent,key,field,indices,matches){
+   const rows=parent[key]
+   if(!Array.isArray(rows)||aliases.has(rows))return
+   let copy
+   for(let i=0;i<rows.length;i++){
+    const row=rows[i],value=row?.[field]
+    if(typeof value!=='string'||value.length<256||aliases.has(row)||Object.getPrototypeOf(row)!==Object.prototype||
+       !Object.hasOwn(row,field))continue
+    const match=matches(row,value,i)
+    if(!match)continue
+    copy??=rows.slice()
+    copy[i]={...row,[field]:null}
+    indices.push(Array.isArray(match)?[i,...match]:i)
+   }
+   if(copy)parent[key]=copy
+  }
+  const messages=[],replies=[],global=[],character=[]
+  const next={...view},helper=view.tavernHelper
+  // Display parts can omit delimiters. Keep the exact gaps in source order,
+  // bounding both the search and the overhead of each compacted row.
+  let remaining=8*1024*1024
+  compact(next,'replyProjections','text',replies,(row,value)=>{
+   if(!Object.hasOwn(row,'parts')||!Array.isArray(row.parts))return
+   const parts=row.parts
+   if(parts.length===1)return parts[0]?.content===value
+   if(parts.length<2||parts.length>32||aliases.has(parts)||value.length<1024||value.length>remaining)return
+   remaining-=value.length
+   const gaps=[]
+   let cursor=0,budget=Math.min(512,value.length/8)
+   for(const part of parts){
+    if(!part||aliases.has(part)||Object.getPrototypeOf(part)!==Object.prototype||!Object.hasOwn(part,'kind'))return
+    const key=part.kind==='html'?'content':part.kind==='markdown'?'text':null
+    if(!key||!Object.hasOwn(part,key))return
+    const text=part[key]
+    if(typeof text!=='string'||!text.length||text.length>value.length-cursor)return
+    const at=value.indexOf(text,cursor)
+    if(at<0||at-cursor>budget)return
+    gaps.push(value.slice(cursor,at))
+    budget-=at-cursor
+    cursor=at+text.length
+   }
+   if(value.length-cursor>budget)return
+   gaps.push(value.slice(cursor))
+   return gaps
+  })
+  if(!aliases.has(helper)){
+   const h=next.tavernHelper={...helper}
+   compact(h,'messages','message',messages,(row,value)=>
+    Object.hasOwn(row,'swipes')&&Array.isArray(row.swipes)&&Object.hasOwn(row,'swipe_id')&&Number.isSafeInteger(row.swipe_id)&&
+    Object.hasOwn(row.swipes,row.swipe_id)&&row.swipes[row.swipe_id]===value)
+   if(saved&&!aliases.has(helper.regexScripts)){
+    const r=h.regexScripts={...helper.regexScripts}
+    compact(r,'global','replaceString',global,(_,value,i)=>saved[0].get(i)===value)
+    compact(r,'character','replaceString',character,(_,value,i)=>saved[1].get(i)===value)
+   }
+  }
+  if(messages.length||replies.length||global.length||character.length)result.initial=[next,messages,replies,global,character]
+  // Send only slot numbers with the first packet. Both private endpoints
+  // retain strings, never the script's writable card or worldbook objects.
+  if(saved&&Array.isArray(result.initial)&&!aliases.has(view.card)){
+   const lists=[ownField(ownField(view.card,'character_book'),'entries'),ownField(view.card,'alternate_greetings')]
+   const slots=[new Map(),new Map()]
+   let remaining=2*1024*1024
+   for(const list of saved)for(const value of list.values())remaining-=value.length
+   for(const [k,list] of lists.entries()){
+    if(!Array.isArray(list)||aliases.has(list)||list.length>4096)continue
+    for(let i=0;i<list.length;i++){
+     const value=k?list[i]:ownField(list[i],'content')
+     if(typeof value!=='string'||value.length<256||value.length>remaining)continue
+     remaining-=value.length
+     slots[k].set(i,value)
+    }
+   }
+   if(slots.some(list=>list.size)){
+    result.initial.push(slots.map(list=>[...list.keys()]))
+    saved.push(...slots)
+   }
+  }
+ }catch{} // A nonstandard initial graph still has the original bridge.
+ return result
+}
+function compactRegexText(packet,saved,cardReady){
+ try{
+  const aliases=new Set(),thirdRefs=cardReady?new Set():null
+  if(!plainGraph(new Set([packet]),undefined,true,aliases,thirdRefs))return packet
   // Copy only the paths we change. A second reference from anywhere in the
   // packet (including a replacement floor) must still see the very same row.
   function copy(o){
@@ -173,22 +266,43 @@ function compactRegexText(packet,saved){
   const e=h.extensionSettings=copy(h.extensionSettings),r=h.regexScripts=copy(h.regexScripts)
   const c=view.card=copy(view.card),x=c.extensions=copy(c.extensions)
   const text=[[],[],[],[]]
-  function rows(a,k){
+  function rows(a,anchors,indices,key='replaceString'){
    if(!Array.isArray(a)||aliases.has(a)||a.length>4096)throw Error()
    const result=[...a]
-   for(const [i,value] of saved[k%2]){
+   for(const [i,value] of anchors){
     if(i>=a.length)continue
     const row=a[i]
-    if(!row||!Object.hasOwn(row,'replaceString')||row.replaceString!==value)continue
-    result[i]=copy(row)
-    result[i].replaceString=null
-    text[k].push(i)
+    if(key===null){
+     if(row!==value)continue
+     result[i]=null
+    }else{
+     if(!row||!Object.hasOwn(row,key)||row[key]!==value)continue
+     result[i]=copy(row)
+     result[i][key]=null
+    }
+    indices.push(i)
    }
    return result
   }
-  e.regex=rows(e.regex,0);x.regex_scripts=rows(x.regex_scripts,1)
-  r.global=rows(r.global,2);r.character=rows(r.character,3)
-  if(text.some(list=>list.length))return {...packet,view,historyPatch:{...packet.historyPatch,regexText:text}}
+  e.regex=rows(e.regex,saved[0],text[0]);x.regex_scripts=rows(x.regex_scripts,saved[1],text[1])
+  r.global=rows(r.global,saved[0],text[2]);r.character=rows(r.character,saved[1],text[3])
+  if(!text.some(list=>list.length))return packet
+  const historyPatch={...packet.historyPatch,regexText:text}
+  if(cardReady&&saved.length===4){
+   const slots=[[],[],[]],book=ownField(h,'worldbook'),cardBook=ownField(c,'character_book')
+   if(Array.isArray(ownField(cardBook,'entries'))&&!aliases.has(cardBook)){
+    const b=c.character_book=copy(c.character_book)
+    b.entries=rows(b.entries,saved[2],slots[0],'content')
+   }
+   if(Array.isArray(ownField(c,'alternate_greetings')))c.alternate_greetings=rows(c.alternate_greetings,saved[3],slots[1],null)
+   // The two published Helper paths must keep pointing to one object.
+   if(book&&book===ownField(view,'tavernHelperWorldbook')&&!thirdRefs.has(book)&&
+      Object.getPrototypeOf(book)===Object.prototype&&Array.isArray(ownField(book,'entries'))){
+    h.worldbook=view.tavernHelperWorldbook={...book,entries:rows(book.entries,saved[2],slots[2],'content')}
+   }
+   if(slots.some(list=>list.length))historyPatch.cardText=slots
+  }
+  return {...packet,view,historyPatch}
  }catch{} // Fall back without modifying the source or the original packet.
  return packet
 }
@@ -201,13 +315,13 @@ function ownedHistorySender(initial) {
  let previous=initial.tavernHelper.messages, previousReplies=eligible(initial.replyProjections), sequence=0
  const forSave=helper=>helper.version===1&&typeof helper.branchId==='string'&&eligible(helper.messages)
  let saveBase=forSave(initial.tavernHelper)
- const send=(view,known,replyReady)=>{
+ const send=(view,known,replyReady,forceFull=false)=>{
   const messages=view.tavernHelper.messages
   if(!Number.isSafeInteger(known)||known<0||!Array.isArray(messages)||!isFrozenJson(messages))return {view}
   const base=previous,baseSequence=sequence,replies=previousReplies
   previous=messages;previousReplies=eligible(view.replyProjections);sequence++
   saveBase=forSave(view.tavernHelper)
-  if(known!==baseSequence||!Array.isArray(base)||!isFrozenJson(base))return {view,historySequence:sequence}
+  if(forceFull||known!==baseSequence||!Array.isArray(base)||!isFrozenJson(base))return {view,historySequence:sequence}
   const replace=[]
   if(messages!==base)for(let i=0;i<messages.length;i++)if(messages[i]!==base[i])replace.push([i,messages[i]])
   if(replace.length===messages.length)return {view,historySequence:sequence}
@@ -224,6 +338,279 @@ function ownedHistorySender(initial) {
  send.capture=known=>known===sequence&&saveBase
  return send
 }
+// Playwright walks large object graphs several times. Use one string for a
+// large plain packet. References index THIS packet, including after a delta.
+// Only serialized rows can survive a refresh, never mutable view objects.
+const compressPacket=promisify(deflate)
+function encodeOwnedPacket(value,initial,previous){
+ const graph=new Set([value])
+ if(!plainGraph(graph,undefined,true,new Set())||graph.size<512||graph.size>65536)return
+ const ids=new Map()
+ for(const item of graph)ids.set(item,ids.size)
+ const rows=[]
+ let size=0
+ for(const item of graph){
+  const array=Array.isArray(item),row=[array?1:0]
+  for(const key of Object.keys(item)){
+   if(!array)row.push(key)
+   const child=item[key]
+   if(child&&typeof child==='object')row.push([ids.get(child)])
+   else if(child===undefined)row.push([-1])
+   else if(typeof child==='number'&&(!Number.isFinite(child)||Object.is(child,-0)))
+    row.push([Object.is(child,-0)?-2:Number.isNaN(child)?-3:child===Infinity?-4:-5])
+   else if(typeof child==='bigint'||typeof child==='symbol')return
+   else row.push(child)
+  }
+  const text=JSON.stringify(row)
+  size+=text.length
+  if(size>32*1024*1024)return
+  rows.push(text)
+ }
+ if(size<128*1024)return
+ // The startup table and unusually large refreshes have no retained copy.
+ // A delta uses exactly one acknowledged table in this page's history lane.
+ const retain=!initial&&size<=4*1024*1024
+ const text=retain?JSON.stringify([previous?.sequence??null,rows.map((row,i)=>previous?.rows[i]===row?null:row)]):
+  '[false,['+rows.join(',')+']]'
+ const wire=text.length<65536?text:compressPacket(text,{level:1}).then(data=>':'+data.toString('base64'))
+ return {wire,rows:retain?rows:null}
+}
+function prepareInitialPacket(initial,ownedMode){
+ // Capture anchors and serialize the same snapshot before yielding. Small
+ // packets stay synchronous, including mutable inputs received after goto.
+ const prepared=ownedMode?prepareOwnedInitialView(initial):{initial}
+ const encoded=ownedMode&&encodeOwnedPacket(prepared.initial,true)
+ if(!encoded)return prepared
+ const {regexText}=prepared
+ return Promise.resolve(encoded.wire).then(initial=>({initial,regexText}))
+}
+async function prepareDuringLaunch(initial){
+ // acquire queues launch first. Observe errors even when launch or navigation
+ // fails before the packet is needed. Only consume the result after scope checks.
+ await Promise.resolve()
+ try{return await prepareInitialPacket(initial,true)}
+ catch(error){return {error}}
+}
+// This function crosses the Playwright boundary. Restore all strings before
+// capturing any private baseline, pinning history, or starting the engine.
+async function startBackgroundEngine(page,sessionId,initial,ownedMode){
+    await page.evaluate(async({sessionId,initial,ownedMode})=>{
+     let wireBase
+     const decodePacket=async wire=>{
+      if(wire.startsWith(':')){
+       const bytes=Uint8Array.fromBase64?Uint8Array.fromBase64(wire.slice(1)):Uint8Array.from(atob(wire.slice(1)),c=>c.charCodeAt(0))
+       const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'))
+       wire=await new Response(stream).text()
+      }
+      const [base,table]=JSON.parse(wire)
+      if(base!==false&&base!==null&&(!wireBase||base!==wireBase.sequence))throw Error('SP 视图同步基线已变化')
+      if(base!==false)for(let i=0;i<table.length;i++){
+       if(table[i]===null&&base!==null)table[i]=wireBase.rows[i]
+       if(typeof table[i]!=='string')throw Error('SP 视图同步行缺失')
+      }
+      const rows=base===false?table:table.map(text=>JSON.parse(text))
+      const nodes=rows.map(row=>row[0]?[]:{})
+      const special=[undefined,-0,NaN,Infinity,-Infinity]
+      for(let i=0;i<rows.length;i++){
+       const row=rows[i],target=nodes[i]
+       for(let j=1;j<row.length;){
+        const key=row[0]?target.length:row[j++]
+        let value=row[j++]
+        if(Array.isArray(value)){
+         const [index]=value
+         if(!Number.isInteger(index)||index< -5||index>=nodes.length)throw Error('SP 视图同步引用无效')
+         value=index<0?special[-index-1]:nodes[index]
+        }
+        Object.defineProperty(target,key,{value,enumerable:true,writable:true,configurable:true})
+       }
+      }
+      return {value:nodes[0],rows:base===false?null:table}
+     }
+     if(ownedMode&&typeof initial==='string')initial=(await decodePacket(initial)).value
+     let cardText
+     if(ownedMode&&Array.isArray(initial)){
+      const [view,messages,replies,global,character]=initial,h=view.tavernHelper
+      const restore=(indices,rows,key,read)=>{
+       for(const entry of indices){
+        const i=Array.isArray(entry)?entry[0]:entry
+        const row=rows[i],value=read(row,i,entry)
+        if(row[key]!==null||typeof value!=='string')throw Error('SP 初始视图文本还原失败')
+        row[key]=value
+       }
+      }
+      restore(messages,h.messages,'message',row=>row.swipes[row.swipe_id])
+      restore(replies,view.replyProjections,'text',(row,_,entry)=>{
+       if(!Array.isArray(entry))return row.parts[0].content
+       if(entry.length!==row.parts.length+2||typeof entry[1]!=='string')return
+       let value=entry[1]
+       for(let j=0;j<row.parts.length;j++){
+        const part=row.parts[j],gap=entry[j+2]
+        const text=part.kind==='html'?part.content:part.kind==='markdown'?part.text:null
+        if(typeof text!=='string'||!text.length||typeof gap!=='string')return
+        value+=text+gap
+       }
+       return value
+      })
+      restore(global,h.regexScripts?.global,'replaceString',(_,i)=>h.extensionSettings.regex[i].replaceString)
+      restore(character,h.regexScripts?.character,'replaceString',(_,i)=>view.card.extensions.regex_scripts[i].replaceString)
+      if(initial.length===6){
+       const slots=initial[5],card=view.card
+       if(!Array.isArray(slots)||slots.length!==2)throw Error('SP 卡片同步基线无效')
+       cardText=slots.map((indices,k)=>new Map(indices.map(i=>{
+        const value=k?card.alternate_greetings[i]:card.character_book.entries[i]?.content
+        if(!Number.isSafeInteger(i)||i<0||typeof value!=='string'||value.length<256)throw Error('SP 卡片同步基线无效')
+        return [i,value]
+       })))
+      }
+      initial=view
+     }
+     const ui=window.__dshHelper,id=crypto.randomUUID?.bind(crypto)||(()=>Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));Object.defineProperty(crypto,'randomUUID',{value:()=> 'background:'+id(),configurable:true})
+     // Match the existing foreground HTTP JSON wire contract before Playwright can preserve undefined.
+     const invoke=(method,args,_sessionId)=>{
+      const request=ownedMode?JSON.parse(JSON.stringify({...args,sessionId})):{...args,sessionId}
+      if(!ownedMode||method!=='saveTavernChatData'||!Array.isArray(history)||request.request?.reload===true)return window.__dshHelperRpc(method,request)
+      const base=history
+      return window.__dshHelperRpc(method,request,historySequence).then(packet=>{
+       if(!Array.isArray(packet))return packet
+       const [result,compact]=packet
+       if(compact){
+        const rows=result.context.messages
+        // Each server draft owns its own graph, even when frozen sources
+        // share children. Never let a mutable receipt alias the private input.
+        for(let i=0;i<rows.length;i++)if(rows[i]===null)rows[i]=copyReplies([base[i]])[0]
+       }
+       return result
+      })
+     }
+     // The execution module projects its own writable frame context. Its
+     // authoritative input stays private, including the prefetched old floors.
+     const pinned=new WeakSet()
+     const pinHistory=value=>{
+      if(!value||typeof value!=='object'||pinned.has(value))return value
+      pinned.add(value)
+      Object.freeze(value)
+      for(const child of Object.values(value))pinHistory(child)
+      return value
+     }
+     // inspect().input.view is writable. Keep a private copy and give each
+     // sync fresh containers while sharing only immutable string values.
+     const copyReplies=rows=>{
+      if(!Array.isArray(rows)||!rows.length)return null
+      const copies=new Map([[rows,new Array(rows.length)]])
+      for(const [source,target] of copies)for(const key of Object.keys(source)){
+       let value=source[key]
+       if(value&&typeof value==='object'){
+        if(!copies.has(value))copies.set(value,Array.isArray(value)?new Array(value.length):{})
+        value=copies.get(value)
+       }
+       Object.defineProperty(target,key,{value,enumerable:true,writable:true,configurable:true})
+      }
+      return copies.get(rows)
+     }
+     let replies=ownedMode?copyReplies(initial.replyProjections):null
+     let historySequence=0,history=ownedMode?pinHistory(initial.tavernHelper.messages):null
+     const regexLists=v=>[v.tavernHelper.extensionSettings?.regex,v.card?.extensions?.regex_scripts,
+      v.tavernHelper.regexScripts?.global,v.tavernHelper.regexScripts?.character]
+     // Capture before the first sync exposes writable containers to scripts.
+     const captureRegexText=lists=>{
+      const saved=[new Map(),new Map()]
+      if(!lists.every(a=>Array.isArray(a)&&a.length<=4096))return
+      let remaining=2*1024*1024
+      for(let k=0;k<2;k++)for(let i=0;i<lists[k].length&&i<lists[k+2].length;i++){
+       const value=lists[k][i]?.replaceString
+       if(typeof value!=='string'||value.length<4096||value!==lists[k+2][i]?.replaceString)continue
+       if((remaining-=value.length)<0)return
+       saved[k].set(i,value)
+      }
+      if(saved[0].size||saved[1].size)return saved
+     }
+     const regexText=ownedMode&&captureRegexText(regexLists(initial))
+     const refreshView=async()=>{
+      const result=await invoke('getSession',ownedMode?{ownedHistorySequence:historySequence,ownedWireSequence:wireBase?.sequence??null,ownedRepliesReady:!!replies,ownedRegexTextReady:!!regexText,ownedCardTextReady:!!cardText}:{}).then(async packet=>{
+       if(!ownedMode||typeof packet!=='string'){wireBase=undefined;return packet}
+       const {value,rows}=await decodePacket(packet)
+       wireBase=rows?{sequence:value.historySequence,rows}:undefined
+       return value
+      })
+      const {view,historyPatch:patch}=result
+      if(ownedMode&&(patch||result.historySequence!==undefined)){
+       if(patch){
+        if(patch.baseSequence!==historySequence||result.historySequence!==historySequence+1||!Array.isArray(history))throw Error('SP 历史同步基线已变化')
+        if(Object.hasOwn(patch,'regexText')){
+         const lists=regexLists(view),text=patch.regexText
+         if(!regexText||!Array.isArray(text)||text.length!==4)throw Error('SP 正则同步基线已变化')
+         for(let k=0;k<4;k++){
+          if(!Array.isArray(text[k])||!Array.isArray(lists[k]))throw Error('SP 正则同步位置无效')
+          for(const i of text[k]){
+           const value=regexText[k%2].get(i)
+           if(!value||!Object.hasOwn(lists[k],i)||Object.getOwnPropertyDescriptor(lists[k][i],'replaceString')?.value!==null)throw Error('SP 正则同步位置无效')
+           lists[k][i].replaceString=value
+          }
+         }
+        }
+        if(Object.hasOwn(patch,'cardText')){
+         const slots=patch.cardText,book=view.tavernHelper.worldbook
+         const lists=[view.card?.character_book?.entries,view.card?.alternate_greetings,book?.entries]
+         if(!cardText||!patch.regexText||!Array.isArray(slots)||slots.length!==3)throw Error('SP 卡片同步基线已变化')
+         const writes=[]
+         for(let k=0;k<3;k++){
+          const indices=slots[k],list=lists[k]
+          if(!Array.isArray(indices)||indices.length&&(!Array.isArray(list)||k===2&&book!==view.tavernHelperWorldbook))throw Error('SP 卡片同步列表无效')
+          let last=-1
+          for(const i of indices){
+           const value=cardText[k%2].get(i)
+           if(!value||i<=last||!Object.hasOwn(list,i))throw Error('SP 卡片同步位置无效')
+           const target=k===1?list:list[i],key=k===1?i:'content'
+           if(!target||Object.getOwnPropertyDescriptor(target,key)?.value!==null)throw Error('SP 卡片同步位置无效')
+           writes.push([target,key,value])
+           last=i
+          }
+         }
+         for(const [target,key,value] of writes)target[key]=value
+        }
+        if(patch.reuseReplies){
+         if(!replies)throw Error('SP 回复投影同步基线已变化')
+         view.replyProjections=copyReplies(replies)
+        }
+        if(patch.replace.length||patch.length!==history.length){
+         history=history.slice(0,patch.length)
+         for(const [index,row] of patch.replace)history[index]=row
+        }
+        view.tavernHelper.messages=pinHistory(history)
+       }else history=pinHistory(view.tavernHelper.messages)
+       if(!patch?.reuseReplies)replies=copyReplies(view.replyProjections)
+       historySequence=result.historySequence
+      }
+      return result
+     }
+     let syncing=null,refreshRequested=false,requestedRevision
+     const current=revision=>typeof revision==='string'&&revision&&engine.ownedState?.()?.contextRevision===revision
+     const update=expectedContextRevision=>{
+      if(!syncing&&current(expectedContextRevision))return Promise.resolve()
+      // Only identical explicit attach targets can be satisfied by the sync
+      // in flight. An invalidation (no revision) always forces a fresh read.
+      if(!refreshRequested)requestedRevision=expectedContextRevision
+      else if(requestedRevision!==expectedContextRevision)requestedRevision=undefined
+      refreshRequested=true;return syncing ||= (async()=>{
+       try{
+        do{
+         refreshRequested=false
+         const {view}=await refreshView()
+         engine.sync(sessionId,view)
+        }while(refreshRequested&&!current(requestedRevision))
+       }finally{
+        // Clear the lane in this turn. A separate .finally() leaves a window
+        // for a sync-triggered microtask to join a loop that already exited.
+        syncing=null;refreshRequested=false;requestedRevision=undefined
+       }
+      })()
+     }
+     const listeners=new Map()
+     window.__dshBackgroundSignal=signal=>{for(const receive of [...(listeners.get(signal.kind)||[])])receive(signal)}
+     const engine=window.__dshBackgroundEngine=ui.createTavernScriptExecutionModule({window,background:true,ownedSp:ownedMode,isOwnedHistory:value=>ownedMode&&value===history,rpc:invoke,invalidate:()=>{void update().catch(console.error)},signals:{subscribe(_id,kind,receive){let set=listeners.get(kind);if(!set){set=new Set();listeners.set(kind,set)}set.add(receive);return()=>{set.delete(receive);if(!set.size)listeners.delete(kind)}}},heartbeatIntervalMs:1000})
+     engine.sync(sessionId,initial);window.__dshBackgroundRefresh=update
+    },{sessionId,initial,ownedMode})
+}
 /** Start the same script/lease implementation only when no visible executor owns the game. */
 for(const method of ['getSpDatabase','beginTavernSpAuthority','chooseTavernSpAuthority','publishTavernSpAuthorityCache','prepareTavernOriginalDatabaseMutation'])methods.add(method)
 const generationMethods=new Set(['startTavernHelperGeneration','startTavernFrontendGeneration','startTavernFrontendMainGeneration'])
@@ -233,7 +620,6 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
  // Opt-in instances receive a DIFFERENT dispatch/lease from the seven frontend scripts.
  const ownedMode=ownedSp!==false,ownedOptions=typeof ownedSp==='object'?ownedSp:{}
  const allowedMethods=new Set([...methods,...(ownedOptions.rpcMethods||[])])
- const projectView=value=>ownedMode?projectOwnedSpBackgroundView(value):prepareMvuStartupView(value)
  timeoutMs=Math.max(1,Math.min(91000,Number(timeoutMs)||91000))
  const instances=new Map(),admitted=new Set(),pending=new Map(),queues=new Map(),queued=new Map(),metrics=[],discarded=[],browserOwner=createBackgroundBrowserOwner(launch);let closed=false
  const persistenceMethods=new Set(['saveTavernChatData','saveTavernExtensionSettings','publishTavernSpAuthorityCache'])
@@ -492,6 +878,14 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
   if(existing?.closePromise){await existing.closePromise;return start(sessionId,cancelled)}if(existing&&!existing.closed){clearTimeout(existing.timer);return existing.hasMvu?refreshInitialization(existing):existing}
   if(dispatch.available(sessionId))return null
   const task=(async()=>{
+   // The projection creates a private wrapper and script list. Check the
+   // source snapshot, since a frozen history alone says nothing about the card.
+   let frozenInitial=false
+   const projectView=value=>{
+    if(!ownedMode)return prepareMvuStartupView(value)
+    frozenInitial=isFrozenJson(value)
+    return projectOwnedSpBackgroundView(value)
+   }
    const initial=projectView(await view(sessionId));if(cancelled())throw new Error('后台脚本启动已取消');if(!initial)throw new Error('当前游戏不存在')
    const hasOriginal=initial.tavernHelperScripts?.some(script=>script.id==='extension-sp-database')
    const hasMvu=['official','card'].includes(initial.tavernMvuRuntime?.owner)||initial.tavernHelperScripts?.some(script=>['official-mvu','card-mvu'].includes(script.system))
@@ -518,6 +912,8 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
      assertOwnedSpView(initial,instance.ownedScope)
     }
     instance.browserLease=browserOwner.acquire(()=>{void disposeOne(instance)})
+    const history=frozenInitial&&!types.isProxy(initial.tavernHelper)&&Object.getOwnPropertyDescriptor(initial.tavernHelper,'messages')?.value
+    const early=!types.isProxy(history)&&Array.isArray(history)&&history.length>=256?prepareDuringLaunch(initial):null
     const browser=await instance.browserLease.browser.catch(error=>{throw new Error('无法启动脚本后台浏览器：'+error.message)});if(instance.closed||instance.quarantined||closed||cancelled())throw new Error('后台脚本启动已取消')
     instance.browser=browser
     const context=instance.context=await createBackgroundContext(browser,{viewport:{width:1280,height:900},serviceWorkers:'block'});if(instance.closed||instance.quarantined||closed||cancelled()){await context.close();throw new Error('后台脚本启动已取消')}
@@ -562,7 +958,7 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
      void Promise.resolve(instance.hasOriginal?discardRetained(instance,'后台脚本页面已崩溃，未保存的 SP 实例已放弃'):disposeOne(instance)).catch(()=>{})
     })
     const transferHistory=ownedMode?ownedHistorySender(initial):null
-    let regexText
+    let regexText,wireBase
     await page.exposeBinding('__dshHelperRpc',async({frame},method,args={},saveSequence)=>{
      if(frame!==page.mainFrame())throw new Error('脚本子页面不能直接调用宿主桥接')
      if(instance.closed)throw new Error('脚本执行器已结束');if(!allowedMethods.has(method)&&pageOnlyMethods.has(method))throw new Error('后台实例不提供「'+method+'」：它只能在打开的游戏页面里使用');if(!allowedMethods.has(method)||args.sessionId!==sessionId)throw new Error('脚本后台操作超出当前游戏范围')
@@ -587,9 +983,12 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
      if(ownedMode&&method==='registerTavernSpOwnedTask')admitOriginalWork(sessionId)
      const registrationOrigin=ownedMode&&method==='registerTavernSpOwnedTask'?dispatch.executingEvent?.(sessionId,instance.runtimeId,args.apiCallOrigin?.eventId):null;
      const known=ownedMode&&method==='getSession'?args.ownedHistorySequence:undefined
+     const wireSequence=known!==undefined?args.ownedWireSequence:undefined
+     const wireEnabled=wireSequence===null||Number.isSafeInteger(wireSequence)
      const repliesAcknowledged=known!==undefined&&args.ownedRepliesReady===true
      const regexReady=known!==undefined&&args.ownedRegexTextReady===true
-     if(known!==undefined){args={...args};delete args.ownedHistorySequence;delete args.ownedRepliesReady;delete args.ownedRegexTextReady}
+     const cardReady=known!==undefined&&args.ownedCardTextReady===true
+     if(known!==undefined){args={...args};delete args.ownedHistorySequence;delete args.ownedWireSequence;delete args.ownedRepliesReady;delete args.ownedRegexTextReady;delete args.ownedCardTextReady}
      let result
      try{result=await rpc(method,args)}catch(error){if(method==='pollTavernHelperGeneration'){instance.generations.delete(args.id);if(!instance.busy)armIdle(instance)}throw error}
      if(ownedMode&&['claimTavernScriptWork','heartbeatTavernScriptRuntime'].includes(method)&&result?.active===true)instance.ownedLeaseRegistered=true;
@@ -601,9 +1000,11 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
       assertOwnedSpView(ownedView,instance.ownedScope)
       await assertOwnedRealmScope(sessionId,instance)
       const replyReady=repliesAcknowledged&&Object.keys(result).every(key=>key==='view')
-      const packet=transferHistory(ownedView,known,replyReady)
+      const lostWire=wireEnabled&&(wireSequence!==(wireBase?.sequence??null)||wireSequence!==null&&wireSequence!==known)
+      const packet=transferHistory(ownedView,known,replyReady,lostWire)
+      if(!packet.historyPatch)wireBase=undefined
       result=packet.historyPatch&&regexReady&&regexText&&!types.isProxy(result)&&exactDataFields(result,viewFields)?
-       compactRegexText(packet,regexText):{...result,...packet}
+       compactRegexText(packet,regexText,cardReady):{...result,...packet}
      }else if(method==='getSession'&&result?.view)result={...result,view:projectView(result.view)}
      if(method==='getSession'&&(['official','card'].includes(result?.view?.tavernMvuRuntime?.owner)||result?.view?.tavernHelperScripts?.some(script=>['official-mvu','card-mvu'].includes(script.system)))){
       if(!instance.hasMvu&&retainedInstances().length>=maxRetained)throw retainedCapacityError();
@@ -628,117 +1029,34 @@ export function createTavernBackgroundScriptExecutor({rpc,dispatch,view,assets,o
       if(instance.closed||instance.quarantined)void Promise.resolve(rpc('stopTavernHelperGeneration',stop)).catch(()=>{})
      }
      if(method==='pollTavernHelperGeneration'&&result?.status!=='running'){instance.generations.delete(args.id);if(!instance.busy)armIdle(instance)}
+     if(wireEnabled&&result?.historyPatch){
+      const packet=encodeOwnedPacket(result,false,wireBase)
+      wireBase=packet?.rows?{sequence:result.historySequence,rows:packet.rows}:undefined
+      if(packet){
+       result=packet.wire
+       if(typeof result!=='string'){
+        result=await result
+        await assertOwnedRealmScope(sessionId,instance)
+        if(instance.quarantined)throw new Error('SP 执行已隔离')
+       }
+      }
+     }
      if(instance.closed)throw new Error('脚本执行器已结束')
      return savePacket?saveReceiptPacket(result,saveBase,instance.ownedScope):result
     })
     await page.goto(origin,{waitUntil:'load',timeout:timeoutMs})
     if(instance.closed||instance.quarantined||cancelled())throw new Error('后台脚本启动已取消')
     if(ownedMode)await assertOwnedRealmScope(sessionId,instance)
+    let prepared=early||prepareInitialPacket(initial,ownedMode)
+    if(prepared instanceof Promise){
+     prepared=await prepared
+     if(Object.hasOwn(prepared,'error'))throw prepared.error
+     await assertOwnedRealmScope(sessionId,instance)
+     if(instance.quarantined||closed||cancelled())throw new Error('后台脚本启动已取消')
+    }
+    regexText=prepared.regexText
     instance.engineStarted=true;
-    // No await between capturing these values and Playwright serializing initial.
-    if(ownedMode)regexText=initialRegexText(initial)
-    await page.evaluate(async({sessionId,initial,ownedMode})=>{
-     const ui=window.__dshHelper,id=crypto.randomUUID?.bind(crypto)||(()=>Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));Object.defineProperty(crypto,'randomUUID',{value:()=> 'background:'+id(),configurable:true})
-     // Match the existing foreground HTTP JSON wire contract before Playwright can preserve undefined.
-     const invoke=(method,args,_sessionId)=>{
-      const request=ownedMode?JSON.parse(JSON.stringify({...args,sessionId})):{...args,sessionId}
-      if(!ownedMode||method!=='saveTavernChatData'||!Array.isArray(history)||request.request?.reload===true)return window.__dshHelperRpc(method,request)
-      const base=history
-      return window.__dshHelperRpc(method,request,historySequence).then(packet=>{
-       if(!Array.isArray(packet))return packet
-       const [result,compact]=packet
-       if(compact){
-        const rows=result.context.messages
-        // Each server draft owns its own graph, even when frozen sources
-        // share children. Never let a mutable receipt alias the private input.
-        for(let i=0;i<rows.length;i++)if(rows[i]===null)rows[i]=copyReplies([base[i]])[0]
-       }
-       return result
-      })
-     }
-     // The execution module projects its own writable frame context. Its
-     // authoritative input stays private, including the prefetched old floors.
-     const pinned=new WeakSet()
-     const pinHistory=value=>{
-      if(!value||typeof value!=='object'||pinned.has(value))return value
-      pinned.add(value)
-      Object.freeze(value)
-      for(const child of Object.values(value))pinHistory(child)
-      return value
-     }
-     // inspect().input.view is writable. Keep a private copy and give each
-     // sync fresh containers while sharing only immutable string values.
-     const copyReplies=rows=>{
-      if(!Array.isArray(rows)||!rows.length)return null
-      const copies=new Map([[rows,new Array(rows.length)]])
-      for(const [source,target] of copies)for(const key of Object.keys(source)){
-       let value=source[key]
-       if(value&&typeof value==='object'){
-        if(!copies.has(value))copies.set(value,Array.isArray(value)?new Array(value.length):{})
-        value=copies.get(value)
-       }
-       Object.defineProperty(target,key,{value,enumerable:true,writable:true,configurable:true})
-      }
-      return copies.get(rows)
-     }
-     let replies=ownedMode?copyReplies(initial.replyProjections):null
-     let historySequence=0,history=ownedMode?pinHistory(initial.tavernHelper.messages):null
-     const regexLists=v=>[v.tavernHelper.extensionSettings?.regex,v.card?.extensions?.regex_scripts,
-      v.tavernHelper.regexScripts?.global,v.tavernHelper.regexScripts?.character]
-     // Capture before the first sync exposes writable containers to scripts.
-     const captureRegexText=lists=>{
-      const saved=[new Map(),new Map()]
-      if(!lists.every(a=>Array.isArray(a)&&a.length<=4096))return
-      let remaining=2*1024*1024
-      for(let k=0;k<2;k++)for(let i=0;i<lists[k].length&&i<lists[k+2].length;i++){
-       const value=lists[k][i]?.replaceString
-       if(typeof value!=='string'||value.length<4096||value!==lists[k+2][i]?.replaceString)continue
-       if((remaining-=value.length)<0)return
-       saved[k].set(i,value)
-      }
-      if(saved[0].size||saved[1].size)return saved
-     }
-     const regexText=ownedMode&&captureRegexText(regexLists(initial))
-     const refreshView=async()=>{
-      const result=await invoke('getSession',ownedMode?{ownedHistorySequence:historySequence,ownedRepliesReady:!!replies,ownedRegexTextReady:!!regexText}:{})
-      const {view,historyPatch:patch}=result
-      if(ownedMode&&(patch||result.historySequence!==undefined)){
-       if(patch){
-        if(patch.baseSequence!==historySequence||result.historySequence!==historySequence+1||!Array.isArray(history))throw Error('SP 历史同步基线已变化')
-        if(Object.hasOwn(patch,'regexText')){
-         const lists=regexLists(view),text=patch.regexText
-         if(!regexText||!Array.isArray(text)||text.length!==4)throw Error('SP 正则同步基线已变化')
-         for(let k=0;k<4;k++){
-          if(!Array.isArray(text[k])||!Array.isArray(lists[k]))throw Error('SP 正则同步位置无效')
-          for(const i of text[k]){
-           const value=regexText[k%2].get(i)
-           if(!value||!Object.hasOwn(lists[k],i)||Object.getOwnPropertyDescriptor(lists[k][i],'replaceString')?.value!==null)throw Error('SP 正则同步位置无效')
-           lists[k][i].replaceString=value
-          }
-         }
-        }
-        if(patch.reuseReplies){
-         if(!replies)throw Error('SP 回复投影同步基线已变化')
-         view.replyProjections=copyReplies(replies)
-        }
-        if(patch.replace.length||patch.length!==history.length){
-         history=history.slice(0,patch.length)
-         for(const [index,row] of patch.replace)history[index]=row
-        }
-        view.tavernHelper.messages=pinHistory(history)
-       }else history=pinHistory(view.tavernHelper.messages)
-       if(!patch?.reuseReplies)replies=copyReplies(view.replyProjections)
-       historySequence=result.historySequence
-      }
-      return result
-     }
-     let syncing=null,refreshRequested=false
-     const update=expectedContextRevision=>{if(typeof expectedContextRevision==='string'&&expectedContextRevision&&!refreshRequested&&!syncing&&engine.ownedState?.()?.contextRevision===expectedContextRevision)return Promise.resolve();refreshRequested=true;return syncing ||= (async()=>{do{refreshRequested=false;const {view}=await refreshView();engine.sync(sessionId,view);}while(refreshRequested)})().finally(()=>{syncing=null})}
-     const listeners=new Map()
-     window.__dshBackgroundSignal=signal=>{for(const receive of [...(listeners.get(signal.kind)||[])])receive(signal)}
-     const engine=window.__dshBackgroundEngine=ui.createTavernScriptExecutionModule({window,background:true,ownedSp:ownedMode,isOwnedHistory:value=>ownedMode&&value===history,rpc:invoke,invalidate:()=>{void update().catch(console.error)},signals:{subscribe(_id,kind,receive){let set=listeners.get(kind);if(!set){set=new Set();listeners.set(kind,set)}set.add(receive);return()=>{set.delete(receive);if(!set.size)listeners.delete(kind)}}},heartbeatIntervalMs:1000})
-     engine.sync(sessionId,initial);window.__dshBackgroundRefresh=update
-    },{sessionId,initial,ownedMode})
+    await startBackgroundEngine(page,sessionId,prepared.initial,ownedMode)
     instance.unsubscribe=dispatch.subscribeWork?.(sessionId,signal=>{if(!instance.closed)void page.evaluate(signal=>window.__dshBackgroundSignal?.(signal),signal).catch(error=>{if(!instance.closed){instance.errors.push(error.message);if(instance.errors.length>30)instance.errors.shift()}})})
     const readiness=await Promise.race([frontendAcquired,page.waitForFunction(()=>{const state=window.__dshBackgroundEngine?.inspect();return state?.active&&window.__dshHelper.tavernScriptRuntimeReady(state.runtime)||Boolean(state?.runtime?.initializationError||state?.runtime?.initializationBlocked||state?.runtime?.mvuLoadState?.canRetry)},{},{timeout:timeoutMs}).then(async handle=>{await handle.dispose();return 'ready'})])
     if(readiness==='foreground'||!ownedMode&&dispatch.availableFrontend?.(sessionId)){await disposeOne(instance);return null}

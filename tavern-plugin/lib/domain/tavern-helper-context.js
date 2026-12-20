@@ -132,18 +132,22 @@ export function projectTavernHelperMessageIdentity(chat, id) {
 }
 
 /** Project authoritative Chat state into the synchronous Tavern Helper read API. */
-export function projectTavernHelperContext(chat,{readonly=false}={}) {
+export function projectTavernHelperContext(chat,{readonly=false,eager=false}={}) {
   const copy=readonly?immutableJsonSnapshot:clone
   const listKey=JSON.stringify([chat?.cardName,chat?.macroState?.userName])
   const sourceMessages=chat?.messages
   const listCache=readonly&&isFrozenJson(sourceMessages)?readonlyMessageLists.get(sourceMessages)?.get(listKey):null
   const messages = listCache?.messages || []
   const turnMessageIds = listCache?.turnMessageIds || {}
-  for (const source of listCache?[]:(Array.isArray(chat && chat.messages) ? chat.messages : [])) {
+  const rows = !listCache && Array.isArray(sourceMessages) ? sourceMessages : []
+  // Full RPC replies visit every field. Resolve the current draft once and
+  // copy the writable fields below, avoiding a lazy draft per cached row.
+  const direct = eager && !readonly
+  for (const source of direct ? finishJsonDraft(rows) : rows) {
     if (!source || typeof source !== 'object') continue
     const messageId = messages.length
-    const cacheKey=JSON.stringify([messageId,chat.cardName,chat.macroState?.userName])
-    const sourceKey=isFrozenJson(source)?source:finishJsonDraft(source)
+    const cacheKey=direct?null:JSON.stringify([messageId,chat.cardName,chat.macroState?.userName])
+    const sourceKey=direct?null:isFrozenJson(source)?source:finishJsonDraft(source)
     const cached=isFrozenJson(sourceKey)?readonlyRows.get(sourceKey)?.get(cacheKey):null
     if(cached){
       messages.push(readonly?cached:mutableJsonDraft(cached))

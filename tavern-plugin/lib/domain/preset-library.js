@@ -20,32 +20,52 @@ export function createPresetLibrary({ resources: fileResources, state: profileDa
   const normalizePath = fileResources.canonicalPath || normalizeResourcePath
   const readJson = function (path) { return profileData.readJson(path) }
   const sourceCache=new Map();let sourceBytes=0
+  async function sourceVersion(path) {
+    const version = await fileResources.version?.(path, { details: true })
+    // Durable files include ctime and flag the timestamp resolution window.
+    // In that window only a comparison with the actual text may reuse a row.
+    return typeof version === 'object' && version !== null
+      ? (version.reusable ? version.stamp : undefined) : version
+  }
   async function source(normalized){
-    const fingerprint=await fileResources.version?.(normalized),cached=sourceCache.get(normalized)
+    const fingerprint=await sourceVersion(normalized),cached=sourceCache.get(normalized)
     if(cached && fingerprint!==undefined && cached.fingerprint===fingerprint)return cached
     const text=await fileResources.readText(normalized)
-    if(cached && cached.text===text){cached.fingerprint=fingerprint;return cached}
-    if(cached){sourceBytes-=cached.bytes;sourceCache.delete(normalized)}
+    if(cached && cached.text===text){
+      if(fingerprint===undefined || await sourceVersion(normalized)===fingerprint)cached.fingerprint=fingerprint
+      return cached
+    }
     let document;try{document=JSON.parse(text)}catch{}
     const row={text,document,fingerprint,bytes:text===undefined?0:Buffer.byteLength(text)*4}
-    if(row.bytes<=16*1024*1024 && (fingerprint===undefined || await fileResources.version(normalized)===fingerprint)){
+    if(row.bytes<=16*1024*1024 && (fingerprint===undefined || await sourceVersion(normalized)===fingerprint)){
+      const previous=sourceCache.get(normalized)
+      if(previous){sourceBytes-=previous.bytes;sourceCache.delete(normalized)}
       while(sourceCache.size && (sourceBytes+row.bytes>32*1024*1024 || sourceCache.size>=64)){const key=sourceCache.keys().next().value;sourceBytes-=sourceCache.get(key).bytes;sourceCache.delete(key)}
       sourceCache.set(normalized,row);sourceBytes+=row.bytes
     }
     return row
   }
   // The inspection belongs to the source cache. Only return copies to callers.
-  async function inspectedPreset(presetPath) {
+  async function inspectedPreset(presetPath, followedRevision) {
     const normalized = await normalizePath(presetPath, 'preset')
     const row=await source(normalized),{text,document}=row
     if (text === undefined) return undefined
     if(row.inspected)return row.inspected
+    row.revision ??= createHash('sha256').update(text).digest('hex')
+    const revision = row.revision
+    // A follow check with an unchanged source keeps the game's own snapshot.
+    // Never publish an abbreviated inspection to detail, runtime or catalog.
+    if (revision === followedRevision && row.metadata) return row.metadata
     const inspected = inspectPreset(text, normalized)
+    if (revision === followedRevision) {
+      row.metadata = { valid: inspected.valid, recognized: inspected.recognized, revision }
+      return row.metadata
+    }
     const conversion = previewPresetConversion(text, normalized)
     let compatibility = null
     if (inspected.valid) compatibility = inspectPresetCompatibility(document, inspected)
     row.inspected=Object.assign({
-      revision: createHash('sha256').update(text).digest('hex'),
+      revision,
       path: normalized,
       compatibility,
       previewPath: fileResources.absolute(normalized),
@@ -59,15 +79,18 @@ export function createPresetLibrary({ resources: fileResources, state: profileDa
     const preset = await inspectedPreset(presetPath)
     return preset && structuredClone(preset)
   }
-  async function readMetadata(presetPath) {
-    const preset = await inspectedPreset(presetPath)
+  async function readMetadata(presetPath, followedRevision) {
+    const preset = await inspectedPreset(presetPath, followedRevision)
     if (!preset) return undefined
     const { valid, recognized, revision } = preset
     return { valid, recognized, revision }
   }
-  async function readPresetDocument(presetPath) {
+  async function sourceDocument(presetPath) {
     const normalized = await normalizePath(presetPath, 'preset')
-    return structuredClone((await source(normalized)).document)
+    return (await source(normalized)).document
+  }
+  async function readPresetDocument(presetPath) {
+    return structuredClone(await sourceDocument(presetPath))
   }
   function runtimeRegexScriptsOf(preset, document) {
     const nativeScripts = nativeRegexScriptsOf(document)
@@ -261,11 +284,18 @@ export function createPresetLibrary({ resources: fileResources, state: profileDa
     return {...await readPreset(presetPath), importWarnings,variableReview:inspectImportedVariables(document,'预设')}
   }
 
-  // Native consumers need raw documents, not conversion previews or compiled regexes.
-  async function nativeCatalog() {
-    const presets=[]
-    for(const path of await fileResources.list('preset')){const document=await readPresetDocument(path);if(Array.isArray(document?.prompts))presets.push({path,valid:true,recognized:true,document})}
-    return {presets}
+  // Listing still checks each source. Only callers consuming the document
+  // receive a private, writable copy of the parsed JSON.
+  async function nativeCatalog({ includeDocuments = true } = {}) {
+    const presets = []
+    for (const path of await fileResources.list('preset')) {
+      const document = await sourceDocument(path)
+      if (!Array.isArray(document?.prompts)) continue
+      const item = { path, valid: true, recognized: true }
+      if (includeDocuments) item.document = structuredClone(document)
+      presets.push(item)
+    }
+    return { presets }
   }
   async function catalog() {
     const presets = await listPresets()

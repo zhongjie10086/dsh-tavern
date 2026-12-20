@@ -182,12 +182,20 @@ export function analyzeMvuInitialization(source) {
   let analysis;
   try{analysis=analyzeSource(source)}catch{analysis={version:1,requiresCore:true,coreStart:'attempt',validation:false,dependsOnMvu:false,analyzed:false,unknown:['analysis-failed']}}
   const plan={...analysis,sourceDigest:digest};
+  cachePlan(source,plan);
+  return structuredClone(plan);
+}
+// Internal to the private compiler channel. Bind the plan to the final text,
+// including host edits. Never read startup hints from imported script metadata.
+export function rememberCompiledMvuPlan(source,plan) {
+  if(!cache.has(source)&&plan?.version===1&&Array.isArray(plan.unknown)&&plan.sourceDigest===createHash('sha256').update(source).digest('hex'))cachePlan(source,structuredClone(plan))
+}
+function cachePlan(source,plan) {
   const bytes=Buffer.byteLength(source);
   if(bytes<=16*1024*1024){
     while(cache.size&&(cache.size>=128||cacheBytes+bytes>16*1024*1024)){const [key,row]=cache.entries().next().value;cache.delete(key);cacheBytes-=row.bytes;}
     cache.set(source,{plan,bytes});cacheBytes+=bytes;
   }
-  return structuredClone(plan);
 }
 export function prepareMvuScriptStartup(script) {
   if(['official-mvu','card-mvu'].includes(script?.system))return {...script,mvuSourceDigest:script.sourceDigest||createHash('sha256').update(String(script.content||'')).digest('hex')};

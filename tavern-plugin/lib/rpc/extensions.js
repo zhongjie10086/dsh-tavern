@@ -1,15 +1,18 @@
 import { fetchGithubScript } from '../domain/tavern-github-script.js'
+import { packPresetReply } from '../domain/preset-rpc-wire.js'
 import { frontendGenerationConfig, frontendMainGenerationConfig } from '../domain/frontend-generation.js'
 import { selectFrontendWorldInfo } from '../domain/frontend-world-info.js'
 import { COMPATIBILITY_CAPABILITIES } from '../domain/card-permissions.js'
 import { effectiveGamePreset } from '../domain/st-game-features.js'
 import { importSpTemplate } from '../domain/sp-template-library.js'
+import { spAuthorityStamp } from '../domain/sp-authority.js'
+import { scriptDatabaseSnapshot } from '../domain/tavern-script-services.js'
 import { projectTavernHelperContext } from '../domain/tavern-helper-context.js'
 import { projectScriptLibraryForFrame } from '../domain/tavern-script-library.js'
 import { resolveTavernScripts, importScriptTrees, flattenScriptTrees } from '../domain/tavern-script-library.js'
 
 export function createExtensionsRpc({
-  helperGenerations, extensionRuntime, assertHelperOwner, spDatabase, spAuthority,
+  helperGenerations, extensionRuntime, assertHelperOwner, assertSpAttachment, spDatabase, spAuthority,
   originalSpCatalog, scriptServices, spTemplates, helperChatFiles, scriptImages, publishRubyCard,
   scriptAssets, scriptPolicy, chatForSessionReadonly, izumiConnection, nativePresets,
   helperPresets, chatForSession, updateChat, scriptLibrary, str, profileSessionAccess,
@@ -114,6 +117,23 @@ export function createExtensionsRpc({
     async fillTavernScriptDatabase(args) { return scriptServices.fill(args.sessionId, args.expectedLifecycleRevision) },
     async publishTavernRubyCard(args) { return publishRubyCard(args) },
     async getTavernScriptResource(args) {
+      if(args.initialScriptDatabase!==undefined){
+        // The host supplies a live attachment only on an initializing script's
+        // own resource read. Shared source access cannot confer this privilege.
+        if(args.scriptScope!=='frame'||!args.scriptId||args.scriptId==='__dsh_message__'||!args.initialScriptDatabase)throw Error('脚本数据库请求身份无效')
+        const {chatId,branchId,lifecycleRevision}=args.initialScriptDatabase
+        const chat=await assertHelperOwner(args.sessionId,args.scriptId,args.expectedLifecycleRevision)
+        if(!chat||chat.id!==chatId||chat.sessionId!==args.sessionId||(chat.timeline?.branchId||'')!==branchId||
+           args.expectedLifecycleRevision!==lifecycleRevision||Number(chat.tavernHelperLifecycleRevision||0)!==lifecycleRevision)throw Error('脚本数据库所属聊天已变化')
+        await assertSpAttachment(args)
+        const source=scriptAssets.read(args.sessionId,args.digest,args.scriptId)
+        if(!scriptAssets.describe(args.digest).requiresInitialScriptDatabase||!extensionRuntime.usesOriginal(args.sessionId))throw Error('脚本原数据库依赖已变化')
+        originalSpCatalog.assertAvailable(args.sessionId)
+        const authority=chat.spAuthority,state=chat.spDatabase
+        if(authority?.owner!=='original'||authority.lifecycle!==lifecycleRevision||authority.phase!=='ready'||!state?.data||
+           !Number.isSafeInteger(state.revision)||state.revision<0||authority.cacheStamp!==spAuthorityStamp(state.data))throw Error('原数据库快照尚未确认')
+        return {...source,initialScriptDatabase:{chatId,branchId,lifecycleRevision,database:scriptDatabaseSnapshot(state,{chat})}}
+      }
       return scriptAssets.read(args.sessionId, args.digest,args.scriptScope === 'frame' && !(await scriptPolicy(await chatForSessionReadonly(args.sessionId),args.scriptId)).capabilities.includes('shared-resources') ? args.scriptId : undefined)
     },
     async tavernHelperIzumiConnection(args, method, framePermission) {
@@ -136,10 +156,13 @@ export function createExtensionsRpc({
     async tavernHelperPresets(args, method, framePermission) {
       const scope={currentOnly:false,omitSensitive:args.scriptScope==='frame'&&!framePermission?.trustedCardMode&&!framePermission?.capabilities?.includes('shared-resources')};
       if(args.command?.kind==='native-catalog')return {catalog:await nativePresets.catalog(args.sessionId,scope)};
-      if(args.command?.kind==='native-read-all')return nativePresets.readAll(args.sessionId,{...scope,omitSensitive:scope.omitSensitive||args.command.omitConnection===true});
+      if(args.command?.kind==='native-read-all'){
+        const result=await nativePresets.readAll(args.sessionId,{...scope,omitSensitive:scope.omitSensitive||args.command.omitConnection===true});
+        return packPresetReply(result,args.presetTextVersion);
+      }
       if(args.command?.kind==='native-read')return {preset:await nativePresets.read(args.sessionId,args.command.name,scope)};
       if(args.command?.kind?.startsWith('native-'))return nativePresets.mutate(args.sessionId,args.command,args.scriptId,args.expectedLifecycleRevision);
-      if(args.command?.kind==='read')return {presets:await helperPresets.read(args.sessionId,scope)};
+      if(args.command?.kind==='read')return packPresetReply({presets:await helperPresets.read(args.sessionId,scope)},args.presetTextVersion);
       const result=await helperPresets.mutate(args.sessionId,args.command,args.scriptId,args.expectedLifecycleRevision);
       if(args.command.kind==='load')result.context=projectTavernHelperContext(await chatForSession(args.sessionId));return result;
     },

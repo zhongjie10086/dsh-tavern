@@ -10,73 +10,121 @@ function tavernCocktailChatSettings(view) {
 // Bound initial story rendering independently of host child-slot ownership.
 // Only explicit input expands history; canonical records are never changed.
 function createTavernHistoryViewport(initialLimit = 20) {
-    const entries = new Map(), listeners = new Set(), limits = new Map(), preferences=new Map();
+    const entries = new Map(), listeners = new Set(), pages = new Map();
     let snapshot = new Set();
-    function publish(next, force = false) {
-        if (!force && next.size === snapshot.size && [...next].every(key => snapshot.has(key))) return;
+    function pageFor(sessionId) {
+        if (!pages.has(sessionId)) pages.set(sessionId, { rows: [], first: 0 });
+        return pages.get(sessionId);
+    }
+    // Index the same registered turns once, including host pages inserted out of order.
+    function position(rows, turn) {
+        let low = 0, high = rows.length;
+        while (low < high) {
+            const mid = Math.floor((low + high) / 2);
+            if (rows[mid].turn < turn) low = mid + 1;
+            else high = mid;
+        }
+        return low;
+    }
+    function publish(page, first, controlsChanged = false) {
+        // Loading or removing the last older turn can change the paging button
+        // without changing the selected keys. Publish both in the same layout.
+        const earlierChanged = (page.first > 0) !== (first > 0);
+        page.first = first;
+        const next = new Set();
+        for (const key of snapshot) {
+            const item = entries.get(key);
+            if (item && item.page !== page) next.add(key);
+        }
+        for (let i = first; i < page.rows.length; i++) next.add(page.rows[i].key);
+        if (!controlsChanged && !earlierChanged && next.size === snapshot.size && [...next].every(key => snapshot.has(key))) return;
         const previous = snapshot;
-        snapshot = new Set(next);
+        snapshot = next;
         for (const key of previous) if (!next.has(key)) entries.get(key)?.release();
         listeners.forEach(fn => fn());
     }
-    function ordered(sessionId) {
-        return [...entries.values()].filter(item => item.sessionId === sessionId).sort((a, b) => a.turn - b.turn);
-    }
-    function select(sessionId) {
-        const rows = ordered(sessionId);
-        const preference=preferences.get(sessionId);
-        let budget=limits.get(sessionId)??preference?.initial??initialLimit, first=rows.length;
-        while(first>0&&budget>0){
-            const row=rows[--first];
+    function select(page, controlsChanged = false) {
+        let budget = page.limit ?? page.initial ?? initialLimit, first = page.rows.length;
+        while (first > 0 && budget > 0) {
+            const row = page.rows[--first];
             // The optimizer counts messages. Keep the whole boundary turn when
             // the budget falls between its user and assistant nodes.
-            budget-=preference?Math.max(1,row.kinds.size):1;
+            budget -= page.initial === undefined ? 1 : row.kinds.size;
         }
-        publish(new Set([...snapshot].filter(key => entries.get(key)?.sessionId !== sessionId).concat(rows.slice(first).map(item => item.key))), true);
+        publish(page, first, controlsChanged);
+    }
+    function expanded(sessionId) {
+        const page = pages.get(sessionId);
+        return (page?.limit ?? 0) > (page?.initial ?? initialLimit);
     }
     return {
         subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
         snapshot() { return snapshot; },
         registered(key) { return entries.has(key); },
-        configure(sessionId,initial,batch) {
-            const previous=preferences.get(sessionId);
-            if(previous?.initial===initial&&previous?.batch===batch)return;
-            if(initial===undefined)preferences.delete(sessionId);
-            else preferences.set(sessionId,{initial,batch});
-            limits.delete(sessionId);select(sessionId);
+        configure(sessionId, initial, batch) {
+            const previous = pages.get(sessionId);
+            if (previous?.initial === initial && previous?.batch === batch) return;
+            const page = pageFor(sessionId);
+            page.initial = initial;
+            page.batch = batch;
+            page.limit = undefined;
+            select(page, true);
         },
-        register(sessionId, turn, release, kind='assistant') {
+        register(sessionId, turn, release, kind = 'assistant') {
             const key = JSON.stringify([sessionId, turn]);
+            const page = pageFor(sessionId);
             let item = entries.get(key);
             const added = !item;
-            
-            if (!item) { item = { key, sessionId, turn, release, mounts: 0,kinds:new Map() }; entries.set(key, item); }
-            const previous=item.kinds.get(kind)||0;
-            item.kinds.set(kind,previous+1);
+            if (!item) {
+                item = { key, page, turn, release, mounts: 0, kinds: new Map() };
+                page.rows.splice(position(page.rows, turn), 0, item);
+                entries.set(key, item);
+            }
+            const previous = item.kinds.get(kind) || 0;
+            item.kinds.set(kind, previous + 1);
             item.mounts++;
-            if (added||(!previous&&preferences.has(sessionId))) select(sessionId);
+            if (added || (!previous && page.initial !== undefined)) select(page);
+            let mounted = true;
             return () => {
-                const count=item.kinds.get(kind)-1;
-                if(count)item.kinds.set(kind,count);else item.kinds.delete(kind);
-                if (--item.mounts > 0) {if(!count&&preferences.has(sessionId))select(sessionId);return}
+                if (!mounted) return;
+                mounted = false;
+                const count = item.kinds.get(kind) - 1;
+                if (count) item.kinds.set(kind, count);
+                else item.kinds.delete(kind);
+                if (--item.mounts > 0) {
+                    if (!count && page.initial !== undefined) select(page);
+                    return;
+                }
                 item.release();
                 entries.delete(key);
-                if (!ordered(sessionId).length) {limits.delete(sessionId);preferences.delete(sessionId)}
-                publish(new Set([...snapshot].filter(k => k !== key)));
-                if(preferences.has(sessionId))select(sessionId);
+                const index = position(page.rows, turn);
+                page.rows.splice(index, 1);
+                if (!page.rows.length) pages.delete(sessionId);
+                // Only the message-count optimizer refills a vacated turn.
+                if (page.initial !== undefined) select(page);
+                else publish(page, index < page.first ? page.first - 1 : page.first);
             };
         },
         more(sessionId) {
-            const p=preferences.get(sessionId);
-            limits.set(sessionId, (limits.get(sessionId)??p?.initial??initialLimit)+(p?.batch??initialLimit));
-            select(sessionId);
+            const page = pageFor(sessionId), wasExpanded = expanded(sessionId);
+            page.limit = (page.limit ?? page.initial ?? initialLimit) + (page.batch ?? initialLimit);
+            select(page, wasExpanded !== expanded(sessionId));
         },
-        latest(sessionId) { limits.delete(sessionId); select(sessionId); },
-        expanded(sessionId) { return (limits.get(sessionId)||0)>(preferences.get(sessionId)?.initial??initialLimit); },
-        first(sessionId, turn) { return ordered(sessionId).find(item => snapshot.has(item.key))?.turn === turn; },
+        latest(sessionId) {
+            const page = pages.get(sessionId);
+            if (!page) return;
+            const wasExpanded = expanded(sessionId);
+            page.limit = undefined;
+            select(page, wasExpanded);
+        },
+        expanded,
+        first(sessionId, turn) {
+            const page = pages.get(sessionId);
+            return page?.rows[page.first]?.turn === turn;
+        },
         hasEarlier(sessionId, turn) {
-            const rows = ordered(sessionId), selected = rows.filter(item => snapshot.has(item.key));
-            return selected[0]?.turn === turn && rows[0]?.turn < turn;
+            const page = pages.get(sessionId);
+            return page?.first > 0 && page.rows[page.first]?.turn === turn;
         },
         key(sessionId, turn) { return JSON.stringify([sessionId, turn]); }
     };

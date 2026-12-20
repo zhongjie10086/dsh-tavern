@@ -6,7 +6,7 @@ import path from 'node:path'
 import { applyTableOperations, databaseState, sheetKeys } from './sp-database.js'
 import { changeGamePreset } from './st-game-features.js'
 import { channelSettings, SCENE_IMAGE_CHANNELS } from '../../packages/dsh-image-gen/src/tavern/scene-image-channels.js'
-import { generateSceneImage } from './scene-image-provider.js'
+import { generateSceneImage } from '../../packages/dsh-image-gen/src/tavern/scene-image-provider.js'
 const clone = value => structuredClone(value), text = value => String(value ?? '')
 const page = (id, name, match, columns, view = 'cards') => ({ id, name, match, columns: ['row_id', ...columns], view })
 export const COMPANION_PAGES = [

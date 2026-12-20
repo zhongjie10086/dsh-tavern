@@ -236,9 +236,12 @@ window.__ModuleLoader__.load({
 			} catch (_) {}
 		}
 
+		// @include modules/preset-rpc-wire.js
 		function rpc(method, args, sessionId, requestOptions) {
 			const started = Date.now();
 			const payload = Object.assign({}, args || {});
+			const presetRead = method === "tavernHelperPresets" && (payload.command?.kind === "read" || payload.command?.kind === "native-read-all");
+			if (presetRead) payload.presetTextVersion = 1;
 			if (started - performanceReportAt >= 60000 || /diagnostic|export/i.test(method)) {
 				pagePerformance.observedMs = started - pagePerformanceStarted;
 				payload._performance = Object.assign({}, pagePerformance);
@@ -256,7 +259,7 @@ window.__ModuleLoader__.load({
 			return fetch("/api/dsh-tavern/" + method, request).then(readTavernJsonResponse).then(function (result) {
 				tavernRuntimeGenerationMonitor.observe(result && result.runtimeGeneration);
 				if (!result || !result.ok) throw new Error(result && result.error ? result.error : "操作失败");
-				return result;
+				return presetRead ? restoreTavernPresetReply(result) : result;
 			}).catch(function (error) {
 				if (method === "generateSceneImage") recordImageInteraction(payload.sessionId, payload.turn, payload.requestId, "failed", "rpc-error");
 				throw error;
@@ -2197,6 +2200,7 @@ window.__ModuleLoader__.load({
 		// React only renders the visible/pending documents and controls lazy activation.
 		// @include modules/frame-visibility.js
         // @include modules/message-html-policy.js
+        // @include modules/display-runtime-reports.js
         const messageFrameContexts = new WeakMap();
 		function createTavernMessageFrameLifecycle(initial, options) {
 			const hostWindow = options && options.window || window;
@@ -2220,8 +2224,7 @@ window.__ModuleLoader__.load({
 			let frozenHelperContext = initial.helperContext;
 			let helperContext = frameContext(frozenHelperContext);
 			let refreshRevision = 0;
-			let runtimeTimer = null;
-			let pendingRuntime = null;
+			const runtimeReport = createTavernDisplayReporter(hostWindow, invoke);
 			let listener = null;
 			let lifetime = 0;
 			let synchronizationKey = "";
@@ -2308,9 +2311,7 @@ window.__ModuleLoader__.load({
 			function snapshot() { return { visibleDocument: visible, pendingDocument: pending, height: height }; }
 			function publish() { if (listener) listener(snapshot()); }
 			function cancelRuntimeReport() {
-				if (runtimeTimer !== null) hostWindow.clearTimeout(runtimeTimer);
-				runtimeTimer = null;
-				pendingRuntime = null;
+				runtimeReport.cancel();
 			}
 			function sendContext(document, mode) {
 				const channel = document && channels.get(document.token);
@@ -2446,12 +2447,7 @@ window.__ModuleLoader__.load({
 						if (current() && result && result.captured === true) invalidate(requestProps.sessionId);
 					}, function () {});
 				} else if (data.type === "dsh-tavern-frame-runtime" && props.runtimeReporting !== false && props.sessionId && props.turn > 0) {
-					pendingRuntime = data.runtime;
-					if (runtimeTimer === null) runtimeTimer = hostWindow.setTimeout(function () {
-						runtimeTimer = null;
-						const runtime = pendingRuntime; pendingRuntime = null;
-						if (current()) invoke("captureDisplayRuntime", { turn: requestProps.turn, partIndex: requestProps.partIndex, runtime: Object.assign({}, runtime, { panelId: requestProps.panelId || "", placement: requestProps.placement || (requestProps.persistent ? "sidebar" : "message") }) }, requestProps.sessionId).catch(function () {});
-					}, 1000);
+					runtimeReport.schedule(requestProps, data.runtime, current);
 				} else if ((data.type === "dsh-tavern-opening-worldbook" || data.type === "dsh-tavern-opening-save" || data.type === "dsh-tavern-opening-read") && !props.sessionId && props.openingPreview) {
 					void (async function () {
 					try {
@@ -7303,7 +7299,7 @@ window.__ModuleLoader__.load({
 			function restoreDisplay(node) {
 				if (originalDisplay.has(node)) node.style.display = originalDisplay.get(node);
 			}
-			const root = options.root || function () { return document.querySelector(".dsh-tavern-history-window") || document.querySelector("[data-conversation-scroll]") || document.querySelector("[data-chat-flow]") || document; };
+			const root = options.root || function () { return document.querySelector("[data-conversation-scroll]") || document.querySelector("[data-chat-flow]") || document; };
 			const storage = options.storage || function () { return window.localStorage; };
             const legacy = new Map();
             function legacyTurns(key) { if (!legacy.has(key)) legacy.set(key, JSON.parse(storage().getItem(key) || "{}")); return legacy.get(key); }
@@ -8466,7 +8462,7 @@ window.__ModuleLoader__.load({
 				let frame = null;
 				function applyProjectionState() {
 					frame = null;
-					const next = document.querySelector(".dsh-tavern-history-window") || document.querySelector("[data-conversation-scroll]") || document.querySelector("[data-chat-flow]");
+					const next = document.querySelector("[data-conversation-scroll]") || document.querySelector("[data-chat-flow]");
                     if (next && next !== observedRoot) { observer.disconnect(); observedRoot = next; observer.observe(next, { childList: true, subtree: true }); }
                     historyProjection.apply(props.sessionId, suppressedDshTurns, regeneratedDshTurns);
 				}

@@ -51,7 +51,7 @@ export function createHelperWorldbookLibrary({worldBooks,store,chats,readCard,as
   async function bindings(){return await store.readJson(file)||empty()}
   async function additionalSources(chat){if(!chat)return [];return [...(chat.worldbookState?.bindings?.global??(await bindings()).global),...(chat?.tavernChatWorldbook?[chat.tavernChatWorldbook.source]:[])]}
   async function stamp(chat){return createHash('sha256').update(JSON.stringify([(await bindings()).revision,chat?.worldbookState?.revision||0,chat?.tavernChatWorldbook||null,await worldBooks.liveStamp?.(chat)])).digest('hex')}
-  async function catalog(chat) {
+  async function catalog(chat, {current} = {}) {
     const saved=await worldBooks.catalog(),configuration=await bindings(),local=privateWorldbookState(chat)
     const records=[...saved.standalone.map(row=>({name:row.name,source:{kind:'standalone',path:row.path}})),...saved.embedded.map(row=>({name:row.name,source:{kind:'card',cardPath:row.cardPath}}))]
     for(const row of Object.values(local.books)){
@@ -60,15 +60,17 @@ export function createHelperWorldbookLibrary({worldBooks,store,chats,readCard,as
       if(row.created&&index<0)records.push({name:row.name,source:row.source,local:true})
       else if(index>=0){records[index].source=row.source;records[index].local=true}
     }
-    const current=await (worldBooks.boundCard||worldBooks.bound)(chat.cardPath,await readCard(chat),chat)
+    // The host can supply the card binding it just read for this operation.
+    // null is a resolved unbound card. Standalone calls resolve afresh.
+    if(current===undefined)current=await (worldBooks.boundCard||worldBooks.bound)(chat.cardPath,await readCard(chat),chat)
     if(current&&!records.some(row=>row.name===current.view.displayName))records.unshift({name:current.view.displayName,source:current.source,local:true})
     const nameFor=source=>records.find(row=>sourceKey(row.source)===sourceKey(source))?.name||''
     const bound=await worldBooks.binding(chat.cardPath),sources=local.bindings.character??(bound.kind==='multiple'?bound.books.map(b=>b.source):bound.source?[bound.source]:[])
     return {revision:configuration.revision,localRevision:local.revision,records,names:[...new Set(records.map(row=>row.name))],global:(local.bindings.global??configuration.global).map(nameFor).filter(Boolean),character:{primary:current?.view.displayName||sources.map(nameFor)[0]||null,additional:sources.map(nameFor).filter(Boolean).slice(1)},chat:chat.tavernChatWorldbook?.name||null}
   }
-  async function locate(chat,name,{required=true}={}) {
+  async function locate(chat,name,{required=true,current}={}) {
     if(typeof name!=='string'||!name.trim())throw new Error('世界书名称不能为空')
-    const rows=(await catalog(chat)).records
+    const rows=(await catalog(chat,{current})).records
     let matches=rows.filter(row=>row.name===name||row.source?.path===name||row.local&&'worldbooks/'+row.name+'.json'===name)
     const exact=matches.filter(row=>row.source?.path===name);if(exact.length)matches=exact
     if(matches.length>1)throw new Error('世界书重名，请使用资源路径：'+name)

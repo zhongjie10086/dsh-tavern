@@ -1,8 +1,10 @@
 import {createHash} from 'node:crypto'
+import {AsyncLocalStorage} from 'node:async_hooks'
 import {finishJsonDraft, immutableJsonSnapshot} from './json-draft.js'
 import {isFrozenJson, jsonBytes} from './readonly-json.js'
 
 const versions=new WeakMap()
+const buildingView=new AsyncLocalStorage()
 export function projectionVersion(value) {
  if(isFrozenJson(value)&&versions.has(value))return versions.get(value)
  const version=createHash('sha256').update(JSON.stringify(value)??'undefined').digest('hex')
@@ -70,8 +72,28 @@ export function createDependencyProjectionCache({maxEntries=4,maxBytes=512*1024*
   if(update)return update
   return true
  }
- async function read(key,input,build) {
+ // Only the two session readers opt in. Match both the read-only chat root
+ // and the immutable source of the card draft. Never wait for validation:
+ // every reader checks its own live dependencies, including on a cold miss.
+ const pending=new Map()
+ async function read(key,input,build,reader) {
   const initial=entries.get(key)
+  let roots
+  if((reader==='foreground'||reader==='background')&&!buildingView.getStore()){
+   const pair=finishJsonDraft(input)
+   if(Object.isFrozen(pair[0])&&isFrozenJson(pair[1])&&(!initial||!sameVersion(initial.input,pair))){
+    const peer=pending.get(key)
+    if(!peer)roots=pair
+    else if(peer.reader!==reader&&peer.roots[0]===pair[0]&&peer.roots[1]===pair[1]){
+     const built=await peer.ready
+     if(built&&entries.get(key)===initial&&sameVersion(built.input,finishJsonDraft(input))){
+      const entry=checked(built,await valid(built.dependencies),input,key,initial)
+      const current=entries.get(key)
+      if(entry&&(current===initial||current?.value===entry.value)&&sameVersion(built.input,finishJsonDraft(input)))return entry.value
+     }
+    }
+   }
+  }
   let previous
   for(let attempt=0;attempt<3;attempt++) {
    const old=entries.get(key)
@@ -88,9 +110,20 @@ export function createDependencyProjectionCache({maxEntries=4,maxBytes=512*1024*
    previous=entries.get(key)
    const source=immutableJsonSnapshot(input),dependencies=[]
    const use=async (read,field,refresh)=>{const current=await observe(read),value=immutableJsonSnapshot(current.value);dependencies.push({read,value,failed:Boolean(current.error),field,refresh});if(current.error)throw current.error;return value}
-   builds++;const value=immutableJsonSnapshot(await build(use))
-   const built={input:source,dependencies,value}
-   const entry=sameVersion(source,finishJsonDraft(input))&&checked(built,await valid(dependencies),input,key,previous)
+   let complete,built,unchanged
+   if(roots&&attempt===0)pending.set(key,{reader,roots,ready:new Promise(resolve=>{complete=resolve})})
+   try{
+    builds++;
+    const value=immutableJsonSnapshot(await (complete?buildingView.run(true,build,use):build(use)))
+    built={input:source,dependencies,value}
+    unchanged=sameVersion(source,finishJsonDraft(input))
+   }finally{
+    // A nested read cannot join its caller. On failure only the owner throws;
+    // the other reader still has its original, independent read to perform.
+    if(complete){pending.delete(key);complete(unchanged?built:undefined)}
+   }
+   const {value}=built
+   const entry=unchanged&&checked(built,await valid(dependencies),input,key,previous)
    const current=entries.get(key)
    // Keep a concurrent publication for another input. For the same input,
    // retry through the normal hit path so all live reads still run.

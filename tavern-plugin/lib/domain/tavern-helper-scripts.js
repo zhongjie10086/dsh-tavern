@@ -1,4 +1,5 @@
-import { projectTavernOriginalDocument, projectTavernHostScript, projectTavernRemoteImports } from './tavern-host-script-projection.js'
+import { projectTavernHelperSource } from './tavern-host-script-projection.js'
+import { rememberCompiledMvuPlan } from './mvu-companion-plan.js'
 import { inspectCardMvuDeclaration, referencesMvuRepository, selectMvuRuntime } from './mvu-runtime-selection.js'
 
 // Only immutable executable text is shared. Each game still receives fresh
@@ -10,7 +11,11 @@ function projectedSource(source,id){
  const cached=sourceCacheById.get(id)?.get(source)
  if(cached){sourceCache.delete(cached.key);sourceCache.set(cached.key,cached);return {content:cached.content,diagnostics:cached.diagnostics}}
  const diagnostics=[]
- const content=projectTavernRemoteImports(projectTavernOriginalDocument(projectTavernHostScript(source),diagnostics),id)
+ const content=projectTavernHelperSource(source,id,diagnostics)
+ rememberProjection(id,source,content,diagnostics)
+ return {content,diagnostics}
+}
+function rememberProjection(id,source,content,diagnostics){
  const bytes=Buffer.byteLength(source)+Buffer.byteLength(content)+Buffer.byteLength(JSON.stringify(diagnostics))
  if(bytes<=sourceCacheLimit){
   while(sourceCache.size&&(sourceCacheBytes+bytes>sourceCacheLimit||sourceCache.size>=128)){
@@ -18,7 +23,39 @@ function projectedSource(source,id){
   }
   const entry={key:++sourceCacheSequence,id,source,content,diagnostics,bytes},map=sourceCacheById.get(id)||new Map();map.set(source,entry);sourceCacheById.set(id,map);sourceCache.set(entry.key,entry);sourceCacheBytes+=bytes
  }
- return {content,diagnostics}
+}
+
+function unfenced(source) {
+  return str(source.content).replace(/^\s*```(?:javascript|js)?[^\S\r\n]*\r?\n([\s\S]*?)\r?\n```\s*$/i, '$1')
+}
+
+// Speculate only on large, active sources. The live path still resolves pins,
+// disabled scripts, MVU ownership and per-game state before reading this cache.
+export function prepareHelperProjections(scripts,startCompiler) {
+  const jobs=[]
+  let remaining=16*1024*1024
+  for(const script of scripts) {
+    if(script.enabled===false||script.type!=='script'||script.extension===true||script.content?.length<=100000)continue
+    const id=str(script.id).trim()
+    if(!id||id==='__dsh_official_mvu__'||id.startsWith('extension-')||isHostOwnedMvu(script)&&!inspectCardMvuDeclaration(script)?.explicit)continue
+    const source=unfenced(script)
+    if(sourceCacheById.get(id)?.has(source))continue
+    const bytes=Buffer.byteLength(source)+Buffer.byteLength(id)
+    if(bytes>remaining)continue
+    remaining-=bytes
+    jobs.push({id,source})
+    if(jobs.length===128)break
+  }
+  if(!jobs.length)return
+  return startCompiler(jobs,rows=>{
+    if(!Array.isArray(rows)||rows.length!==jobs.length)return
+    for(const [index,row] of rows.entries()){
+      const {id,source}=jobs[index]
+      if(typeof row?.content!=='string'||!Array.isArray(row.diagnostics)||sourceCacheById.get(id)?.has(source))continue
+      rememberProjection(id,source,row.content,row.diagnostics)
+      rememberCompiledMvuPlan(row.content,row.plan)
+    }
+  })
 }
 
 function str(value) {
@@ -59,7 +96,7 @@ export function projectTavernHelperScripts(helperScripts, savedVariables) {
       ? variables[id]
       : (object(source.data) ? source.data : {})
     // Unwrap before parsing so fenced scripts receive the same host projection.
-    let content = str(source.content).replace(/^\s*```(?:javascript|js)?[^\S\r\n]*\r?\n([\s\S]*?)\r?\n```\s*$/i, '$1')
+    let content = unfenced(source)
     try {
       if (source.extension !== true) {const projected=projectedSource(content,id);content=projected.content;diagnostics.push(...projected.diagnostics.map(row=>({...row,scriptId:id,name})))}
     } catch (error) {

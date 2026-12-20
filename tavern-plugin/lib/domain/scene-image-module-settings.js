@@ -1,5 +1,5 @@
-import { channelSettings, imageCredentialRef, channelNeedsKey } from './scene-image-channels.js'
-import { imageStyleSettings, SCENE_STYLE_PRESETS } from './scene-image-style.js'
+import { channelSettings, imageCredentialRef, channelNeedsKey } from '../../packages/dsh-image-gen/src/tavern/scene-image-channels.js'
+import { imageStyleSettings, SCENE_STYLE_PRESETS } from '../../packages/dsh-image-gen/src/tavern/scene-image-style.js'
 
 const path = 'scene-images/settings.json'
 function document(value = {}) {

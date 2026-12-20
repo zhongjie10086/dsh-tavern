@@ -1,4 +1,6 @@
-import {fetchOriginalExtension,validateOriginalExtension,originalExtensionScript,startOriginalScriptCompiler,SP_ORIGINAL_REPOSITORY} from './tavern-original-extension.js'
+import {fetchOriginalExtension,validateOriginalExtension,originalExtensionScript,startOriginalScriptCompiler,startProjectionCompiler,SP_ORIGINAL_REPOSITORY} from './tavern-original-extension.js'
+import {prepareHelperProjections} from './tavern-helper-scripts.js'
+import {resolveTavernScripts} from './tavern-script-library.js'
 import {createHash} from 'node:crypto'
 import {parse} from 'acorn'
 import {safeOutboundFetch} from './outbound-network-policy.js'
@@ -20,7 +22,10 @@ export function validateTavernExtension(document){
 }
 /** Installed package code is a server plugin, selected independently from the application release. */
 export async function createTavernExtensionRuntime({store,createDatabase,externalBusy=()=>false,withOriginalChange,assertNativeWrite=null,assertOriginalWrite=()=>{throw Error('当前表格由原版 SP 管理，请使用原版窗口')}}){
- const file='tavern-extensions.json',methods=Object.keys(createDatabase()).filter(key=>!['isActive','prepareMutation'].includes(key)),mutating=new Set(['update','fill','maintenance','inspire','preparePlot','previewPlot','beforeTurn','afterCommit']);let active=0,tail=Promise.resolve(),current,registry,currentOriginal=null
+ // The host's interface probe is also its cache reader. Keep it separate
+ // from extension factories and their private jobs, and read fresh data each time.
+ const hostDatabase=createDatabase()
+ const file='tavern-extensions.json',methods=Object.keys(hostDatabase).filter(key=>!['isActive','prepareMutation'].includes(key)),mutating=new Set(['update','fill','maintenance','inspire','preparePlot','previewPlot','beforeTurn','afterCommit']);let active=0,tail=Promise.resolve(),current,registry,currentOriginal=null
  const builtin=validateTavernExtension(SP_EXTENSION_PACKAGE)
  async function persistPackage(pkg){await store.updateJson('extension-packages/'+pkg.digest+'.json',existing=>existing||pkg)}
  async function instantiate(pkg){const {default:factory}=await import('data:text/javascript;base64,'+Buffer.from(pkg.serverCode).toString('base64')+'#'+pkg.digest);if(typeof factory!=='function')throw new Error('扩展没有默认工厂函数');const instance=await factory(Object.freeze({apiVersion:1,createDatabase}));if(!instance||methods.some(k=>typeof instance[k]!=='function'))throw new Error('扩展未实现完整数据库接口');return instance}
@@ -77,10 +82,38 @@ export async function createTavernExtensionRuntime({store,createDatabase,externa
  async function checkOriginal(ref='main'){const original=await fetchOriginalExtension(SP_ORIGINAL_REPOSITORY,ref);const result=preview({...SP_EXTENSION_PACKAGE,name:original.manifest.display_name,version:original.manifest.version,description:'从原仓库加载 SP·数据库，通过统一兼容层提供宿主接口。',original});return {available:!result.preview.unchanged,...result}}
  const scriptSnapshots=new WeakMap()
  function selected(sessionId){return installed()&&currentOriginal&&usesOriginal(sessionId)}
- function cancelCompiler(){compiler?.cancel();compiler=null}
- function dispose(){disposed=true;cancelCompiler()}
+ let startupScheduled=false,startupHandle
+ function cancelStartup(){if(startupHandle){clearImmediate(startupHandle);startupHandle=null}}
+ function cancelCompiler(){cancelStartup();compiler?.cancel();compiler=null}
+ const preparedTrees=new WeakSet()
+ let helpers
+ function dispose(){disposed=true;cancelCompiler();helpers?.task.cancel()}
+ function prepareHelpers(chat){
+  const trees=chat.tavernScriptTrees
+  if(disposed||helpers||!trees||typeof trees!=='object'||preparedTrees.has(trees))return
+  let task
+  // A speculative read must not reject a resource edit. The normal view
+  // resolves the committed trees again and reports any invalid script.
+  try{task=prepareHelperProjections(resolveTavernScripts(chat).scripts,startProjectionCompiler)}
+  catch{return}
+  if(Object.isFrozen(trees))preparedTrees.add(trees)
+  if(!task)return
+  helpers={sessionId:chat.sessionId,task}
+  task.ready.then(()=>{helpers=null})
+ }
+ // Only the installed package participates. Even a scoped installation needs
+ // no game data to compile it. Access to the result still requires selected().
+ function scheduleOriginalPreparation(){
+  if(disposed||startupScheduled||compiler||!current||!currentOriginal||registry.installed?.enabled!==true)return
+  startupScheduled=true
+  startupHandle=setImmediate(prepareOriginal).unref()
+ }
  function prepareScripts(sessionId){
-  if(disposed||compiler||!selected(sessionId))return
+  if(selected(sessionId))prepareOriginal()
+ }
+ function prepareOriginal(){
+  cancelStartup()
+  if(disposed||compiler||!installed()||!currentOriginal)return
   const entry=registry.installed,original=currentOriginal
   if(entry.id!==builtin.id||entry.source!=='sillytavern'||entry.digest!==verifiedDigest||entry.repository!==original.repository||
      entry.commit!==original.commit||entry.version!==original.manifest.version)return
@@ -97,11 +130,13 @@ export async function createTavernExtensionRuntime({store,createDatabase,externa
  }
  function viewScripts(sessionId){
   const read=()=>({scripts:scripts(sessionId),registry:status(),installed:installed()})
-  if(!compiler||!selected(sessionId))return read()
-  return compiler.wait().then(()=>{
+  const original=compiler&&selected(sessionId)?compiler:null
+  const pending=helpers?.sessionId===sessionId?helpers?.task:null
+  if(!original&&!pending)return read()
+  return Promise.all([original?.wait(),pending?.wait()]).then(()=>{
    if(disposed)throw new DOMException('扩展运行时已关闭','AbortError')
    return read()
   })
  }
- return {database,readCache:sessionId=>createDatabase().read(sessionId),status,installed,usesOriginal,preview,change,check,checkOriginal,scripts,prepareScripts,viewScripts,dispose,builtin:()=>clone(builtin),export:async()=>registry.installed?await store.readJson('extension-packages/'+registry.installed.digest+'.json'):clone(builtin)}
+ return {database,readCache:sessionId=>hostDatabase.read(sessionId),status,installed,usesOriginal,preview,change,check,checkOriginal,scripts,scheduleOriginalPreparation,prepareScripts,prepareHelpers,viewScripts,dispose,builtin:()=>clone(builtin),export:async()=>registry.installed?await store.readJson('extension-packages/'+registry.installed.digest+'.json'):clone(builtin)}
 }

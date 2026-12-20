@@ -169,13 +169,19 @@ async function connectTavernSpSingleAuthority(win,options,nativeDatabase,descrip
  let internal=false,connected=false,awaitingTables=false,conflictPanel,announced='',hydration=null,hydrationFailure=null,hydrationEpoch=0;
  const project=value=>Object.fromEntries(Object.entries(value||{}).map(([key,sheet])=>{if(!key.startsWith('sheet_')||!sheet||typeof sheet!=='object')return[key,sheet];const {_dshLastRowId:counter,...rest}=sheet;return[key,rest]}));
  const canonical=value=>JSON.stringify((function stable(v){return Array.isArray(v)?v.map(stable):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v})(project(value)));
- async function importOriginal(data){
+ async function importOriginal(data,ownedSql=false){
   internal=true;try{
    data=project(data);const template=structuredClone(data);
    for(const [key,sheet]of Object.entries(template))if(key.startsWith('sheet_')&&Array.isArray(sheet.content))sheet.content=sheet.content.slice(0,1);
    const schema=value=>Object.fromEntries(Object.entries(project(value)).filter(([key])=>key.startsWith('sheet_')).map(([key,sheet])=>[key,{...sheet,content:sheet.content?.slice(0,1)}]));
-   if(hasTables(data)&&canonical(schema(data))!==canonical(schema(api.exportTableAsJson()))){const result=await api.importTemplateFromData(template,{scope:'chat',presetName:'DSH 已迁移表格',dataMode:'replace'});if(!result?.success)throw Error(result?.message||'原包模板导入失败，两份原件已保留。')}
-   if(await api.importTableAsJson(JSON.stringify(data))===false)throw Error('原包表格导入失败，两份原件已保留。');
+   const tables=hasTables(data),sameSchema=tables&&canonical(schema(data))===canonical(schema(api.exportTableAsJson()));
+   if(tables&&!sameSchema){const result=await api.importTemplateFromData(template,{scope:'chat',presetName:'DSH 已迁移表格',dataMode:'replace'});if(!result?.success)throw Error(result?.message||'原包模板导入失败，两份原件已保留。')}
+   // SP 2.2.0 reads this option after its strict commit. Recheck the UI then
+   // in case it opened during the save. The option only gates the fixed delay
+   // after notification. Other scripts receive the database after getSpDatabase.
+   const hidden=()=>win.document.querySelector('#acu-app-v2')?.style?.display==='none';
+   const readback=ownedSql&&sameSchema&&hidden()?[{get awaitFrontendReadback(){return !hidden()}}]:[];
+   if(await api.importTableAsJson(JSON.stringify(data),...readback)===false)throw Error('原包表格导入失败，两份原件已保留。');
   }finally{internal=false}
  }
  // A chat template that DSH migrated can list hidden columns the table no longer
@@ -260,6 +266,11 @@ async function connectTavernSpSingleAuthority(win,options,nativeDatabase,descrip
  }
  const lifecycle=Number(options.context().lifecycleRevision)||0,chatId=options.context().chatId;
  let hydrated=false;
+ const hiddenStartup=()=>descriptor?.id==='sp-database'&&descriptor.version==='2.2.0'&&options.background===true&&options.persistentOwner===true&&
+  connected&&!internal&&!awaitingTables&&!bridge.getState().closed&&!['choice','claiming'].includes(state.phase)&&
+  win.__dshOriginalExtensionState===state&&!state.retired&&win.AutoCardUpdaterAPI===api&&chatId&&options.context().chatId===chatId&&
+  Number(options.context().lifecycleRevision)===lifecycle&&win.document.querySelector('#acu-app-v2')?.style?.display==='none'&&
+  win.SillyTavern.getContext().chat?.some?.(row=>row&&Object.hasOwn(row,'_acu_zero_layer_v1'))===false;
  const cacheOwner=()=>options.persistentOwner===true&&connected&&hydrated&&!internal&&!awaitingTables&&!hydration&&!hydrationFailure&&
   win.__dshOriginalExtensionState===state&&!state.retired&&win.AutoCardUpdaterAPI===api&&options.context().chatId===chatId&&Number(options.context().lifecycleRevision)===lifecycle;
  const cacheIdle=()=>api.__dshIsPersistenceIdle?.()===true&&win.__dshTavernIsPersisted?.()===true;
@@ -284,7 +295,11 @@ async function connectTavernSpSingleAuthority(win,options,nativeDatabase,descrip
      throw Object.assign(new Error(String(prepared.rejected.message)),{dshUnapplied:true});
     }
     if(prepared?.rejected){if(prepared.rejected.code)throw Error('原包写入拒绝类型无效。');throw Object.assign(new Error(String(prepared.rejected.message||'SQL 执行失败')),{dshUnapplied:true})}
-    if(canonical(original)!==canonical(api.exportTableAsJson()))throw Error('原版表格已变化，请刷新。');await importOriginal(prepared.data);return {changes:prepared.changes};
+    if(canonical(original)!==canonical(api.exportTableAsJson()))throw Error('原版表格已变化，请刷新。');
+    const ownedSql=operation.command?.kind==='sql'&&descriptor?.id==='sp-database'&&descriptor.version==='2.2.0'&&
+     options.background===true&&cacheOwner()&&typeof originalScope==='string'&&api.__dshGetCurrentIsolationCode?.()===originalScope&&
+     win.SillyTavern.getContext().chat?.some?.(row=>row&&Object.hasOwn(row,'_acu_zero_layer_v1'))===false;
+    await importOriginal(prepared.data,ownedSql);return {changes:prepared.changes};
    }
    internal=true;try{
     if(operation.kind==='fill')return await api.manualUpdate();
@@ -303,7 +318,7 @@ async function connectTavernSpSingleAuthority(win,options,nativeDatabase,descrip
   if(!hydration)hydrationFailure=null;
   const work=hydration||(hydration={count:0,confirmed:false,error:null,epoch:++hydrationEpoch,scope:api.__dshGetCurrentIsolationCode?.(),lifecycle:Number(options.context().lifecycleRevision)});
   work.count++;bridge.hydrating();let finished=false;
-  return async error=>{
+  const finish=async error=>{
    if(finished)return;finished=true;if(error)work.error||=error;
    if(--work.count)return;
    hydration=null;
@@ -317,6 +332,10 @@ async function connectTavernSpSingleAuthority(win,options,nativeDatabase,descrip
    await bridge.publish(work.confirmed,undefined,'hydration',validate);
    hydrated=work.epoch===hydrationEpoch&&state.ready===true;
   };
+  if(work.epoch===1)finish.releaseStartup=()=>api.__dshReleaseStartup?.('startupHydration',()=>hiddenStartup()&&
+   hydration===work&&work.count===1&&!work.error&&
+   api.__dshGetCurrentIsolationCode?.()===work.scope);
+  return finish;
  };
  // `awaitOriginalWork` is false only for an ordinary event on a visible page: the
  // original's deferred table fill then stays parallel to the next send.
@@ -351,6 +370,9 @@ async function connectTavernSpSingleAuthority(win,options,nativeDatabase,descrip
   if(hydration&&!hasTables(api.exportTableAsJson())){hydration.confirmed||=persisted;bridge.note({source:'original-callback',persisted,skipped:'owned-hydration'});return}
   return bridge.callback(data,persisted).catch(error=>{if(!awaitTablesAfter(error,'callback'))win.toastr?.error?.(error.message)});
  });
+ // Never advance a restore ahead of the original callback subscription. The
+ // native timer may already have started it while connect waited for tables.
+ api.__dshReleaseStartup?.('startupRestore',hiddenStartup);
  win.__dshOriginalDatabaseCatalogChanged=()=>{const names=api.getTemplatePresetNames?.()||[],signature=JSON.stringify(names);if(signature!==announced){announced=signature;postReady(names)}};
  win.__dshOriginalDatabaseCommand=async operation=>{
   if(operation.kind==='list')return {success:true,names:api.getTemplatePresetNames?.()||[]};

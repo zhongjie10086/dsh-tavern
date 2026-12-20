@@ -29,6 +29,8 @@ export function createProfileDataStore(options) {
   const files = createDurableFilePromotion(options),storageFormat=createStorageFormat(dataRoot,{maximumVersion:5})
   const cache = new Map()
   let cacheBytes = 0
+  const immutable = new Map()
+  let immutableBytes = 0
   let api
   const resources=createContentResourceStore({readReadonly:relative=>readReadonly(relative),version:relative=>files.version(resolveSafePath(dataRoot,relative)),updateJson:(...args)=>api.updateJson(...args)})
   async function decode(value,relative,onArchive){
@@ -53,7 +55,28 @@ export function createProfileDataStore(options) {
     const target = resolveSafePath(dataRoot, relativePath)
     // Each fresh CAS expansion verifies the actual bytes, including external
     // deletion/corruption. Do not stat twice and scan every sibling three times.
-    if(/^(chat-resources|resource-versions)\/[a-f0-9]{64}\.json$/.test(relativePath))return freezeJson(await decode(await files.readImmutable(target),relativePath))
+    if (/^(chat-resources|resource-versions)\/[a-f0-9]{64}\.json$/.test(relativePath)) {
+      const input = await files.readImmutable(target)
+      if (!Buffer.isBuffer(input) || input.length > 16 * 1024 * 1024) return freezeJson(await decode(input,relativePath))
+      const previous = immutable.get(target)
+      if (previous?.raw.equals(input)) return previous.value
+      // Keep a private, unpooled snapshot across async unpacking. Callers still
+      // check the logical digest against the requested resource on every read.
+      const raw = Buffer.alloc(input.length)
+      input.copy(raw)
+      const value = freezeJson(await decode(raw,relativePath))
+      if (immutable.get(target) !== previous) return value
+      const bytes = raw.buffer.byteLength + jsonBytes(value)
+      if (bytes <= 16 * 1024 * 1024) {
+        if (previous) { immutableBytes -= previous.bytes; immutable.delete(target) }
+        // A 500-message snapshot can exceed 512 leaves within half the byte budget.
+        while (immutable.size && (immutableBytes + bytes > 32 * 1024 * 1024 || immutable.size >= 1024)) {
+          const key = immutable.keys().next().value; immutableBytes -= immutable.get(key).bytes; immutable.delete(key)
+        }
+        immutable.set(target, {raw,value,bytes}); immutableBytes += bytes
+      }
+      return value
+    }
     const version = await files.version(target)
     const cached = cache.get(target)
     if (cached?.version === version) return cached.value
